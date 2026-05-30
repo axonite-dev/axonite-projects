@@ -59,3 +59,50 @@ export function toRootRelative(rootFolder: string, vaultPath: string): string | 
   const prefix = `${rootFolder}/`;
   return vaultPath.startsWith(prefix) ? vaultPath.slice(prefix.length) : null;
 }
+
+/** The project folder a root-relative path belongs to, or `null` if outside any. */
+export function projectFolderOf(rootRelativePath: string): string | null {
+  const first = rootRelativePath.split("/")[0];
+  return first.length > 0 ? first : null;
+}
+
+// Characters Obsidian forbids in note titles / unsafe in filesystem paths.
+const UNSAFE_NAME_CHARS = /[\\/:*?"<>|#^[\]]/g;
+
+/**
+ * Turns a human-readable name into a path-safe folder/file name: drops unsafe
+ * characters, collapses whitespace, and trims surrounding dots/spaces. Returns
+ * an empty string when nothing usable remains.
+ */
+export function sanitizePathName(name: string): string {
+  return name
+    .replace(UNSAFE_NAME_CHARS, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^\.+|\.+$/g, "")
+    .trim();
+}
+
+/** A folder and its folder-note path, named after `folder`. */
+export interface FolderNote {
+  folder: string;
+  notePath: string;
+}
+
+/** `<root>/<folder>/` and its `<folder>.md` note. */
+export function buildProjectPaths(root: string, folder: string): FolderNote {
+  const dir = `${root}/${folder}`;
+  return { folder: dir, notePath: `${dir}/${folder}.md` };
+}
+
+/** `<root>/<project>/Streams/<YYYY>/<MM>/<stream>/` and its `<stream>.md` note. */
+export function buildStreamPaths(
+  root: string,
+  projectFolder: string,
+  year: string,
+  month: string,
+  streamFolder: string,
+): FolderNote {
+  const dir = `${root}/${projectFolder}/Streams/${year}/${month}/${streamFolder}`;
+  return { folder: dir, notePath: `${dir}/${streamFolder}.md` };
+}

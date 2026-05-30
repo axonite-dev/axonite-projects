@@ -111,3 +111,48 @@ export function parseStreamFrontmatter(fm: RawFrontmatter | undefined): StreamFr
     period: asTrimmedString(fm.period),
   };
 }
+
+/**
+ * Renders a YAML scalar. Quotes (and escapes) the value when it could be
+ * misread as YAML — otherwise leaves it bare for readability.
+ */
+function yamlScalar(value: string): string {
+  if (/^[\w .\-/]+$/.test(value) && !/^\s|\s$/.test(value)) {
+    return value;
+  }
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+/** Serializes a project note: `type`/`name` frontmatter only. */
+export function serializeProjectNote(name: string): string {
+  return ["---", "type: project", `name: ${yamlScalar(name)}`, "---", ""].join("\n");
+}
+
+// Body section headings of a stream note, in the canonical order (see
+// `docs/stream-format.md`). Created empty as a ready-to-fill skeleton.
+const STREAM_SECTIONS = [
+  "Цель",
+  "DoD",
+  "Описание",
+  "Ссылки",
+  "Инциденты",
+  "ToDo",
+  "Логи",
+  "Итоги",
+] as const;
+
+/** Serializes a stream note from frontmatter plus the empty section skeleton. */
+export function serializeStreamNote(fm: StreamFrontmatter): string {
+  const front = [
+    "---",
+    `title: ${yamlScalar(fm.title)}`,
+    `project: ${yamlScalar(fm.project)}`,
+    `status: ${fm.status}`,
+    `created: ${fm.created}`,
+    `updated: ${fm.updated}`,
+    `period:${fm.period ? ` ${yamlScalar(fm.period)}` : ""}`,
+    "---",
+  ];
+  const body = STREAM_SECTIONS.map((heading) => `## ${heading}`);
+  return [...front, ...body, ""].join("\n");
+}

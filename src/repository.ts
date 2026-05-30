@@ -1,11 +1,19 @@
 import { App, TFile, TFolder } from "obsidian";
 import { AxoniteProjectsSettings } from "@/settings";
-import { classifyEntityPath, toRootRelative } from "@/layout";
+import {
+  buildProjectPaths,
+  buildStreamPaths,
+  classifyEntityPath,
+  sanitizePathName,
+  toRootRelative,
+} from "@/layout";
 import {
   parseProjectFrontmatter,
   parseStreamFrontmatter,
   Project,
   ProjectsTree,
+  serializeProjectNote,
+  serializeStreamNote,
   Stream,
 } from "@/model";
 
@@ -21,10 +29,27 @@ export class RootFolderMissingError extends Error {
   }
 }
 
+/** A user-facing, expected creation failure (invalid name, name collision). */
+export class EntityCreateError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "EntityCreateError";
+  }
+}
+
+function pad2(value: number): string {
+  return value.toString().padStart(2, "0");
+}
+
+function formatDate(date: Date): string {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
 /**
- * Reads the project → stream hierarchy from the vault. Entities are Markdown
- * notes under the configured root folder; this repository scans them, parses
- * frontmatter via the metadata cache, and assembles the tree. It never writes.
+ * Reads and writes the project → stream hierarchy in the vault. Entities are
+ * Markdown notes under the configured root folder; this repository scans them
+ * (parsing frontmatter via the metadata cache) to assemble the tree, and
+ * creates new project/stream notes with the canonical layout and frontmatter.
  */
 export class ProjectsRepository {
   constructor(
@@ -89,6 +114,77 @@ export class ProjectsRepository {
     }
 
     return { projects, orphanStreams };
+  }
+
+  /**
+   * Creates a project note at `<root>/<name>/<name>.md`.
+   *
+   * @throws {EntityCreateError} on an unusable name or a folder collision.
+   */
+  async createProject(name: string): Promise<TFile> {
+    const root = this.requireRoot();
+    const folder = this.toFolderName(name);
+
+    const { folder: dir, notePath } = buildProjectPaths(root, folder);
+    if (this.app.vault.getAbstractFileByPath(dir)) {
+      throw new EntityCreateError(`Проект «${folder}» уже существует.`);
+    }
+
+    await this.ensureFolder(dir);
+    return this.app.vault.create(notePath, serializeProjectNote(name.trim()));
+  }
+
+  /**
+   * Creates a stream note under `project` at
+   * `<root>/<project>/Streams/<YYYY>/<MM>/<title>/<title>.md`, where `<YYYY>/<MM>`
+   * come from today's date and are fixed thereafter.
+   *
+   * @throws {EntityCreateError} on an unusable title or a folder collision.
+   */
+  async createStream(project: Project, title: string): Promise<TFile> {
+    const root = this.requireRoot();
+    const folder = this.toFolderName(title);
+
+    const now = new Date();
+    const created = formatDate(now);
+    const year = now.getFullYear().toString();
+    const month = pad2(now.getMonth() + 1);
+
+    const { folder: dir, notePath } = buildStreamPaths(root, project.folder, year, month, folder);
+    if (this.app.vault.getAbstractFileByPath(dir)) {
+      throw new EntityCreateError(`Стрим «${folder}» в этом периоде уже существует.`);
+    }
+
+    await this.ensureFolder(dir);
+    const content = serializeStreamNote({
+      title: title.trim(),
+      project: project.name,
+      status: "backlog",
+      created,
+      updated: created,
+    });
+    return this.app.vault.create(notePath, content);
+  }
+
+  /** Returns the configured root folder name, creating it lazily on write. */
+  private requireRoot(): string {
+    const root = this.settings.rootFolder.trim();
+    if (root.length === 0) throw new RootFolderMissingError(root);
+    return root;
+  }
+
+  private toFolderName(name: string): string {
+    const folder = sanitizePathName(name);
+    if (folder.length === 0) {
+      throw new EntityCreateError("Название содержит только недопустимые символы.");
+    }
+    return folder;
+  }
+
+  /** Creates `path` and any missing parent folders. */
+  private async ensureFolder(path: string): Promise<void> {
+    if (this.app.vault.getAbstractFileByPath(path) instanceof TFolder) return;
+    await this.app.vault.createFolder(path);
   }
 
   private readProject(file: TFile, folder: string): Project | null {
