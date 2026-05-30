@@ -48,7 +48,7 @@ Projects/                              # корневая папка (настр
 Чтение и запись сущностей как заметок с frontmatter; корневая папка задаётся в настройках.
 
 - [ ] `AxoniteProjectsSettings` + `DEFAULT_SETTINGS` (`rootFolder`), `loadSettings`/`saveSettings`, `SettingTab`.
-- [ ] Схема frontmatter для `project` / `stream` и типы в `src/`.
+- [ ] Схема frontmatter для `project` (`name`) / `stream` (`name`, `project`, `status`, `created`, `updated`) и типы в `src/`. `created` стрима задаёт раскладку `Streams/<YYYY>/<MM>/`.
 - [ ] Репозиторий доступа: сканирование `rootFolder`, парсинг frontmatter, сборка иерархии проект → стрим (с учётом раскладки `Streams/<YYYY>/<MM>/`).
 - [ ] Валидация существования `rootFolder`; понятная ошибка при её отсутствии.
 
