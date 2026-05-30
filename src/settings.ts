@@ -4,7 +4,7 @@ export const STREAM_STATUSES = ["backlog", "active", "paused", "blocked", "done"
 export type StreamStatus = (typeof STREAM_STATUSES)[number];
 
 export interface AxoniteProjectsSettings {
-  /** Vault folder that holds the organization / project / stream notes. */
+  /** Vault folder that holds the project / stream notes. */
   rootFolder: string;
 }
 

@@ -8,7 +8,24 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Axonite Projects is an Obsidian plugin (TypeScript) for managing project delivery: **organizations → projects → streams**, with per-stream status (`backlog → active → paused / blocked → done`) and a change log. The defining design choice: **entities are stored as Markdown notes with YAML frontmatter inside the vault, not in a plugin-private database.** This keeps master data portable, git-versionable, and usable by Dataview and Obsidian search. Plugin settings (the root folder) are the only thing kept in `data.json` via `loadData`/`saveData`.
+Axonite Projects is an Obsidian plugin (TypeScript) for managing project delivery: **projects → streams**, with per-stream status (`backlog → active → paused / blocked → done`) and a change log. The defining design choice: **entities are stored as Markdown notes with YAML frontmatter inside the vault, not in a plugin-private database.** This keeps master data portable, git-versionable, and usable by Dataview and Obsidian search. Plugin settings (the root folder) are the only thing kept in `data.json` via `loadData`/`saveData`.
+
+### File layout
+
+Everything lives under the configurable root folder (default `Projects`):
+
+```
+Projects/                              # root folder (configurable in settings)
+  <PROJECT_NAME>/                      # project folder
+    <PROJECT_NAME>.md                  # project note (frontmatter: type: project)
+    Streams/                           # streams container
+      <YYYY>/                          # year
+        <MM>/                          # month, zero-padded (01–12)
+          <STREAM_NAME>/               # stream folder
+            <STREAM_NAME>.md           # stream note (frontmatter + change log)
+```
+
+`<PROJECT_NAME>` / `<STREAM_NAME>` are filesystem-path-safe names. A stream's `<YYYY>/<MM>` is fixed at **creation time** and never changes afterward (a status change does not move the folder). See `docs/tasks.md` for the canonical description.
 
 The project is at an early stage — `src/main.ts` is currently an empty `Plugin` shell that only loads settings. The build/lint/format toolchain is in place; the feature work is decomposed in `docs/tasks.md`. **Read `docs/tasks.md` before implementing features** — it defines the MVP increments (data model & storage → entity creation → status & change log → side-panel view) and what's explicitly out of scope.
 
@@ -32,7 +49,7 @@ There is no test runner configured yet. Verification is manual in Obsidian (see 
 ## Architecture & build
 
 - **Entry point:** `src/main.ts` exports the default `AxoniteProjectsPlugin extends Plugin`. esbuild bundles it into `main.js` at the repo root (next to `manifest.json`) — this is the only build artifact Obsidian loads.
-- **Data model lives in the vault.** Each entity is a note with a `type` frontmatter field (`organization` / `project` / `stream`); hierarchy is expressed via frontmatter references and/or folder layout under the configured `rootFolder`. A stream's change log lives in its note body as dated entries. When adding features, read and write through the vault API (`app.vault`, `app.metadataCache`) rather than introducing a separate store. Stream statuses are defined in `src/settings.ts` (`STREAM_STATUSES`).
+- **Data model lives in the vault.** Each entity is a note with a `type` frontmatter field (`project` / `stream`); hierarchy is expressed via the folder layout under the configured `rootFolder` (see "File layout" above) and/or frontmatter references. A stream's change log lives in its note body as dated entries. When adding features, read and write through the vault API (`app.vault`, `app.metadataCache`) rather than introducing a separate store. Stream statuses are defined in `src/settings.ts` (`STREAM_STATUSES`).
 - **`esbuild.config.mjs`** is the build script (not a config object): `node esbuild.config.mjs` watches, `node esbuild.config.mjs production` does a one-shot minified build. Output format is CJS. `obsidian`, `electron`, and CodeMirror/`@lezer` packages are marked `external` (provided by the Obsidian runtime) — never bundle them.
 - **`manifest.json`** declares the plugin id/version/`minAppVersion` for Obsidian. Keep `version` in sync with `package.json`.
 - **Path alias:** `@/*` maps to `src/*` (tsconfig `paths`).
