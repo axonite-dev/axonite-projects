@@ -1,0 +1,9 @@
+{
+  "id": "axonite-projects",
+  "name": "Axonite Projects",
+  "version": "0.1.0",
+  "minAppVersion": "1.4.0",
+  "description": "Manage organizations, projects, and streams: track status and changes across project delivery.",
+  "author": "Alexey Gromov",
+  "isDesktopOnly": false
+}

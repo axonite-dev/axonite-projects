@@ -1,0 +1,38 @@
+{
+  "name": "axonite-projects",
+  "version": "0.1.0",
+  "description": "Obsidian plugin for managing organizations, projects, and streams with status tracking and change logs.",
+  "main": "main.js",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+    "typecheck": "tsc -noEmit -skipLibCheck",
+    "lint": "eslint \"src/**/*.ts\"",
+    "lint:fix": "eslint \"src/**/*.ts\" --fix",
+    "format": "prettier --write \"src/**/*.ts\" \"*.{json,md}\"",
+    "format:check": "prettier --check \"src/**/*.ts\" \"*.{json,md}\""
+  },
+  "keywords": [
+    "obsidian",
+    "plugin",
+    "projects",
+    "project-management",
+    "streams"
+  ],
+  "author": "Alexey Gromov",
+  "license": "MIT",
+  "packageManager": "yarn@1.22.22",
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@typescript-eslint/eslint-plugin": "^7.0.0",
+    "@typescript-eslint/parser": "^7.0.0",
+    "builtin-modules": "^3.3.0",
+    "esbuild": "^0.20.0",
+    "eslint": "^8.57.0",
+    "eslint-config-prettier": "^9.1.0",
+    "obsidian": "^1.5.7",
+    "prettier": "^3.2.0",
+    "tslib": "^2.6.0",
+    "typescript": "^5.3.0"
+  }
+}
