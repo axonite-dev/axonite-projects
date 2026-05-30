@@ -1,5 +1,5 @@
 import { App, TFile, TFolder } from "obsidian";
-import { AxoniteProjectsSettings } from "@/settings";
+import { AxoniteProjectsSettings, STREAM_STATUS_LABELS, StreamStatus } from "@/settings";
 import {
   buildProjectPaths,
   buildStreamPaths,
@@ -8,6 +8,7 @@ import {
   toRootRelative,
 } from "@/layout";
 import {
+  appendLogEntry,
   parseProjectFrontmatter,
   parseStreamFrontmatter,
   Project,
@@ -41,8 +42,20 @@ function pad2(value: number): string {
   return value.toString().padStart(2, "0");
 }
 
+/** `YYYY-MM-DD`. */
 function formatDate(date: Date): string {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+/** `YYYY-MM-DDTHH:mm:ss` (local time) — used for `created`/`updated`. */
+function formatDateTime(date: Date): string {
+  const time = `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+  return `${formatDate(date)}T${time}`;
+}
+
+/** `YYYY-MM-DD HH:mm` (local time, minute precision) — used for change-log entries. */
+function formatLogTimestamp(date: Date): string {
+  return `${formatDate(date)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
 }
 
 /**
@@ -146,7 +159,7 @@ export class ProjectsRepository {
     const folder = this.toFolderName(title);
 
     const now = new Date();
-    const created = formatDate(now);
+    const created = formatDateTime(now);
     const year = now.getFullYear().toString();
     const month = pad2(now.getMonth() + 1);
 
@@ -164,6 +177,51 @@ export class ProjectsRepository {
       updated: created,
     });
     return this.app.vault.create(notePath, content);
+  }
+
+  /**
+   * Writes a new `status` to a stream note's frontmatter. The `updated` field
+   * and the change-log entry are reconciled separately by the status watcher,
+   * which reacts to the resulting frontmatter change (see {@link recordStatusChange}).
+   */
+  async setStreamStatus(file: TFile, status: StreamStatus): Promise<void> {
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      fm.status = status;
+    });
+  }
+
+  /**
+   * Reconciles the side effects of a status change on a stream note: bumps
+   * `updated` to today and appends a dated change-log entry recording the
+   * transition. Called by the watcher for both command-driven and manual edits.
+   */
+  async recordStatusChange(
+    file: TFile,
+    from: StreamStatus,
+    to: StreamStatus,
+  ): Promise<void> {
+    const now = new Date();
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      fm.updated = formatDateTime(now);
+    });
+    const text = `Статус изменён: ${STREAM_STATUS_LABELS[from]} → ${STREAM_STATUS_LABELS[to]}.`;
+    await this.app.vault.process(file, (content) =>
+      appendLogEntry(content, formatLogTimestamp(now), text),
+    );
+  }
+
+  /**
+   * Appends a dated entry to a stream note's `## Логи` section and bumps
+   * `updated` to today. Used by the "add log entry" command.
+   */
+  async addLogEntry(file: TFile, text: string): Promise<void> {
+    const now = new Date();
+    await this.app.vault.process(file, (content) =>
+      appendLogEntry(content, formatLogTimestamp(now), text),
+    );
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      fm.updated = formatDateTime(now);
+    });
   }
 
   /** Returns the configured root folder name, creating it lazily on write. */

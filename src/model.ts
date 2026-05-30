@@ -20,9 +20,12 @@ export interface StreamFrontmatter {
   /** Parent project name (matches a project's `name`). */
   project: string;
   status: StreamStatus;
-  /** `YYYY-MM-DD`; fixes the `Streams/<YYYY>/<MM>/` layout, never changes. */
+  /**
+   * `YYYY-MM-DDTHH:mm:ss` (local). Its date part fixes the `Streams/<YYYY>/<MM>/`
+   * layout and never changes.
+   */
   created: string;
-  /** `YYYY-MM-DD`; last status/log change. */
+  /** `YYYY-MM-DDTHH:mm:ss` (local); last status/log change. */
   updated: string;
   /** Planning period, e.g. `2026S2`. Logical grouping, not a folder. */
   period?: string;
@@ -140,6 +143,48 @@ const STREAM_SECTIONS = [
   "Логи",
   "Итоги",
 ] as const;
+
+/** Matches the `## Логи` change-log heading (the only allowed spelling). */
+const LOG_HEADING = /^##\s+Логи\s*$/;
+
+/**
+ * Appends a dated entry to the `## Логи` section of a stream note body, keeping
+ * the canonical format (a timestamp line, the text below it, a blank line
+ * between entries — see `docs/stream-format.md`). Entries are added at the end
+ * of the section, preserving chronological order. When the section is absent it
+ * is created at the end of the note. The result always ends with a newline.
+ */
+export function appendLogEntry(content: string, timestamp: string, text: string): string {
+  const entry = [timestamp, ...text.trim().split("\n").map((line) => line.trimEnd())].join("\n");
+  const lines = content.split("\n");
+  const headingIdx = lines.findIndex((line) => LOG_HEADING.test(line));
+
+  if (headingIdx === -1) {
+    const base = content.replace(/\s+$/, "");
+    return `${base}\n\n## Логи\n\n${entry}\n`;
+  }
+
+  // The section runs until the next heading of any level, or end of file.
+  let end = lines.length;
+  for (let i = headingIdx + 1; i < lines.length; i++) {
+    if (/^#{1,6}\s/.test(lines[i])) {
+      end = i;
+      break;
+    }
+  }
+
+  const body = lines.slice(headingIdx + 1, end);
+  while (body.length && body[0].trim() === "") body.shift();
+  while (body.length && body[body.length - 1].trim() === "") body.pop();
+
+  const section = body.length ? [...body, "", entry] : [entry];
+  const after = lines.slice(end);
+  const rebuilt = [...lines.slice(0, headingIdx + 1), "", ...section];
+  if (after.length) rebuilt.push("", ...after);
+
+  const result = rebuilt.join("\n");
+  return result.endsWith("\n") ? result : `${result}\n`;
+}
 
 /** Serializes a stream note from frontmatter plus the empty section skeleton. */
 export function serializeStreamNote(fm: StreamFrontmatter): string {
