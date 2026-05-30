@@ -23,13 +23,12 @@ Projects/<PROJECT_NAME>/Streams/<YYYY>/<MM>/<STREAM_NAME>/<STREAM_NAME>.md
 
 ```yaml
 ---
-title: Интеграция новой карточной платёжки (Т-Банк)
-project: OTA Payments
+title: Переезд поиска на новый бэкенд
+project: Веб-платформа
 status: active
 created: 2026-04-13
 updated: 2026-05-29
 period: 2026S2
-jira: https://aviasales.atlassian.net/browse/OTAPAY-1232
 ---
 ```
 
@@ -41,7 +40,6 @@ jira: https://aviasales.atlassian.net/browse/OTAPAY-1232
 | `created` |  да   | `YYYY-MM-DD`                                    | Дата создания. Задаёт раскладку `Streams/<YYYY>/<MM>/`, не меняется.       |
 | `updated` |  да   | `YYYY-MM-DD`                                    | Дата последнего изменения статуса/журнала.                                |
 | `period`  |  нет  | строка, напр. `2026S2`                          | Период планирования (полугодие/сезон). Группировка, не папка.             |
-| `jira`    |  нет  | URL                                            | Ссылка на эпик/задачу в трекере.                                          |
 
 ## Статусы
 
@@ -120,8 +118,7 @@ jira: https://aviasales.atlassian.net/browse/OTAPAY-1232
 - одна или несколько строк текста под датой;
 - пустая строка между записями.
 
-Допустимый вариант заголовка из ручных заметок — `## Лог` (единственное число);
-канонический — `## Логи`.
+Заголовок раздела всегда `## Логи` — единственный допустимый вариант.
 
 ## Минимальный шаблон
 
@@ -133,7 +130,6 @@ status: backlog
 created:
 updated:
 period:
-jira:
 ---
 ## Цель
 ## DoD

@@ -47,10 +47,10 @@ Projects/                              # корневая папка (настр
 
 Чтение и запись сущностей как заметок с frontmatter; корневая папка задаётся в настройках.
 
-- [ ] `AxoniteProjectsSettings` + `DEFAULT_SETTINGS` (`rootFolder`), `loadSettings`/`saveSettings`, `SettingTab`.
-- [ ] Схема frontmatter для `project` (`name`) / `stream` (`title`, `project`, `status`, `created`, `updated`, опц. `period`, `jira`) и типы в `src/`. `created` стрима задаёт раскладку `Streams/<YYYY>/<MM>/`. Канонический формат заметки стрима — в [`stream-format.md`](stream-format.md).
-- [ ] Репозиторий доступа: сканирование `rootFolder`, парсинг frontmatter, сборка иерархии проект → стрим (с учётом раскладки `Streams/<YYYY>/<MM>/`).
-- [ ] Валидация существования `rootFolder`; понятная ошибка при её отсутствии.
+- [x] `AxoniteProjectsSettings` + `DEFAULT_SETTINGS` (`rootFolder`), `loadSettings`/`saveSettings`, `SettingTab`.
+- [x] Схема frontmatter для `project` (`name`) / `stream` (`title`, `project`, `status`, `created`, `updated`, опц. `period`) и типы в `src/`. `created` стрима задаёт раскладку `Streams/<YYYY>/<MM>/`. Канонический формат заметки стрима — в [`stream-format.md`](stream-format.md).
+- [x] Репозиторий доступа: сканирование `rootFolder`, парсинг frontmatter, сборка иерархии проект → стрим (с учётом раскладки `Streams/<YYYY>/<MM>/`).
+- [x] Валидация существования `rootFolder`; понятная ошибка при её отсутствии.
 
 **Готово, когда:** плагин читает существующие заметки сущностей из `rootFolder` и отдаёт дерево проектов/стримов.
 

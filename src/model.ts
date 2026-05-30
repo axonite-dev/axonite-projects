@@ -1,0 +1,113 @@
+import { STREAM_STATUSES, StreamStatus } from "@/settings";
+
+/**
+ * Data model for the project → stream hierarchy. Entities live in the vault as
+ * Markdown notes with YAML frontmatter (see `docs/stream-format.md`); the types
+ * here describe the parsed shape, and the pure parsers below turn a raw
+ * frontmatter record (as returned by `app.metadataCache`) into typed entities.
+ */
+
+/** Frontmatter of a project note (`<PROJECT_NAME>/<PROJECT_NAME>.md`). */
+export interface ProjectFrontmatter {
+  type: "project";
+  /** Human-readable project name; streams reference it via their `project`. */
+  name: string;
+}
+
+/** Frontmatter of a stream note (see `docs/stream-format.md`). */
+export interface StreamFrontmatter {
+  title: string;
+  /** Parent project name (matches a project's `name`). */
+  project: string;
+  status: StreamStatus;
+  /** `YYYY-MM-DD`; fixes the `Streams/<YYYY>/<MM>/` layout, never changes. */
+  created: string;
+  /** `YYYY-MM-DD`; last status/log change. */
+  updated: string;
+  /** Planning period, e.g. `2026S2`. Logical grouping, not a folder. */
+  period?: string;
+}
+
+/** A parsed project together with the streams attached to it. */
+export interface Project extends ProjectFrontmatter {
+  /** Vault path of the project note. */
+  path: string;
+  /** Path-safe folder name under the root folder. */
+  folder: string;
+  streams: Stream[];
+}
+
+/** A parsed stream, including the `<YYYY>/<MM>` taken from its vault location. */
+export interface Stream extends StreamFrontmatter {
+  /** Vault path of the stream note. */
+  path: string;
+  /** Path-safe folder name of the stream. */
+  folder: string;
+  /** Year segment of the `Streams/<YYYY>/<MM>/` layout. */
+  year: string;
+  /** Month segment (zero-padded) of the `Streams/<YYYY>/<MM>/` layout. */
+  month: string;
+}
+
+/** The full hierarchy returned by the repository. */
+export interface ProjectsTree {
+  projects: Project[];
+  /** Streams whose `project` matches no known project. */
+  orphanStreams: Stream[];
+}
+
+/** Raw frontmatter as exposed by Obsidian's metadata cache. */
+export type RawFrontmatter = Record<string, unknown>;
+
+function asTrimmedString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function isStreamStatus(value: unknown): value is StreamStatus {
+  return typeof value === "string" && (STREAM_STATUSES as readonly string[]).includes(value);
+}
+
+/**
+ * Parses project frontmatter. Returns `null` when the record is not a project
+ * note (missing/incorrect `type` or no usable `name`).
+ *
+ * @param fm Raw frontmatter record.
+ * @param fallbackName Name to use when `name` is absent (e.g. the file basename).
+ */
+export function parseProjectFrontmatter(
+  fm: RawFrontmatter | undefined,
+  fallbackName?: string,
+): ProjectFrontmatter | null {
+  if (!fm || fm.type !== "project") return null;
+  const name = asTrimmedString(fm.name) ?? asTrimmedString(fallbackName);
+  if (!name) return null;
+  return { type: "project", name };
+}
+
+/**
+ * Parses stream frontmatter. Returns `null` when the required fields
+ * (`title`, `project`, valid `status`, `created`, `updated`) are missing.
+ */
+export function parseStreamFrontmatter(fm: RawFrontmatter | undefined): StreamFrontmatter | null {
+  if (!fm) return null;
+
+  const title = asTrimmedString(fm.title);
+  const project = asTrimmedString(fm.project);
+  const created = asTrimmedString(fm.created);
+  const updated = asTrimmedString(fm.updated);
+
+  if (!title || !project || !isStreamStatus(fm.status) || !created || !updated) {
+    return null;
+  }
+
+  return {
+    title,
+    project,
+    status: fm.status,
+    created,
+    updated,
+    period: asTrimmedString(fm.period),
+  };
+}
