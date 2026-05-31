@@ -34,6 +34,38 @@ export type SortDirection = "asc" | "desc";
  */
 export type StreamsViewKind = "table";
 
+/**
+ * The popup filter (Task 10): status set, title substring, and inclusive
+ * `created`/`updated` date ranges. Every field is "empty" by default, meaning
+ * it constrains nothing; an empty `statuses` set passes all statuses. Date
+ * bounds are `YYYY-MM-DD` strings (or empty), compared against the date prefix
+ * of the stored `YYYY-MM-DDTHH:mm:ss` values.
+ */
+export interface StreamsFilter {
+  /** Statuses to include; empty = no status constraint (all pass). */
+  statuses: StreamStatus[];
+  /** Inclusive lower/upper bounds on `created` (`YYYY-MM-DD` or empty). */
+  createdFrom: string;
+  createdTo: string;
+  /** Inclusive lower/upper bounds on `updated` (`YYYY-MM-DD` or empty). */
+  updatedFrom: string;
+  updatedTo: string;
+}
+
+/** An all-empty filter — the "no filtering" baseline. */
+export const EMPTY_STREAMS_FILTER: StreamsFilter = {
+  statuses: [],
+  createdFrom: "",
+  createdTo: "",
+  updatedFrom: "",
+  updatedTo: "",
+};
+
+/** A deep copy of a filter (clones the `statuses` array so drafts stay isolated). */
+export function cloneStreamsFilter(filter: StreamsFilter): StreamsFilter {
+  return { ...filter, statuses: [...filter.statuses] };
+}
+
 /** View-agnostic widget state: which view, how it is sorted and filtered. */
 export interface StreamsViewState {
   view: StreamsViewKind;
@@ -41,15 +73,23 @@ export interface StreamsViewState {
   sortDir: SortDirection;
   /** Selected project, or `null` for all projects in scope. */
   projectFilter: string | null;
+  /** Live toolbar search on the title (case-insensitive substring). */
+  search: string;
+  /** Popup filter, committed via "Применить". */
+  filter: StreamsFilter;
 }
 
-/** Default state: table, newest first by creation date, no project filter. */
-export const DEFAULT_STREAMS_VIEW_STATE: StreamsViewState = {
-  view: "table",
-  sortBy: "created",
-  sortDir: "desc",
-  projectFilter: null,
-};
+/** A fresh default state: table, newest first by creation date, nothing filtered. */
+export function createDefaultStreamsViewState(): StreamsViewState {
+  return {
+    view: "table",
+    sortBy: "created",
+    sortDir: "desc",
+    projectFilter: null,
+    search: "",
+    filter: cloneStreamsFilter(EMPTY_STREAMS_FILTER),
+  };
+}
 
 /** Flattens a model {@link Stream} into a {@link StreamRow}. */
 export function streamToRow(stream: Stream): StreamRow {
@@ -112,4 +152,49 @@ export function distinctProjects(rows: StreamRow[]): string[] {
 /** Rows of `project`, or all rows when `project` is `null`. */
 export function filterByProject(rows: StreamRow[], project: string | null): StreamRow[] {
   return project === null ? rows : rows.filter((row) => row.project === project);
+}
+
+/**
+ * Case-insensitive substring match of `query` in `title`. An empty/blank query
+ * matches everything. Shared by the toolbar search and the popup's title field
+ * so both behave identically.
+ */
+export function matchesTitleSearch(title: string, query: string): boolean {
+  const needle = query.trim().toLowerCase();
+  return needle.length === 0 || title.toLowerCase().includes(needle);
+}
+
+/** Rows whose title contains `query` (case-insensitive substring). */
+export function filterBySearch(rows: StreamRow[], query: string): StreamRow[] {
+  return rows.filter((row) => matchesTitleSearch(row.title, query));
+}
+
+/** Whether `value`'s date prefix falls within the inclusive `[from, to]` bounds (empty bound = open). */
+function withinDateRange(value: string, from: string, to: string): boolean {
+  const date = value.slice(0, 10);
+  if (from.length > 0 && date < from) return false;
+  if (to.length > 0 && date > to) return false;
+  return true;
+}
+
+/** Whether `filter` constrains anything — drives the toolbar activity badge. */
+export function isStreamsFilterActive(filter: StreamsFilter): boolean {
+  return (
+    filter.statuses.length > 0 ||
+    filter.createdFrom.length > 0 ||
+    filter.createdTo.length > 0 ||
+    filter.updatedFrom.length > 0 ||
+    filter.updatedTo.length > 0
+  );
+}
+
+/** Rows passing `filter`: status set, title substring, and created/updated ranges (all ANDed). */
+export function applyStreamsFilter(rows: StreamRow[], filter: StreamsFilter): StreamRow[] {
+  const statuses = new Set(filter.statuses);
+  return rows.filter((row) => {
+    if (statuses.size > 0 && !statuses.has(row.status)) return false;
+    if (!withinDateRange(row.created, filter.createdFrom, filter.createdTo)) return false;
+    if (!withinDateRange(row.updated, filter.updatedFrom, filter.updatedTo)) return false;
+    return true;
+  });
 }

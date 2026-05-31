@@ -141,14 +141,169 @@
   height: var(--icon-s);
 }
 
-.axonite-projects-streams-filter {
+/* Toolbar search field (Task 10): text input with a trailing search icon. */
+.axonite-projects-streams-search {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.axonite-projects-streams-search-input {
+  padding: var(--size-4-1) var(--size-4-2);
+  padding-right: calc(var(--size-4-2) + var(--icon-s) + var(--size-4-1));
+  font-size: var(--font-ui-small);
+  line-height: 1.2;
+}
+
+.axonite-projects-streams-search-icon {
+  position: absolute;
+  right: var(--size-4-2);
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.axonite-projects-streams-search-icon .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
+/* Toolbar filter button (Task 10): icon button with an optional activity badge. */
+.axonite-projects-streams-filter-btn {
+  /* Pushed to the right corner; the empty gap sits to its left. */
   margin-left: auto;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--size-4-1) var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background-color: var(--interactive-normal);
+  box-shadow: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.axonite-projects-streams-filter-btn:hover {
+  background-color: var(--interactive-hover);
+  color: var(--text-normal);
+}
+
+.axonite-projects-streams-filter-btn.is-active {
+  color: var(--text-normal);
+}
+
+.axonite-projects-streams-filter-btn .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
+.axonite-projects-streams-filter-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--interactive-accent);
+}
+
+/* Filter popup (Task 10): anchored to the filter button, appended to <body>. */
+.axonite-projects-streams-filter-popup {
+  position: fixed;
+  z-index: var(--layer-menu);
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-3);
+  width: 320px;
+  max-width: calc(100vw - 16px);
+  padding: var(--size-4-3);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background-color: var(--background-primary);
+  box-shadow: var(--shadow-s);
+  font-size: var(--font-ui-small);
+}
+
+.axonite-projects-streams-filter-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-1);
+}
+
+.axonite-projects-streams-filter-label {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-medium);
+}
+
+.axonite-projects-streams-filter-statuses {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--size-4-1) var(--size-4-2);
+}
+
+.axonite-projects-streams-filter-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  cursor: pointer;
+}
+
+.axonite-projects-streams-filter-status-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+.axonite-projects-streams-filter-status-icon .svg-icon {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}
+
+.axonite-projects-streams-filter-range {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+}
+
+.axonite-projects-streams-filter-date {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.axonite-projects-streams-filter-range-sep {
+  color: var(--text-muted);
+}
+
+.axonite-projects-streams-filter-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--size-4-2);
 }
 
 .axonite-projects-streams-table {
   width: 100%;
   border-collapse: collapse;
   table-layout: auto;
+  border: none;
+}
+
+/* Borders are scoped to the table element (not the `*-th`/`*-row` classes) so
+   they out-specify Obsidian's default `.markdown-rendered table th/td` frame.
+   No outer border — only the header underline and per-row separators remain. */
+.axonite-projects-streams-table th,
+.axonite-projects-streams-table td {
+  border: none;
+}
+
+.axonite-projects-streams-table thead th {
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.axonite-projects-streams-table tbody td {
+  border-bottom: 1px solid var(--background-modifier-border-hover);
 }
 
 /* Obsidian's `.markdown-rendered table` sets its own font-size, which beats the
@@ -161,7 +316,6 @@
 
 .axonite-projects-streams-th {
   padding: var(--size-4-1) var(--size-4-2);
-  border-bottom: 1px solid var(--background-modifier-border);
   color: var(--text-muted);
   font-weight: var(--font-medium);
   text-align: left;
@@ -199,7 +353,6 @@
 
 .axonite-projects-streams-row td {
   padding: var(--size-4-1) var(--size-4-2);
-  border-bottom: 1px solid var(--background-modifier-border-hover);
   vertical-align: middle;
 }
 
@@ -210,21 +363,12 @@
   background-color: var(--background-modifier-hover);
 }
 
-/* Status column: narrow, centered, with tight horizontal padding so the lone
-   icon doesn't sit in a wide gutter. Applies to both the header and body cells. */
-.axonite-projects-streams-table th.axonite-projects-streams-status,
-.axonite-projects-streams-table td.axonite-projects-streams-status {
-  width: 1px;
-  padding-left: var(--size-4-1);
-  padding-right: var(--size-4-1);
-  text-align: center;
-  white-space: nowrap;
-}
-
+/* Title cell: the status icon sits inline before the name. */
 .axonite-projects-streams-status-icon {
   display: inline-flex;
   align-items: center;
   vertical-align: middle;
+  margin-right: var(--size-4-1);
 }
 
 .axonite-projects-streams-status-icon .svg-icon {

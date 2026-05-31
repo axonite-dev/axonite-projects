@@ -16,7 +16,6 @@ export interface StreamsTableHandlers {
  * a column sorts by; columns without it (the status column) are not sortable.
  */
 const COLUMNS: { label: string; sort?: StreamSortField; cls?: string }[] = [
-  { label: "", cls: "axonite-projects-streams-status" },
   { label: "Название", sort: "title" },
   { label: "Создан", sort: "created" },
   { label: "Обновлён", sort: "updated" },
@@ -72,16 +71,15 @@ export function renderStreamsTable(
     const tr = tbody.createEl("tr", { cls: "axonite-projects-streams-row" });
     tr.addEventListener("click", () => handlers.onOpenStream(row.path));
 
-    // Status column shows only the colored icon; the Russian label is kept as a
-    // tooltip / aria-label so the meaning stays accessible.
-    const statusTd = tr.createEl("td", { cls: "axonite-projects-streams-status" });
-    const icon = statusTd.createSpan({ cls: "axonite-projects-streams-status-icon" });
+    // Title cell leads with the colored status icon inline before the name; the
+    // Russian label is kept as a tooltip / aria-label so the meaning stays accessible.
+    const titleTd = tr.createEl("td", { cls: "axonite-projects-streams-title" });
+    const icon = titleTd.createSpan({ cls: "axonite-projects-streams-status-icon" });
     setIcon(icon, STREAM_STATUS_ICONS[row.status]);
     icon.style.color = STREAM_STATUS_COLORS[row.status];
     setTooltip(icon, STREAM_STATUS_LABELS[row.status]);
     icon.setAttribute("aria-label", STREAM_STATUS_LABELS[row.status]);
-
-    tr.createEl("td", { text: row.title, cls: "axonite-projects-streams-title" });
+    titleTd.createSpan({ text: row.title });
     tr.createEl("td", { text: displayDateTime(row.created), cls: "axonite-projects-streams-date" });
     tr.createEl("td", { text: displayDateTime(row.updated), cls: "axonite-projects-streams-date" });
   }

@@ -1,11 +1,15 @@
 import { App, MarkdownRenderChild, setIcon } from "obsidian";
 import { ProjectsRepository, RootFolderMissingError } from "@/repository";
+import { openStreamsFilterPopup } from "@/StreamsFilterPopup";
 import { renderStreamsTable } from "@/StreamsTableView";
 import {
+  applyStreamsFilter,
+  createDefaultStreamsViewState,
   defaultSortDirection,
-  DEFAULT_STREAMS_VIEW_STATE,
   distinctProjects,
   filterByProject,
+  filterBySearch,
+  isStreamsFilterActive,
   StreamRow,
   StreamsViewKind,
   StreamSortField,
@@ -74,7 +78,13 @@ const VIEW_OPTIONS: { kind: StreamsViewKind; label: string; icon: string }[] = [
  * which is when the plugin drops it from its refresh registry.
  */
 export class ProjectStreamsBlock extends MarkdownRenderChild {
-  private readonly state: StreamsViewState = { ...DEFAULT_STREAMS_VIEW_STATE };
+  private readonly state: StreamsViewState = createDefaultStreamsViewState();
+  /** Rows in scope from the last render — reused for in-place content redraws. */
+  private scoped: StreamRow[] = [];
+  /** The content container (table or "no matches" hint), redrawn on search/sort. */
+  private contentEl: HTMLElement | null = null;
+  /** Closes the open filter popup, or `null` when none is open. */
+  private closePopup: (() => void) | null = null;
 
   constructor(
     containerEl: HTMLElement,
@@ -90,6 +100,10 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
     this.render();
   }
 
+  onunload(): void {
+    this.closeFilterPopup();
+  }
+
   /** Recomputes the rows from the vault and redraws, preserving the view state. */
   refresh(): void {
     this.render();
@@ -97,6 +111,8 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
 
   private render(): void {
     const el = this.containerEl;
+    this.closeFilterPopup();
+    this.contentEl = null;
     el.empty();
     el.addClass("axonite-projects-streams");
 
@@ -126,10 +142,39 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
       return;
     }
 
+    this.scoped = scoped;
     this.renderToolbar(el, scoped);
+    this.contentEl = el.createDiv({ cls: "axonite-projects-streams-content" });
+    this.renderContent();
+  }
 
-    const filtered = filterByProject(scoped, this.state.projectFilter);
-    const content = el.createDiv({ cls: "axonite-projects-streams-content" });
+  /**
+   * Redraws just the content (table or "no matches" hint) from {@link scoped},
+   * applying the project filter, the toolbar search, and the popup filter. Kept
+   * separate from {@link render} so search keystrokes and sort clicks redraw the
+   * table without rebuilding the toolbar (which would steal the input's focus).
+   */
+  private renderContent(): void {
+    const content = this.contentEl;
+    if (!content) return;
+    content.empty();
+
+    const filtered = applyStreamsFilter(
+      filterBySearch(
+        filterByProject(this.scoped, this.state.projectFilter),
+        this.state.search,
+      ),
+      this.state.filter,
+    );
+
+    if (filtered.length === 0) {
+      content.createDiv({
+        cls: "axonite-projects-streams-hint",
+        text: "Нет стримов, удовлетворяющих условиям.",
+      });
+      return;
+    }
+
     switch (this.state.view) {
       case "table":
         renderStreamsTable(content, filtered, this.state, {
@@ -168,7 +213,12 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
     return inScope.flatMap((project) => project.streams.map(streamToRow));
   }
 
-  /** Renders the common toolbar: the view switcher and (multi-project) filter. */
+  /**
+   * Renders the common toolbar. Layout, left to right: view switcher, optional
+   * project filter, then — pushed to the far right via the filter button's
+   * `margin-left: auto` (so the gap sits in the middle) — the filter button and
+   * the search field in the right corner.
+   */
   private renderToolbar(el: HTMLElement, scoped: StreamRow[]): void {
     const toolbar = el.createDiv({ cls: "axonite-projects-streams-toolbar" });
 
@@ -185,6 +235,13 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
       });
     }
 
+    this.renderProjectFilter(toolbar, scoped);
+    this.renderFilterButton(toolbar);
+    this.renderSearch(toolbar);
+  }
+
+  /** Multi-project scope only: a dropdown to narrow the table to one project. */
+  private renderProjectFilter(toolbar: HTMLElement, scoped: StreamRow[]): void {
     const projects = distinctProjects(scoped);
     if (projects.length <= 1) {
       // Single project in scope: the filter is meaningless — drop any stale value.
@@ -203,8 +260,57 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
     select.value = this.state.projectFilter ?? "";
     select.addEventListener("change", () => {
       this.state.projectFilter = select.value.length > 0 ? select.value : null;
-      this.render();
+      this.renderContent();
     });
+  }
+
+  /** Toolbar search field: filters by title substring live, as the user types. */
+  private renderSearch(toolbar: HTMLElement): void {
+    const search = toolbar.createDiv({ cls: "axonite-projects-streams-search" });
+    const input = search.createEl("input", { cls: "axonite-projects-streams-search-input" });
+    input.type = "text";
+    input.placeholder = "Поиск";
+    input.value = this.state.search;
+    setIcon(search.createSpan({ cls: "axonite-projects-streams-search-icon" }), "search");
+    input.addEventListener("input", () => {
+      this.state.search = input.value;
+      this.renderContent();
+    });
+  }
+
+  /** Filter button: toggles the popup; shows an activity badge when a filter is set. */
+  private renderFilterButton(toolbar: HTMLElement): void {
+    const button = toolbar.createEl("button", { cls: "axonite-projects-streams-filter-btn" });
+    button.type = "button";
+    button.setAttribute("aria-label", "Фильтр");
+    setIcon(button.createSpan(), "filter");
+    if (isStreamsFilterActive(this.state.filter)) {
+      button.addClass("is-active");
+      button.createSpan({ cls: "axonite-projects-streams-filter-badge" });
+    }
+    button.addEventListener("click", () => this.toggleFilterPopup(button));
+  }
+
+  /** Opens the filter popup anchored to `anchor`, or closes it if already open. */
+  private toggleFilterPopup(anchor: HTMLElement): void {
+    if (this.closePopup) {
+      this.closeFilterPopup();
+      return;
+    }
+    this.closePopup = openStreamsFilterPopup(anchor, this.state.filter, {
+      onApply: (filter) => {
+        this.state.filter = filter;
+        this.render();
+      },
+      onClose: () => {
+        this.closePopup = null;
+      },
+    });
+  }
+
+  /** Closes the filter popup if open (idempotent). */
+  private closeFilterPopup(): void {
+    this.closePopup?.();
   }
 
   /** Flips the direction when re-clicking the sorted column, else switches to it. */
@@ -215,7 +321,7 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
       this.state.sortBy = field;
       this.state.sortDir = defaultSortDirection(field);
     }
-    this.render();
+    this.renderContent();
   }
 
   private openStream(path: string): void {
