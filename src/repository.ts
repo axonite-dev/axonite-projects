@@ -10,10 +10,14 @@ import {
 } from "@/layout";
 import {
   appendLogEntry,
+  LogEntry,
+  parseLogEntries,
   parseProjectFrontmatter,
   parseStreamFrontmatter,
   Project,
   ProjectsTree,
+  removeLogEntryAt,
+  replaceLogEntryAt,
   serializeProjectNote,
   serializeStreamNote,
   Stream,
@@ -36,6 +40,14 @@ export class EntityCreateError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "EntityCreateError";
+  }
+}
+
+/** Thrown when a log-entry operation targets an index outside the `## Логи` section. */
+export class LogEntryError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LogEntryError";
   }
 }
 
@@ -191,31 +203,75 @@ export class ProjectsRepository {
    * Reconciles the side effects of a status change on a stream note: bumps
    * `updated` to today and appends a dated change-log entry recording the
    * transition. Called by the watcher for both command-driven and manual edits.
+   * Returns the appended entry and the resulting note content.
    */
   async recordStatusChange(
     file: TFile,
     from: StreamStatus,
     to: StreamStatus,
-  ): Promise<void> {
+  ): Promise<{ entry: LogEntry; content: string }> {
     const now = new Date();
-    await this.app.fileManager.processFrontMatter(file, (fm) => {
-      fm.updated = formatDateTime(now);
-    });
+    await this.bumpUpdated(file, now);
+    const timestamp = formatLogTimestamp(now);
     const text = `Статус изменён: ${STREAM_STATUS_LABELS[from]} → ${STREAM_STATUS_LABELS[to]}.`;
-    await this.app.vault.process(file, (content) =>
-      appendLogEntry(content, formatLogTimestamp(now), text),
-    );
+    const content = await this.app.vault.process(file, (c) => appendLogEntry(c, timestamp, text));
+    return { entry: { timestamp, text }, content };
+  }
+
+  /** Reads the change-log entries of a stream note from disk, in file order. */
+  async readLogEntries(file: TFile): Promise<LogEntry[]> {
+    return parseLogEntries(await this.app.vault.read(file));
   }
 
   /**
    * Appends a dated entry to a stream note's `## Логи` section and bumps
-   * `updated` to today. Used by the "add log entry" command.
+   * `updated`. Returns the appended entry and the resulting note content.
    */
-  async addLogEntry(file: TFile, text: string): Promise<void> {
+  async appendLog(file: TFile, text: string): Promise<{ entry: LogEntry; content: string }> {
     const now = new Date();
-    await this.app.vault.process(file, (content) =>
-      appendLogEntry(content, formatLogTimestamp(now), text),
-    );
+    const timestamp = formatLogTimestamp(now);
+    // Bump `updated` first, then write the body last, so the caller can refresh
+    // the watcher snapshot with no `await` in between — closing the window where
+    // the body change could be observed and re-emitted before the snapshot updates.
+    await this.bumpUpdated(file, now);
+    const content = await this.app.vault.process(file, (c) => appendLogEntry(c, timestamp, text));
+    return { entry: { timestamp, text: text.trim() }, content };
+  }
+
+  /**
+   * Replaces the text of the entry at `index` (its timestamp is kept) and bumps
+   * `updated`. Returns the new entry, its previous value, and the note content.
+   *
+   * @throws {LogEntryError} when `index` is out of range.
+   */
+  async replaceLog(
+    file: TFile,
+    index: number,
+    text: string,
+  ): Promise<{ entry: LogEntry; previous: LogEntry; content: string }> {
+    const previous = (await this.readLogEntries(file))[index];
+    if (!previous) throw new LogEntryError(`Записи журнала №${index} не существует.`);
+    await this.bumpUpdated(file);
+    const content = await this.app.vault.process(file, (c) => replaceLogEntryAt(c, index, text));
+    return { entry: { timestamp: previous.timestamp, text: text.trim() }, previous, content };
+  }
+
+  /**
+   * Removes the entry at `index` and bumps `updated`. Returns the removed entry
+   * and the resulting note content.
+   *
+   * @throws {LogEntryError} when `index` is out of range.
+   */
+  async removeLog(file: TFile, index: number): Promise<{ entry: LogEntry; content: string }> {
+    const removed = (await this.readLogEntries(file))[index];
+    if (!removed) throw new LogEntryError(`Записи журнала №${index} не существует.`);
+    await this.bumpUpdated(file);
+    const content = await this.app.vault.process(file, (c) => removeLogEntryAt(c, index));
+    return { entry: removed, content };
+  }
+
+  /** Sets `updated` in a stream note's frontmatter to `now` (today by default). */
+  private async bumpUpdated(file: TFile, now: Date = new Date()): Promise<void> {
     await this.app.fileManager.processFrontMatter(file, (fm) => {
       fm.updated = formatDateTime(now);
     });

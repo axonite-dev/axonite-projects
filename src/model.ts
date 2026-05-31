@@ -59,6 +59,24 @@ export interface ProjectsTree {
   orphanStreams: Stream[];
 }
 
+/** A single change-log entry of a stream note: a timestamp line plus its body text. */
+export interface LogEntry {
+  /** `YYYY-MM-DD HH:mm` local timestamp line. */
+  timestamp: string;
+  /** Entry body — the lines under the timestamp, trimmed (empty for a placeholder). */
+  text: string;
+}
+
+/** Self-contained reference to a stream note, carried by log events (Task 8). */
+export interface StreamRef {
+  /** Parent project name (frontmatter `project`). */
+  project: string;
+  /** Stream title (frontmatter `title`). */
+  title: string;
+  /** Vault path of the stream note. */
+  path: string;
+}
+
 /** Raw frontmatter as exposed by Obsidian's metadata cache. */
 export type RawFrontmatter = Record<string, unknown>;
 
@@ -116,6 +134,16 @@ export function parseStreamFrontmatter(fm: RawFrontmatter | undefined): StreamFr
 }
 
 /**
+ * Builds a self-contained {@link StreamRef} from a note's path and frontmatter,
+ * or `null` when the frontmatter is not a valid stream. Used to stamp log events
+ * with the stream they belong to.
+ */
+export function streamRefOf(path: string, fm: RawFrontmatter | undefined): StreamRef | null {
+  const parsed = parseStreamFrontmatter(fm);
+  return parsed ? { project: parsed.project, title: parsed.title, path } : null;
+}
+
+/**
  * Renders a YAML scalar. Quotes (and escapes) the value when it could be
  * misread as YAML — otherwise leaves it bare for readability.
  */
@@ -147,6 +175,83 @@ const STREAM_SECTIONS = [
 /** Matches the `## Логи` change-log heading (the only allowed spelling). */
 const LOG_HEADING = /^##\s+Логи\s*$/;
 
+/** Matches a change-log entry's timestamp line, `YYYY-MM-DD HH:mm`. */
+const LOG_TIMESTAMP = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/;
+
+/** Line range of the `## Логи` section body within a note's split lines. */
+interface LogSection {
+  /** Line index of the `## Логи` heading. */
+  headingIdx: number;
+  /** First body line (right after the heading). */
+  bodyStart: number;
+  /** One past the last body line (the next heading of any level, or EOF). */
+  bodyEnd: number;
+}
+
+/** Locates the `## Логи` section in `lines`, or `null` when the heading is absent. */
+function locateLogSection(lines: string[]): LogSection | null {
+  const headingIdx = lines.findIndex((line) => LOG_HEADING.test(line));
+  if (headingIdx === -1) return null;
+  let bodyEnd = lines.length;
+  for (let i = headingIdx + 1; i < lines.length; i++) {
+    if (/^#{1,6}\s/.test(lines[i])) {
+      bodyEnd = i;
+      break;
+    }
+  }
+  return { headingIdx, bodyStart: headingIdx + 1, bodyEnd };
+}
+
+/** A parsed log entry together with the line range it occupies (for in-place edits). */
+interface LogEntrySpan extends LogEntry {
+  /** 0-based line index of the timestamp line. */
+  startLine: number;
+  /** One past the entry's last text line. */
+  endLine: number;
+}
+
+/**
+ * Parses the entries of the `## Логи` section, each as a timestamp line followed
+ * by its (possibly empty) body up to the next blank line. Non-timestamp blocks
+ * are skipped. Returns the entries with their line spans, in file order.
+ */
+function parseLogEntrySpans(lines: string[]): LogEntrySpan[] {
+  const section = locateLogSection(lines);
+  if (!section) return [];
+
+  const spans: LogEntrySpan[] = [];
+  let i = section.bodyStart;
+  while (i < section.bodyEnd) {
+    if (lines[i].trim() === "") {
+      i++;
+      continue;
+    }
+    if (!LOG_TIMESTAMP.test(lines[i].trim())) {
+      // Not an entry (stray text) — skip to the next blank line.
+      while (i < section.bodyEnd && lines[i].trim() !== "") i++;
+      continue;
+    }
+    const startLine = i;
+    const timestamp = lines[i].trim();
+    i++;
+    const textLines: string[] = [];
+    while (i < section.bodyEnd && lines[i].trim() !== "") {
+      textLines.push(lines[i]);
+      i++;
+    }
+    spans.push({ timestamp, text: textLines.join("\n").trim(), startLine, endLine: i });
+  }
+  return spans;
+}
+
+/** Parses the change-log entries of a note body, in file order. */
+export function parseLogEntries(content: string): LogEntry[] {
+  return parseLogEntrySpans(content.split("\n")).map(({ timestamp, text }) => ({
+    timestamp,
+    text,
+  }));
+}
+
 /**
  * Appends a dated entry to the `## Логи` section of a stream note body, keeping
  * the canonical format (a timestamp line, the text below it, a blank line
@@ -155,35 +260,107 @@ const LOG_HEADING = /^##\s+Логи\s*$/;
  * is created at the end of the note. The result always ends with a newline.
  */
 export function appendLogEntry(content: string, timestamp: string, text: string): string {
-  const entry = [timestamp, ...text.trim().split("\n").map((line) => line.trimEnd())].join("\n");
+  const entry = [
+    timestamp,
+    ...text
+      .trim()
+      .split("\n")
+      .map((line) => line.trimEnd()),
+  ].join("\n");
   const lines = content.split("\n");
-  const headingIdx = lines.findIndex((line) => LOG_HEADING.test(line));
+  const section = locateLogSection(lines);
 
-  if (headingIdx === -1) {
+  if (!section) {
     const base = content.replace(/\s+$/, "");
     return `${base}\n\n## Логи\n\n${entry}\n`;
   }
 
-  // The section runs until the next heading of any level, or end of file.
-  let end = lines.length;
-  for (let i = headingIdx + 1; i < lines.length; i++) {
-    if (/^#{1,6}\s/.test(lines[i])) {
-      end = i;
-      break;
-    }
-  }
-
-  const body = lines.slice(headingIdx + 1, end);
+  const body = lines.slice(section.bodyStart, section.bodyEnd);
   while (body.length && body[0].trim() === "") body.shift();
   while (body.length && body[body.length - 1].trim() === "") body.pop();
 
-  const section = body.length ? [...body, "", entry] : [entry];
-  const after = lines.slice(end);
-  const rebuilt = [...lines.slice(0, headingIdx + 1), "", ...section];
+  const newBody = body.length ? [...body, "", entry] : [entry];
+  const after = lines.slice(section.bodyEnd);
+  const rebuilt = [...lines.slice(0, section.bodyStart), "", ...newBody];
   if (after.length) rebuilt.push("", ...after);
 
   const result = rebuilt.join("\n");
   return result.endsWith("\n") ? result : `${result}\n`;
+}
+
+/**
+ * Replaces the body text of the entry at `index` (its timestamp is kept), keeping
+ * the surrounding entries untouched. A no-op when `index` is out of range. The
+ * result always ends with a newline.
+ */
+export function replaceLogEntryAt(content: string, index: number, text: string): string {
+  const lines = content.split("\n");
+  const span = parseLogEntrySpans(lines)[index];
+  if (!span) return content;
+
+  const body = text.trim().length
+    ? text
+        .trim()
+        .split("\n")
+        .map((line) => line.trimEnd())
+    : [];
+  lines.splice(span.startLine + 1, span.endLine - span.startLine - 1, ...body);
+  const result = lines.join("\n");
+  return result.endsWith("\n") ? result : `${result}\n`;
+}
+
+/**
+ * Removes the entry at `index` together with one adjacent blank separator, so the
+ * remaining entries keep the canonical spacing. A no-op when `index` is out of
+ * range. The result always ends with a newline.
+ */
+export function removeLogEntryAt(content: string, index: number): string {
+  const lines = content.split("\n");
+  const span = parseLogEntrySpans(lines)[index];
+  if (!span) return content;
+
+  let from = span.startLine;
+  let to = span.endLine;
+  if (to < lines.length && lines[to].trim() === "") {
+    to++;
+  } else if (from > 0 && lines[from - 1].trim() === "") {
+    from--;
+  }
+  lines.splice(from, to - from);
+  const result = lines.join("\n");
+  return result.endsWith("\n") ? result : `${result}\n`;
+}
+
+/** A single change between two entry lists: an add, a text update, or a delete. */
+export interface LogEntryChange {
+  op: "add" | "update" | "delete";
+  /** The entry after the change (the removed entry for `delete`). */
+  entry: LogEntry;
+  /** Previous value — present only for `update`. */
+  previous?: LogEntry;
+}
+
+/**
+ * Diffs two ordered change-log entry lists, matching entries by timestamp, and
+ * returns the adds, text-only updates, and deletes from `previous` to `next`.
+ * Used to recognize manual edits to the `## Логи` section. Entries sharing a
+ * timestamp collapse to one key (minute-precision timestamps rarely collide);
+ * this is good enough for the one-edit-at-a-time case manual editing produces.
+ */
+export function diffLogEntries(previous: LogEntry[], next: LogEntry[]): LogEntryChange[] {
+  const prevByTimestamp = new Map(previous.map((entry) => [entry.timestamp, entry]));
+  const nextByTimestamp = new Map(next.map((entry) => [entry.timestamp, entry]));
+  const changes: LogEntryChange[] = [];
+
+  for (const entry of next) {
+    const before = prevByTimestamp.get(entry.timestamp);
+    if (!before) changes.push({ op: "add", entry });
+    else if (before.text !== entry.text) changes.push({ op: "update", entry, previous: before });
+  }
+  for (const entry of previous) {
+    if (!nextByTimestamp.has(entry.timestamp)) changes.push({ op: "delete", entry });
+  }
+  return changes;
 }
 
 /**
@@ -227,19 +404,15 @@ export function insertEmptyLogEntry(
   const next = appendLogEntry(setUpdatedFrontmatter(content, updated), timestamp, "");
   const lines = next.split("\n");
 
-  const headingIdx = lines.findIndex((line) => LOG_HEADING.test(line));
-  let end = lines.length;
-  for (let i = headingIdx + 1; i < lines.length; i++) {
-    if (/^#{1,6}\s/.test(lines[i])) {
-      end = i;
-      break;
-    }
-  }
+  // `appendLogEntry` created the section if it was missing, so it exists here.
+  const section = locateLogSection(lines);
+  const bodyStart = section ? section.bodyStart : 0;
+  const bodyEnd = section ? section.bodyEnd : lines.length;
 
   // The just-appended entry is the section's last one; its timestamp line is the
   // last line in the section equal to `timestamp`, and the cursor goes below it.
-  let timestampLine = headingIdx + 1;
-  for (let i = headingIdx + 1; i < end; i++) {
+  let timestampLine = bodyStart;
+  for (let i = bodyStart; i < bodyEnd; i++) {
     if (lines[i] === timestamp) timestampLine = i;
   }
 

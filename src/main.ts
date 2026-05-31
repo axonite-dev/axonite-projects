@@ -1,9 +1,15 @@
 import { Notice, Plugin, TFile } from "obsidian";
 import { AxoniteProjectsSettings, DEFAULT_SETTINGS, StreamStatus } from "@/settings";
 import { AxoniteProjectsSettingTab } from "@/AxoniteProjectsSettingTab";
-import { EntityCreateError, ProjectsRepository, RootFolderMissingError } from "@/repository";
+import {
+  EntityCreateError,
+  LogEntryError,
+  ProjectsRepository,
+  RootFolderMissingError,
+} from "@/repository";
 import { projectFolderOf, toRootRelative } from "@/layout";
-import { parseStreamFrontmatter, Project } from "@/model";
+import { LogEntry, parseStreamFrontmatter, Project, StreamRef, streamRefOf } from "@/model";
+import { AxoniteProjectsEvents } from "@/events";
 import { CreateProjectModal } from "@/CreateProjectModal";
 import { CreateStreamModal } from "@/CreateStreamModal";
 import { ChangeStreamStatusModal } from "@/ChangeStreamStatusModal";
@@ -15,13 +21,20 @@ import { streamStatusPanelExtension } from "@/StreamStatusPanel";
 export default class AxoniteProjectsPlugin extends Plugin {
   settings: AxoniteProjectsSettings = { ...DEFAULT_SETTINGS };
   repository!: ProjectsRepository;
+  /** Public event bus — other plugins subscribe here (see `docs/log-events-api.md`). */
+  readonly events = new AxoniteProjectsEvents();
   private statusWatcher!: StreamStatusWatcher;
 
   async onload(): Promise<void> {
     await this.loadSettings();
 
     this.repository = new ProjectsRepository(this.app, this.settings);
-    this.statusWatcher = new StreamStatusWatcher(this.app, this.settings, this.repository);
+    this.statusWatcher = new StreamStatusWatcher(
+      this.app,
+      this.settings,
+      this.repository,
+      (event) => this.events.emitLogEntry(event),
+    );
 
     this.addSettingTab(new AxoniteProjectsSettingTab(this.app, this));
 
@@ -55,11 +68,16 @@ export default class AxoniteProjectsPlugin extends Plugin {
       callback: () => this.openAddLogEntryModal(),
     });
 
-    // Reconcile `updated` and the change log whenever a stream's status changes.
+    // Reconcile `updated`/the change log on status changes, and emit log events
+    // for manual edits to the `## Логи` section (Task 8). `data` is the new note
+    // content, which the watcher diffs against its last seen snapshot.
     this.registerEvent(
-      this.app.metadataCache.on("changed", (file) => void this.statusWatcher.handleChange(file)),
+      this.app.metadataCache.on(
+        "changed",
+        (file, data, cache) => void this.statusWatcher.handleChange(file, data, cache),
+      ),
     );
-    this.app.workspace.onLayoutReady(() => this.statusWatcher.seed());
+    this.app.workspace.onLayoutReady(() => void this.statusWatcher.seed());
 
     // In-note widget: a "+" button at the `## Логи` heading of stream notes that
     // drops a fresh, empty change-log entry for inline typing (see docs/tasks.md).
@@ -68,8 +86,9 @@ export default class AxoniteProjectsPlugin extends Plugin {
     // In-note widget: a status panel above a stream note's body — a button with
     // the current status that opens a dropdown of allowed transitions (Task 6).
     this.registerEditorExtension(
-      streamStatusPanelExtension(this.repository, (file, status) =>
-        void this.changeStreamStatus(file, status),
+      streamStatusPanelExtension(
+        this.repository,
+        (file, status) => void this.changeStreamStatus(file, status),
       ),
     );
   }
@@ -169,12 +188,13 @@ export default class AxoniteProjectsPlugin extends Plugin {
       new Notice("Axonite Projects: откройте заметку стрима, чтобы добавить запись.");
       return;
     }
-    new AddLogEntryModal(this.app, (text) => this.addLogEntry(stream.file, text)).open();
+    new AddLogEntryModal(this.app, (text) => this.submitLogEntry(stream.file, text)).open();
   }
 
-  private async addLogEntry(file: TFile, text: string): Promise<boolean> {
+  /** Adds a log entry via the public API and reports the outcome to the user. */
+  private async submitLogEntry(file: TFile, text: string): Promise<boolean> {
     try {
-      await this.repository.addLogEntry(file, text);
+      await this.addLogEntry(file, text);
       new Notice("Запись добавлена в журнал стрима.");
       return true;
     } catch (error) {
@@ -182,6 +202,64 @@ export default class AxoniteProjectsPlugin extends Plugin {
       new Notice("Axonite Projects: не удалось добавить запись. Подробности в консоли.");
       return false;
     }
+  }
+
+  // --- Public API: change-log entries of a stream note (Task 8) ----------------
+  // Each mutation writes through the repository, refreshes the watcher's snapshot
+  // (so it does not re-emit the same change), and fires a `log-entry` event.
+  // Documented in `docs/log-events-api.md`.
+
+  /** Reads the change-log entries of a stream note, in file order. */
+  getLogEntries(file: TFile): Promise<LogEntry[]> {
+    this.requireStream(file);
+    return this.repository.readLogEntries(file);
+  }
+
+  /** Appends a dated entry to a stream note's `## Логи`; emits an `add` event. */
+  async addLogEntry(file: TFile, text: string): Promise<LogEntry> {
+    this.requireStream(file);
+    if (!text.trim()) throw new LogEntryError("Текст записи пуст.");
+    const { entry, content } = await this.repository.appendLog(file, text);
+    this.statusWatcher.syncLogSnapshot(file.path, content);
+    this.events.emitLogEntry({ op: "add", stream: this.streamRefOrThrow(file), entry });
+    return entry;
+  }
+
+  /** Replaces the text of the entry at `index`; emits an `update` event. */
+  async updateLogEntry(file: TFile, index: number, text: string): Promise<LogEntry> {
+    this.requireStream(file);
+    const { entry, previous, content } = await this.repository.replaceLog(file, index, text);
+    this.statusWatcher.syncLogSnapshot(file.path, content);
+    this.events.emitLogEntry({
+      op: "update",
+      stream: this.streamRefOrThrow(file),
+      entry,
+      previous,
+    });
+    return entry;
+  }
+
+  /** Removes the entry at `index`; emits a `delete` event. */
+  async deleteLogEntry(file: TFile, index: number): Promise<LogEntry> {
+    this.requireStream(file);
+    const { entry, content } = await this.repository.removeLog(file, index);
+    this.statusWatcher.syncLogSnapshot(file.path, content);
+    this.events.emitLogEntry({ op: "delete", stream: this.streamRefOrThrow(file), entry });
+    return entry;
+  }
+
+  /** Asserts `file` is a stream note, throwing a {@link LogEntryError} otherwise. */
+  private requireStream(file: TFile): void {
+    if (!this.repository.isStreamPath(file)) {
+      throw new LogEntryError("Заметка не является стримом Axonite Projects.");
+    }
+  }
+
+  /** Builds the stream reference for a log event, or throws if the frontmatter is unreadable. */
+  private streamRefOrThrow(file: TFile): StreamRef {
+    const ref = streamRefOf(file.path, this.app.metadataCache.getFileCache(file)?.frontmatter);
+    if (!ref) throw new LogEntryError("Не удалось прочитать данные стрима из frontmatter.");
+    return ref;
   }
 
   /** The active note as a stream (file + current status), or `null` if it is not one. */
