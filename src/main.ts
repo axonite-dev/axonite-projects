@@ -1,4 +1,4 @@
-import { Notice, Plugin, TFile } from "obsidian";
+import { debounce, Notice, Plugin, TFile } from "obsidian";
 import { AxoniteProjectsSettings, DEFAULT_SETTINGS, StreamStatus } from "@/settings";
 import { AxoniteProjectsSettingTab } from "@/AxoniteProjectsSettingTab";
 import {
@@ -17,6 +17,11 @@ import { AddLogEntryModal } from "@/AddLogEntryModal";
 import { StreamStatusWatcher } from "@/StreamStatusWatcher";
 import { logEntryButtonExtension } from "@/LogEntryButton";
 import { streamStatusPanelExtension } from "@/StreamStatusPanel";
+import {
+  parseStreamsBlockConfig,
+  ProjectStreamsBlock,
+  STREAMS_BLOCK_LANGUAGE,
+} from "@/ProjectStreamsBlock";
 
 export default class AxoniteProjectsPlugin extends Plugin {
   settings: AxoniteProjectsSettings = { ...DEFAULT_SETTINGS };
@@ -90,6 +95,51 @@ export default class AxoniteProjectsPlugin extends Plugin {
         this.repository,
         (file, status) => void this.changeStreamStatus(file, status),
       ),
+    );
+
+    this.registerStreamsBlock();
+  }
+
+  /**
+   * Registers the `axonite-projects-streams` code-block widget (Task 9): a sortable,
+   * filterable table of a project's streams that renders in both Live Preview and
+   * Reading view. Live blocks are tracked so a vault change under the root folder
+   * (a status edit, a new stream, a rename) redraws them without a re-open.
+   */
+  private registerStreamsBlock(): void {
+    const blocks = new Set<ProjectStreamsBlock>();
+    const refresh = debounce(() => blocks.forEach((block) => block.refresh()), 200, true);
+
+    const underRoot = (path: string): boolean => {
+      const root = this.settings.rootFolder.trim();
+      return root.length > 0 && (path === root || path.startsWith(`${root}/`));
+    };
+    const refreshIfUnderRoot = (path: string): void => {
+      if (underRoot(path)) refresh();
+    };
+
+    this.registerMarkdownCodeBlockProcessor(STREAMS_BLOCK_LANGUAGE, (source, el, ctx) => {
+      const block = new ProjectStreamsBlock(
+        el,
+        this.app,
+        this.repository,
+        parseStreamsBlockConfig(source),
+        ctx.sourcePath,
+      );
+      blocks.add(block);
+      block.register(() => blocks.delete(block));
+      ctx.addChild(block);
+    });
+
+    this.registerEvent(
+      this.app.metadataCache.on("changed", (file) => refreshIfUnderRoot(file.path)),
+    );
+    this.registerEvent(this.app.vault.on("create", (file) => refreshIfUnderRoot(file.path)));
+    this.registerEvent(this.app.vault.on("delete", (file) => refreshIfUnderRoot(file.path)));
+    this.registerEvent(
+      this.app.vault.on("rename", (file, oldPath) => {
+        if (underRoot(file.path) || underRoot(oldPath)) refresh();
+      }),
     );
   }
 

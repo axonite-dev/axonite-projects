@@ -5,6 +5,7 @@ import {
   buildProjectPaths,
   buildStreamPaths,
   classifyEntityPath,
+  projectFolderOf,
   sanitizePathName,
   toRootRelative,
 } from "@/layout";
@@ -79,6 +80,16 @@ export class ProjectsRepository {
   isStreamPath(file: TFile): boolean {
     const relative = toRootRelative(this.settings.rootFolder.trim(), file.path);
     return relative !== null && classifyEntityPath(relative).kind === "stream";
+  }
+
+  /**
+   * The project folder a vault `path` belongs to (its first segment under the
+   * root folder), or `null` when the path is outside the root. Layout-only — used
+   * by the streams widget to resolve the project a note hosting the block sits in.
+   */
+  projectFolderForPath(path: string): string | null {
+    const relative = toRootRelative(this.settings.rootFolder.trim(), path);
+    return relative === null ? null : projectFolderOf(relative);
   }
 
   /** `true` when `file` is a valid stream note (right layout and frontmatter). */

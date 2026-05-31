@@ -1,0 +1,115 @@
+import { Stream } from "@/model";
+import { STREAM_STATUSES, StreamStatus } from "@/settings";
+
+/**
+ * View-agnostic data layer for the streams widget (Task 9). A {@link StreamRow}
+ * is a flat projection of a model {@link Stream} — the shape every representation
+ * (table now, gantt later) consumes. Sorting and filtering are pure functions
+ * here so the rendering layer stays dumb and the gantt can reuse them.
+ */
+
+/** A single stream as shown in the streams widget, flattened from the model. */
+export interface StreamRow {
+  status: StreamStatus;
+  title: string;
+  /** `created` frontmatter (`YYYY-MM-DDTHH:mm:ss`). */
+  created: string;
+  /** `updated` frontmatter (`YYYY-MM-DDTHH:mm:ss`). */
+  updated: string;
+  /** Parent project name. */
+  project: string;
+  /** Vault path of the stream note (for opening it on click). */
+  path: string;
+}
+
+/** Columns the table can be sorted by. */
+export type StreamSortField = "status" | "title" | "created" | "updated";
+
+export type SortDirection = "asc" | "desc";
+
+/**
+ * Available representations of the streams data. Only the table exists today;
+ * the gantt and others land as separate tasks. Kept as the single switch point
+ * so adding a view is a local change (see `docs/tasks.md`, Task 9).
+ */
+export type StreamsViewKind = "table";
+
+/** View-agnostic widget state: which view, how it is sorted and filtered. */
+export interface StreamsViewState {
+  view: StreamsViewKind;
+  sortBy: StreamSortField;
+  sortDir: SortDirection;
+  /** Selected project, or `null` for all projects in scope. */
+  projectFilter: string | null;
+}
+
+/** Default state: table, newest first by creation date, no project filter. */
+export const DEFAULT_STREAMS_VIEW_STATE: StreamsViewState = {
+  view: "table",
+  sortBy: "created",
+  sortDir: "desc",
+  projectFilter: null,
+};
+
+/** Flattens a model {@link Stream} into a {@link StreamRow}. */
+export function streamToRow(stream: Stream): StreamRow {
+  return {
+    status: stream.status,
+    title: stream.title,
+    created: stream.created,
+    updated: stream.updated,
+    project: stream.project,
+    path: stream.path,
+  };
+}
+
+/** Workflow rank of a status (its index in {@link STREAM_STATUSES}) for sorting. */
+function statusRank(status: StreamStatus): number {
+  return STREAM_STATUSES.indexOf(status);
+}
+
+/** Compares two rows by `field`, ascending — callers apply the direction. */
+function compareByField(a: StreamRow, b: StreamRow, field: StreamSortField): number {
+  switch (field) {
+    case "status":
+      return statusRank(a.status) - statusRank(b.status);
+    case "title":
+      return a.title.localeCompare(b.title);
+    case "created":
+      return a.created.localeCompare(b.created);
+    case "updated":
+      return a.updated.localeCompare(b.updated);
+  }
+}
+
+/**
+ * Returns a new array of `rows` sorted by `field`/`dir`. Ties fall back to
+ * creation date descending (newest first) for a stable, sensible order.
+ */
+export function sortStreamRows(
+  rows: StreamRow[],
+  field: StreamSortField,
+  dir: SortDirection,
+): StreamRow[] {
+  const sign = dir === "asc" ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const primary = compareByField(a, b, field) * sign;
+    return primary !== 0 ? primary : b.created.localeCompare(a.created);
+  });
+}
+
+/** The sort direction a column defaults to when first selected. */
+export function defaultSortDirection(field: StreamSortField): SortDirection {
+  // Dates read most naturally newest-first; status/title alphabetically.
+  return field === "created" || field === "updated" ? "desc" : "asc";
+}
+
+/** Distinct project names present in `rows`, alphabetically. */
+export function distinctProjects(rows: StreamRow[]): string[] {
+  return [...new Set(rows.map((row) => row.project))].sort((a, b) => a.localeCompare(b));
+}
+
+/** Rows of `project`, or all rows when `project` is `null`. */
+export function filterByProject(rows: StreamRow[], project: string | null): StreamRow[] {
+  return project === null ? rows : rows.filter((row) => row.project === project);
+}

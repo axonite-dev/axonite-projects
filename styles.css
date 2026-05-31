@@ -86,3 +86,157 @@
   width: var(--icon-s);
   height: var(--icon-s);
 }
+
+/* Streams table widget rendered from an `axonite-projects-streams` code block (Task 9). */
+.axonite-projects-streams {
+  margin: var(--size-4-2) 0;
+  font-size: calc(var(--font-ui-smaller) - 1px);
+}
+
+.axonite-projects-streams-hint {
+  padding: var(--size-4-2) var(--size-4-3);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  color: var(--text-muted);
+}
+
+.axonite-projects-streams-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  margin-bottom: var(--size-4-2);
+}
+
+.axonite-projects-streams-views {
+  display: inline-flex;
+  gap: var(--size-4-1);
+}
+
+.axonite-projects-streams-view-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  padding: var(--size-4-1) var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background-color: var(--interactive-normal);
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.axonite-projects-streams-view-btn:hover {
+  background-color: var(--interactive-hover);
+}
+
+.axonite-projects-streams-view-btn.is-active {
+  background-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.axonite-projects-streams-view-btn .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
+.axonite-projects-streams-filter {
+  margin-left: auto;
+}
+
+.axonite-projects-streams-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: auto;
+}
+
+/* Obsidian's `.markdown-rendered table` sets its own font-size, which beats the
+   size inherited from the container — restate it on the table and its cells. */
+.axonite-projects-streams-table,
+.axonite-projects-streams-table th,
+.axonite-projects-streams-table td {
+  font-size: calc(var(--font-ui-smaller) - 1px);
+}
+
+.axonite-projects-streams-th {
+  padding: var(--size-4-1) var(--size-4-2);
+  border-bottom: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+  font-weight: var(--font-medium);
+  text-align: left;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.axonite-projects-streams-th-sortable {
+  cursor: pointer;
+}
+
+.axonite-projects-streams-th-sortable:hover {
+  color: var(--text-normal);
+}
+
+.axonite-projects-streams-th.is-sorted {
+  color: var(--text-normal);
+}
+
+.axonite-projects-streams-sort {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin-left: var(--size-4-1);
+}
+
+.axonite-projects-streams-sort .svg-icon {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}
+
+.axonite-projects-streams-row {
+  cursor: pointer;
+}
+
+.axonite-projects-streams-row td {
+  padding: var(--size-4-1) var(--size-4-2);
+  border-bottom: 1px solid var(--background-modifier-border-hover);
+  vertical-align: middle;
+}
+
+/* Highlight the whole row on hover. Targeted via the table class + `tbody` so it
+   out-specifies Obsidian's built-in alternating-column cell backgrounds
+   (`td:nth-child(...)`), which otherwise leave every other cell un-highlighted. */
+.axonite-projects-streams-table tbody tr.axonite-projects-streams-row:hover > td {
+  background-color: var(--background-modifier-hover);
+}
+
+/* Status column: narrow, centered, with tight horizontal padding so the lone
+   icon doesn't sit in a wide gutter. Applies to both the header and body cells. */
+.axonite-projects-streams-table th.axonite-projects-streams-status,
+.axonite-projects-streams-table td.axonite-projects-streams-status {
+  width: 1px;
+  padding-left: var(--size-4-1);
+  padding-right: var(--size-4-1);
+  text-align: center;
+  white-space: nowrap;
+}
+
+.axonite-projects-streams-status-icon {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+}
+
+.axonite-projects-streams-status-icon .svg-icon {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}
+
+.axonite-projects-streams-title {
+  color: var(--text-normal);
+}
+
+.axonite-projects-streams-date {
+  color: var(--text-muted);
+  white-space: nowrap;
+}

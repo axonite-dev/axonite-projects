@@ -1,5 +1,12 @@
 /** Stream lifecycle statuses, in workflow order. `done` and `canceled` are terminal. */
-export const STREAM_STATUSES = ["backlog", "active", "paused", "blocked", "done", "canceled"] as const;
+export const STREAM_STATUSES = [
+  "backlog",
+  "active",
+  "paused",
+  "blocked",
+  "done",
+  "canceled",
+] as const;
 
 export type StreamStatus = (typeof STREAM_STATUSES)[number];
 

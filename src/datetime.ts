@@ -24,3 +24,16 @@ export function formatDateTime(date: Date): string {
 export function formatLogTimestamp(date: Date): string {
   return `${formatDate(date)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
 }
+
+/**
+ * Reformats a stored `YYYY-MM-DDTHH:mm:ss` value (frontmatter `created`/`updated`)
+ * for display as `DD.MM.YYYY HH:mm` — day-first, dropping the seconds. Falls back
+ * to the raw value when it doesn't match the expected shape. Display-only: sorting
+ * still runs on the raw (lexically ordered) stored value, so it stays correct.
+ */
+export function displayDateTime(value: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})/.exec(value);
+  if (!match) return value;
+  const [, year, month, day, time] = match;
+  return `${day}.${month}.${year} ${time}`;
+}
