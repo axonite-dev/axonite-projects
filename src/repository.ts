@@ -1,5 +1,6 @@
 import { App, TFile, TFolder } from "obsidian";
 import { AxoniteProjectsSettings, STREAM_STATUS_LABELS, StreamStatus } from "@/settings";
+import { formatDateTime, formatLogTimestamp, pad2 } from "@/datetime";
 import {
   buildProjectPaths,
   buildStreamPaths,
@@ -38,26 +39,6 @@ export class EntityCreateError extends Error {
   }
 }
 
-function pad2(value: number): string {
-  return value.toString().padStart(2, "0");
-}
-
-/** `YYYY-MM-DD`. */
-function formatDate(date: Date): string {
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
-}
-
-/** `YYYY-MM-DDTHH:mm:ss` (local time) — used for `created`/`updated`. */
-function formatDateTime(date: Date): string {
-  const time = `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
-  return `${formatDate(date)}T${time}`;
-}
-
-/** `YYYY-MM-DD HH:mm` (local time, minute precision) — used for change-log entries. */
-function formatLogTimestamp(date: Date): string {
-  return `${formatDate(date)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-}
-
 /**
  * Reads and writes the project → stream hierarchy in the vault. Entities are
  * Markdown notes under the configured root folder; this repository scans them
@@ -76,6 +57,13 @@ export class ProjectsRepository {
     if (root.length === 0) return null;
     const folder = this.app.vault.getAbstractFileByPath(root);
     return folder instanceof TFolder ? folder : null;
+  }
+
+  /** `true` when `file` is a valid stream note (right layout and frontmatter). */
+  isStreamNote(file: TFile): boolean {
+    const relative = toRootRelative(this.settings.rootFolder.trim(), file.path);
+    if (relative === null || classifyEntityPath(relative).kind !== "stream") return false;
+    return parseStreamFrontmatter(this.app.metadataCache.getFileCache(file)?.frontmatter) !== null;
   }
 
   /**

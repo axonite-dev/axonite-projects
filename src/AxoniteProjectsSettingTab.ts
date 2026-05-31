@@ -25,15 +25,15 @@ export class AxoniteProjectsSettingTab extends PluginSettingTab {
       // Empty path is the only invalid state — a non-existent folder is created
       // automatically when the first project/stream note is written.
       if (folder.length === 0) {
-        setting.controlEl.toggleClass("axonite-settings-invalid", true);
-        messageEl.className = "axonite-settings-error";
+        setting.controlEl.toggleClass("axonite-projects-settings-invalid", true);
+        messageEl.className = "axonite-projects-settings-error";
         messageEl.setText("Укажите папку для проектов.");
         return;
       }
 
       const exists = this.app.vault.getAbstractFileByPath(folder) instanceof TFolder;
-      setting.controlEl.toggleClass("axonite-settings-invalid", false);
-      messageEl.className = exists ? "" : "axonite-settings-info";
+      setting.controlEl.toggleClass("axonite-projects-settings-invalid", false);
+      messageEl.className = exists ? "" : "axonite-projects-settings-info";
       messageEl.setText(
         exists ? "" : `Папка «${folder}» не существует — будет создана автоматически.`,
       );

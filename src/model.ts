@@ -186,6 +186,66 @@ export function appendLogEntry(content: string, timestamp: string, text: string)
   return result.endsWith("\n") ? result : `${result}\n`;
 }
 
+/**
+ * Replaces the `updated:` value inside a note's leading YAML frontmatter,
+ * preserving the line count (so positions computed elsewhere stay valid). Leaves
+ * the content untouched when there is no frontmatter or no `updated` field.
+ */
+function setUpdatedFrontmatter(content: string, value: string): string {
+  if (!/^---\r?\n/.test(content)) return content;
+  const lines = content.split("\n");
+  let close = -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].trim() === "---") {
+      close = i;
+      break;
+    }
+  }
+  if (close === -1) return content;
+  for (let i = 1; i < close; i++) {
+    if (/^updated\s*:/.test(lines[i])) {
+      lines[i] = `updated: ${value}`;
+      return lines.join("\n");
+    }
+  }
+  return content;
+}
+
+/**
+ * Prepares a stream note for typing a fresh change-log entry: appends a new,
+ * empty entry (a `timestamp` line with a blank body line below it) to the
+ * `## Логи` section and bumps `updated`, then reports the line of that blank
+ * body line so the caller can place the cursor there. Reuses
+ * {@link appendLogEntry} for the section handling — the new entry is always the
+ * last one, so its timestamp line is located from the section's end.
+ */
+export function insertEmptyLogEntry(
+  content: string,
+  timestamp: string,
+  updated: string,
+): { content: string; cursorLine: number } {
+  const next = appendLogEntry(setUpdatedFrontmatter(content, updated), timestamp, "");
+  const lines = next.split("\n");
+
+  const headingIdx = lines.findIndex((line) => LOG_HEADING.test(line));
+  let end = lines.length;
+  for (let i = headingIdx + 1; i < lines.length; i++) {
+    if (/^#{1,6}\s/.test(lines[i])) {
+      end = i;
+      break;
+    }
+  }
+
+  // The just-appended entry is the section's last one; its timestamp line is the
+  // last line in the section equal to `timestamp`, and the cursor goes below it.
+  let timestampLine = headingIdx + 1;
+  for (let i = headingIdx + 1; i < end; i++) {
+    if (lines[i] === timestamp) timestampLine = i;
+  }
+
+  return { content: next, cursorLine: timestampLine + 1 };
+}
+
 /** Serializes a stream note from frontmatter plus the empty section skeleton. */
 export function serializeStreamNote(fm: StreamFrontmatter): string {
   const front = [

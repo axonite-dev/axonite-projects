@@ -1,15 +1,43 @@
-.axonite-settings-invalid input {
+.axonite-projects-settings-invalid input {
   border-color: var(--text-error);
 }
 
-.axonite-settings-error:not(:empty) {
+.axonite-projects-settings-error:not(:empty) {
   margin: 0 0 var(--size-4-4);
   color: var(--text-error);
   font-size: var(--font-ui-smaller);
 }
 
-.axonite-settings-info:not(:empty) {
+.axonite-projects-settings-info:not(:empty) {
   margin: 0 0 var(--size-4-4);
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
+}
+
+/* "+" button rendered next to the `## Логи` heading of a stream note (Task 5). */
+.axonite-projects-log-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  margin-left: var(--size-4-2);
+  padding: 0;
+  width: 1.4em;
+  height: 1.4em;
+  border: none;
+  border-radius: 50%;
+  background-color: var(--interactive-normal);
+  box-shadow: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.axonite-projects-log-add-btn:hover {
+  background-color: var(--interactive-hover);
+  color: var(--text-normal);
+}
+
+.axonite-projects-log-add-btn .svg-icon {
+  width: 0.85em;
+  height: 0.85em;
 }

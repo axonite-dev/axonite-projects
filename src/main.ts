@@ -2,13 +2,14 @@ import { Notice, Plugin, TFile } from "obsidian";
 import { AxoniteProjectsSettings, DEFAULT_SETTINGS, StreamStatus } from "@/settings";
 import { AxoniteProjectsSettingTab } from "@/AxoniteProjectsSettingTab";
 import { EntityCreateError, ProjectsRepository, RootFolderMissingError } from "@/repository";
-import { classifyEntityPath, projectFolderOf, toRootRelative } from "@/layout";
+import { projectFolderOf, toRootRelative } from "@/layout";
 import { parseStreamFrontmatter, Project } from "@/model";
 import { CreateProjectModal } from "@/CreateProjectModal";
 import { CreateStreamModal } from "@/CreateStreamModal";
 import { ChangeStreamStatusModal } from "@/ChangeStreamStatusModal";
 import { AddLogEntryModal } from "@/AddLogEntryModal";
 import { StreamStatusWatcher } from "@/StreamStatusWatcher";
+import { logEntryButtonExtension } from "@/LogEntryButton";
 
 export default class AxoniteProjectsPlugin extends Plugin {
   settings: AxoniteProjectsSettings = { ...DEFAULT_SETTINGS };
@@ -59,7 +60,9 @@ export default class AxoniteProjectsPlugin extends Plugin {
     );
     this.app.workspace.onLayoutReady(() => this.statusWatcher.seed());
 
-    // In-note widgets (status panel, change-log button) are added per docs/tasks.md.
+    // In-note widget: a "+" button at the `## Логи` heading of stream notes that
+    // drops a fresh, empty change-log entry for inline typing (see docs/tasks.md).
+    this.registerEditorExtension(logEntryButtonExtension(this.repository));
   }
 
   async onunload(): Promise<void> {
@@ -175,9 +178,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
   /** The active note as a stream (file + current status), or `null` if it is not one. */
   private activeStream(): { file: TFile; status: StreamStatus } | null {
     const active = this.app.workspace.getActiveFile();
-    if (!active) return null;
-    const relative = toRootRelative(this.settings.rootFolder.trim(), active.path);
-    if (relative === null || classifyEntityPath(relative).kind !== "stream") return null;
+    if (!active || !this.repository.isStreamNote(active)) return null;
     const parsed = parseStreamFrontmatter(this.app.metadataCache.getFileCache(active)?.frontmatter);
     return parsed ? { file: active, status: parsed.status } : null;
   }
