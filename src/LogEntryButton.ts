@@ -62,7 +62,10 @@ export function logEntryButtonExtension(repository: ProjectsRepository) {
       private build(view: EditorView): DecorationSet {
         const builder = new RangeSetBuilder<Decoration>();
         const file = view.state.field(editorInfoField, false)?.file ?? null;
-        if (!file || !repository.isStreamNote(file)) return builder.finish();
+        // Gate on the path (layout) rather than `isStreamNote`: the latter reads the
+        // metadata cache, which briefly lags behind a status change and would make
+        // the button vanish mid-edit without coming back (no cache event rebuilds CM).
+        if (!file || !repository.isStreamPath(file)) return builder.finish();
 
         for (const { from, to } of view.visibleRanges) {
           let pos = from;

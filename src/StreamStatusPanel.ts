@@ -1,0 +1,144 @@
+import { editorInfoField, Menu, setIcon, TFile } from "obsidian";
+import { EditorState, RangeSetBuilder, StateField } from "@codemirror/state";
+import { Decoration, DecorationSet, EditorView, WidgetType } from "@codemirror/view";
+import { ProjectsRepository } from "@/repository";
+import {
+  getStreamStatusTransitions,
+  STREAM_STATUS_COLORS,
+  STREAM_STATUS_ICONS,
+  STREAM_STATUS_LABELS,
+  STREAM_STATUSES,
+  StreamStatus,
+} from "@/settings";
+
+/** Picks the `status` value out of a note's leading YAML frontmatter, if valid. */
+function readStreamStatusFromDoc(doc: string): StreamStatus | null {
+  const frontmatter = /^---\n([\s\S]*?)\n---/.exec(doc);
+  if (!frontmatter) return null;
+  const statusLine = /^status:\s*(.+)$/m.exec(frontmatter[1]);
+  if (!statusLine) return null;
+  const value = statusLine[1].trim().replace(/^["']|["']$/g, "");
+  return (STREAM_STATUSES as readonly string[]).includes(value) ? (value as StreamStatus) : null;
+}
+
+/** Character offset where the note body starts — right after the frontmatter block. */
+function bodyStartOffset(doc: string): number {
+  const frontmatter = /^---\n[\s\S]*?\n---[ \t]*\n?/.exec(doc);
+  return frontmatter ? frontmatter[0].length : 0;
+}
+
+/**
+ * In-note widget for stream notes (Task 6): a panel pinned above the body with a
+ * button showing the current status (emoji + Russian label + a chevron). Clicking
+ * it opens a dropdown of the allowed transitions from the current status (see
+ * `STREAM_STATUS_TRANSITIONS`), each labelled with its action text; selecting one
+ * reuses the Task 4 flow — `onSelect` writes the new `status`, and the status
+ * watcher reconciles `updated` and appends the change-log entry.
+ *
+ * Implemented as a CodeMirror `StateField` rather than a `ViewPlugin`: the panel
+ * is a *block* decoration (it occupies its own line above the body), and block
+ * decorations may only be supplied by a state field, not a view plugin. Like the
+ * log-entry button it lives only in the editor (Live Preview + source); the
+ * read-only Reading view has no CodeMirror extension. The status is read straight
+ * from the editor doc so the button stays in sync the instant the frontmatter
+ * changes (the metadata cache lags a tick behind an edit).
+ */
+export function streamStatusPanelExtension(
+  repository: ProjectsRepository,
+  onSelect: (file: TFile, to: StreamStatus) => void,
+) {
+  const build = (state: EditorState): DecorationSet => {
+    const builder = new RangeSetBuilder<Decoration>();
+    const file = state.field(editorInfoField, false)?.file ?? null;
+    if (!file || !repository.isStreamPath(file)) return builder.finish();
+
+    const doc = state.doc.toString();
+    const status = readStreamStatusFromDoc(doc);
+    if (!status) return builder.finish();
+
+    builder.add(
+      bodyStartOffset(doc),
+      bodyStartOffset(doc),
+      Decoration.widget({
+        widget: new StreamStatusPanelWidget(file, status, onSelect),
+        block: true,
+        side: -1,
+      }),
+    );
+    return builder.finish();
+  };
+
+  return StateField.define<DecorationSet>({
+    create: (state) => build(state),
+    update(value, tr) {
+      // The panel depends only on the frontmatter, so rebuild on doc changes;
+      // otherwise just remap the existing decoration through the edit.
+      return tr.docChanged ? build(tr.state) : value.map(tr.changes);
+    },
+    provide: (field) => EditorView.decorations.from(field),
+  });
+}
+
+/** The status button block rendered above a stream note's body. */
+class StreamStatusPanelWidget extends WidgetType {
+  constructor(
+    private readonly file: TFile,
+    private readonly status: StreamStatus,
+    private readonly onSelect: (file: TFile, to: StreamStatus) => void,
+  ) {
+    super();
+  }
+
+  eq(other: StreamStatusPanelWidget): boolean {
+    return (
+      other.status === this.status &&
+      other.file.path === this.file.path &&
+      other.onSelect === this.onSelect
+    );
+  }
+
+  toDOM(): HTMLElement {
+    const panel = document.createElement("div");
+    panel.className = "axonite-projects-status-panel";
+
+    const button = panel.createEl("button", { cls: "axonite-projects-status-btn" });
+    button.type = "button";
+    button.setAttribute("aria-label", "Изменить статус стрима");
+    const icon = button.createSpan({ cls: "axonite-projects-status-icon" });
+    setIcon(icon, STREAM_STATUS_ICONS[this.status]);
+    icon.style.color = STREAM_STATUS_COLORS[this.status];
+    button.createSpan({ text: STREAM_STATUS_LABELS[this.status] });
+    const chevron = button.createSpan({ cls: "axonite-projects-status-chevron" });
+    setIcon(chevron, "chevron-down");
+
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.openMenu(button);
+    });
+    return panel;
+  }
+
+  /** Opens the transition dropdown anchored under the button. */
+  private openMenu(button: HTMLElement): void {
+    const menu = new Menu();
+    // Force the DOM menu: the native macOS menu (default there) can't render
+    // custom Lucide icons, so item icons would silently not show.
+    menu.setUseNativeMenu(false);
+    for (const { to, label } of getStreamStatusTransitions(this.status)) {
+      menu.addItem((item) => {
+        item
+          .setTitle(label)
+          .setIcon(STREAM_STATUS_ICONS[to])
+          .onClick(() => this.onSelect(this.file, to));
+        // Tint the menu item's icon with the target status color. `iconEl` is set
+        // by `setIcon` but isn't in the public typings, so reach for it defensively
+        // — the icon still renders (just uncolored) if it ever goes away.
+        const iconEl = (item as unknown as { iconEl?: HTMLElement }).iconEl;
+        if (iconEl) iconEl.style.color = STREAM_STATUS_COLORS[to];
+      });
+    }
+    const rect = button.getBoundingClientRect();
+    menu.showAtPosition({ x: rect.left, y: rect.bottom });
+  }
+}

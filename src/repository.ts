@@ -59,10 +59,19 @@ export class ProjectsRepository {
     return folder instanceof TFolder ? folder : null;
   }
 
+  /**
+   * `true` when `file` sits at a stream note's path. Layout-only — ignores
+   * frontmatter and the metadata cache, so it is stable across edits (handy for
+   * editor widgets that re-render mid-edit, before the cache catches up).
+   */
+  isStreamPath(file: TFile): boolean {
+    const relative = toRootRelative(this.settings.rootFolder.trim(), file.path);
+    return relative !== null && classifyEntityPath(relative).kind === "stream";
+  }
+
   /** `true` when `file` is a valid stream note (right layout and frontmatter). */
   isStreamNote(file: TFile): boolean {
-    const relative = toRootRelative(this.settings.rootFolder.trim(), file.path);
-    if (relative === null || classifyEntityPath(relative).kind !== "stream") return false;
+    if (!this.isStreamPath(file)) return false;
     return parseStreamFrontmatter(this.app.metadataCache.getFileCache(file)?.frontmatter) !== null;
   }
 

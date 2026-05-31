@@ -41,3 +41,48 @@
   width: 0.85em;
   height: 0.85em;
 }
+
+/* Status panel rendered above a stream note's body (Task 6). */
+.axonite-projects-status-panel {
+  margin: var(--size-4-2) 0 var(--size-4-3);
+}
+
+.axonite-projects-status-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  padding: var(--size-4-1) var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background-color: var(--interactive-normal);
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.axonite-projects-status-btn:hover {
+  background-color: var(--interactive-hover);
+}
+
+.axonite-projects-status-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+.axonite-projects-status-icon .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
+.axonite-projects-status-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+}
+
+.axonite-projects-status-chevron .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}

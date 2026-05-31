@@ -1,5 +1,5 @@
-/** Stream lifecycle statuses, in workflow order. */
-export const STREAM_STATUSES = ["backlog", "active", "paused", "blocked", "done"] as const;
+/** Stream lifecycle statuses, in workflow order. `done` and `canceled` are terminal. */
+export const STREAM_STATUSES = ["backlog", "active", "paused", "blocked", "done", "canceled"] as const;
 
 export type StreamStatus = (typeof STREAM_STATUSES)[number];
 
@@ -14,7 +14,107 @@ export const STREAM_STATUS_LABELS: Record<StreamStatus, string> = {
   paused: "На паузе",
   blocked: "Заблокирован",
   done: "Завершено",
+  canceled: "Отменён",
 };
+
+/**
+ * Emoji marker per status — the icon half of the display layer
+ * (see the status table in `docs/stream-format.md`).
+ */
+export const STREAM_STATUS_EMOJI: Record<StreamStatus, string> = {
+  backlog: "📋",
+  active: "⏳",
+  paused: "⏸️",
+  blocked: "⛔",
+  done: "✅",
+  canceled: "🚫",
+};
+
+/** `"⏳ В работе"` — emoji + Russian label, the canonical way to show a status in UI. */
+export function formatStreamStatus(status: StreamStatus): string {
+  return `${STREAM_STATUS_EMOJI[status]} ${STREAM_STATUS_LABELS[status]}`;
+}
+
+/**
+ * Built-in (Lucide) icon name per status — the icon-based alternative to the
+ * emoji marker, used in editor widgets via Obsidian's `setIcon`. Kept alongside
+ * `STREAM_STATUS_EMOJI` (the emoji are retained for plain-text contexts such as
+ * the change log and `docs/stream-format.md`).
+ */
+export const STREAM_STATUS_ICONS: Record<StreamStatus, string> = {
+  backlog: "list-todo",
+  active: "play",
+  paused: "pause",
+  blocked: "ban",
+  done: "circle-check",
+  canceled: "circle-x",
+};
+
+/**
+ * Accent color per status as an Obsidian CSS variable — used to tint the status
+ * icon. Theme-aware (resolves in both light and dark themes); see the status
+ * table in `docs/stream-format.md`.
+ */
+export const STREAM_STATUS_COLORS: Record<StreamStatus, string> = {
+  backlog: "var(--text-muted)",
+  active: "var(--color-blue)",
+  paused: "var(--color-yellow)",
+  blocked: "var(--color-red)",
+  done: "var(--color-green)",
+  canceled: "var(--text-faint)",
+};
+
+/** A single allowed status change: the target status and the action label for its button. */
+export interface StreamStatusTransition {
+  /** Target status this transition moves the stream to. */
+  to: StreamStatus;
+  /** Action label for the button/menu item (verb phrase), e.g. "Взять в работу". */
+  label: string;
+}
+
+/**
+ * Allowed status transitions per current status — the lifecycle map from
+ * `docs/stream-format.md`. Keyed by the *current* status; each entry lists the
+ * statuses it may move to with a human-readable action label. Drives the status
+ * panel: for a stream's current `status`, render one button per allowed target.
+ *
+ * Note: this mirrors the recommended lifecycle (a guideline). Manual frontmatter
+ * edits are not validated against it — the plugin only logs whatever transition
+ * happens; this map governs which buttons the panel offers.
+ */
+export const STREAM_STATUS_TRANSITIONS: Record<StreamStatus, StreamStatusTransition[]> = {
+  backlog: [
+    { to: "active", label: "Взять в работу" },
+    { to: "canceled", label: "Отменить" },
+  ],
+  active: [
+    { to: "paused", label: "Поставить на паузу" },
+    { to: "blocked", label: "Заблокировать" },
+    { to: "done", label: "Завершить" },
+    { to: "canceled", label: "Отменить" },
+  ],
+  paused: [
+    { to: "active", label: "Возобновить" },
+    { to: "canceled", label: "Отменить" },
+  ],
+  blocked: [
+    { to: "active", label: "Разблокировать" },
+    { to: "paused", label: "Отложить" },
+    { to: "canceled", label: "Отменить" },
+  ],
+  done: [{ to: "active", label: "Переоткрыть" }],
+  canceled: [{ to: "active", label: "Реанимировать" }],
+};
+
+/** Allowed transitions from the given current status (empty array never happens — every status has at least one). */
+export function getStreamStatusTransitions(status: StreamStatus): StreamStatusTransition[] {
+  return STREAM_STATUS_TRANSITIONS[status];
+}
+
+/** Whether moving `from → to` is part of the recommended lifecycle. */
+export function canTransitionStreamStatus(from: StreamStatus, to: StreamStatus): boolean {
+  return STREAM_STATUS_TRANSITIONS[from].some((t) => t.to === to);
+}
 
 export interface AxoniteProjectsSettings {
   /** Vault folder that holds the project / stream notes. */

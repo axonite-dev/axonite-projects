@@ -10,6 +10,7 @@ import { ChangeStreamStatusModal } from "@/ChangeStreamStatusModal";
 import { AddLogEntryModal } from "@/AddLogEntryModal";
 import { StreamStatusWatcher } from "@/StreamStatusWatcher";
 import { logEntryButtonExtension } from "@/LogEntryButton";
+import { streamStatusPanelExtension } from "@/StreamStatusPanel";
 
 export default class AxoniteProjectsPlugin extends Plugin {
   settings: AxoniteProjectsSettings = { ...DEFAULT_SETTINGS };
@@ -63,6 +64,14 @@ export default class AxoniteProjectsPlugin extends Plugin {
     // In-note widget: a "+" button at the `## Логи` heading of stream notes that
     // drops a fresh, empty change-log entry for inline typing (see docs/tasks.md).
     this.registerEditorExtension(logEntryButtonExtension(this.repository));
+
+    // In-note widget: a status panel above a stream note's body — a button with
+    // the current status that opens a dropdown of allowed transitions (Task 6).
+    this.registerEditorExtension(
+      streamStatusPanelExtension(this.repository, (file, status) =>
+        void this.changeStreamStatus(file, status),
+      ),
+    );
   }
 
   async onunload(): Promise<void> {
