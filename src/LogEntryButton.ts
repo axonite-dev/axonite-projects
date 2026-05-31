@@ -1,4 +1,4 @@
-import { editorInfoField, setIcon, setTooltip } from "obsidian";
+import { Editor, editorInfoField, setIcon, setTooltip } from "obsidian";
 import { RangeSetBuilder } from "@codemirror/state";
 import {
   Decoration,
@@ -16,11 +16,44 @@ import { ProjectsRepository } from "@/repository";
 const LOG_HEADING = /^##\s+Логи\s*$/;
 
 /**
+ * Drops a fresh, empty change-log entry (today's timestamp with a blank body
+ * line) into `view`'s `## Логи` section and parks the cursor on that blank line,
+ * scrolled into view, so the entry is typed inline. Shared by the "+" button and
+ * the "Добавить запись" command so both behave identically.
+ */
+export function insertEmptyLogEntryIntoView(view: EditorView): void {
+  const now = new Date();
+  const { content, cursorLine } = insertEmptyLogEntry(
+    view.state.doc.toString(),
+    formatLogTimestamp(now),
+    formatDateTime(now),
+  );
+  view.dispatch({
+    changes: { from: 0, to: view.state.doc.length, insert: content },
+    selection: { anchor: lineStartOffset(content, cursorLine) },
+    scrollIntoView: true,
+  });
+  view.focus();
+}
+
+/**
+ * Command entry point mirroring the "+" button: inserts an empty log entry into
+ * the markdown `editor`'s underlying CodeMirror view. Returns `false` when the
+ * editor exposes no CodeMirror view (e.g. it is not a live markdown editor).
+ */
+export function insertEmptyLogEntryViaCommand(editor: Editor): boolean {
+  const view = (editor as unknown as { cm?: EditorView }).cm;
+  if (!view) return false;
+  insertEmptyLogEntryIntoView(view);
+  return true;
+}
+
+/**
  * In-note widget for the `## Логи` heading of stream notes (Task 5): a small
  * round "+" button rendered at the end of the heading line. Instead of opening a
- * modal, a click drops a fresh, empty change-log entry (today's timestamp with a
- * blank body line) into the section and parks the cursor on that blank line,
- * scrolled into view, so the entry is typed inline.
+ * modal, a click drops a fresh, empty change-log entry into the section and
+ * parks the cursor on the blank line for inline typing
+ * (see {@link insertEmptyLogEntryIntoView}).
  *
  * Implemented as a CodeMirror editor extension (decoration) rather than a Markdown
  * post-processor: post-processors don't run for headings in Live Preview, which
@@ -29,22 +62,6 @@ const LOG_HEADING = /^##\s+Логи\s*$/;
  * to move, so the button is intentionally editor-only.
  */
 export function logEntryButtonExtension(repository: ProjectsRepository) {
-  /** Inserts an empty, dated entry into the doc and positions the cursor for typing. */
-  const insertEntry = (view: EditorView): void => {
-    const now = new Date();
-    const { content, cursorLine } = insertEmptyLogEntry(
-      view.state.doc.toString(),
-      formatLogTimestamp(now),
-      formatDateTime(now),
-    );
-    view.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: content },
-      selection: { anchor: lineStartOffset(content, cursorLine) },
-      scrollIntoView: true,
-    });
-    view.focus();
-  };
-
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
@@ -75,7 +92,10 @@ export function logEntryButtonExtension(repository: ProjectsRepository) {
               builder.add(
                 line.to,
                 line.to,
-                Decoration.widget({ widget: new LogAddButtonWidget(insertEntry), side: 1 }),
+                Decoration.widget({
+                  widget: new LogAddButtonWidget(insertEmptyLogEntryIntoView),
+                  side: 1,
+                }),
               );
             }
             pos = line.to + 1;

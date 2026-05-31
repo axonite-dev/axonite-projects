@@ -1,4 +1,4 @@
-import { debounce, Notice, Plugin, TFile } from "obsidian";
+import { debounce, Editor, Notice, Plugin, TFile } from "obsidian";
 import { AxoniteProjectsSettings, DEFAULT_SETTINGS, StreamStatus } from "@/settings";
 import { AxoniteProjectsSettingTab } from "@/AxoniteProjectsSettingTab";
 import {
@@ -13,9 +13,8 @@ import { AxoniteProjectsEvents } from "@/events";
 import { CreateProjectModal } from "@/CreateProjectModal";
 import { CreateStreamModal } from "@/CreateStreamModal";
 import { ChangeStreamStatusModal } from "@/ChangeStreamStatusModal";
-import { AddLogEntryModal } from "@/AddLogEntryModal";
 import { StreamStatusWatcher } from "@/StreamStatusWatcher";
-import { logEntryButtonExtension } from "@/LogEntryButton";
+import { insertEmptyLogEntryViaCommand, logEntryButtonExtension } from "@/LogEntryButton";
 import { streamStatusPanelExtension } from "@/StreamStatusPanel";
 import {
   parseStreamsBlockConfig,
@@ -70,7 +69,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
     this.addCommand({
       id: "add-log-entry",
       name: "Добавить запись в журнал стрима",
-      callback: () => this.openAddLogEntryModal(),
+      editorCallback: (editor) => this.addEmptyLogEntry(editor),
     });
 
     // Reconcile `updated`/the change log on status changes, and emit log events
@@ -232,25 +231,19 @@ export default class AxoniteProjectsPlugin extends Plugin {
     }
   }
 
-  private openAddLogEntryModal(): void {
-    const stream = this.activeStream();
-    if (!stream) {
+  /**
+   * Inserts an empty, dated log entry into the active stream note and parks the
+   * cursor on it for inline typing — the same flow as the "+" button next to the
+   * `## Логи` heading (no modal). The watcher emits the `add` event once text is
+   * typed, exactly as for the button.
+   */
+  private addEmptyLogEntry(editor: Editor): void {
+    if (!this.activeStream()) {
       new Notice("Axonite Projects: откройте заметку стрима, чтобы добавить запись.");
       return;
     }
-    new AddLogEntryModal(this.app, (text) => this.submitLogEntry(stream.file, text)).open();
-  }
-
-  /** Adds a log entry via the public API and reports the outcome to the user. */
-  private async submitLogEntry(file: TFile, text: string): Promise<boolean> {
-    try {
-      await this.addLogEntry(file, text);
-      new Notice("Запись добавлена в журнал стрима.");
-      return true;
-    } catch (error) {
-      console.error("Axonite Projects: не удалось добавить запись", error);
-      new Notice("Axonite Projects: не удалось добавить запись. Подробности в консоли.");
-      return false;
+    if (!insertEmptyLogEntryViaCommand(editor)) {
+      new Notice("Axonite Projects: добавление записи доступно только в редакторе.");
     }
   }
 

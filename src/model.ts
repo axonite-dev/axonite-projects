@@ -255,9 +255,11 @@ export function parseLogEntries(content: string): LogEntry[] {
 /**
  * Appends a dated entry to the `## Логи` section of a stream note body, keeping
  * the canonical format (a timestamp line, the text below it, a blank line
- * between entries — see `docs/stream-format.md`). Entries are added at the end
- * of the section, preserving chronological order. When the section is absent it
- * is created at the end of the note. The result always ends with a newline.
+ * between entries — see `docs/stream-format.md`). The first entry follows the
+ * heading directly and the last entry abuts the next heading (no blank padding
+ * around the section). Entries are added at the end of the section, preserving
+ * chronological order. When the section is absent it is created at the end of
+ * the note. The result always ends with a newline.
  */
 export function appendLogEntry(content: string, timestamp: string, text: string): string {
   const entry = [
@@ -272,7 +274,7 @@ export function appendLogEntry(content: string, timestamp: string, text: string)
 
   if (!section) {
     const base = content.replace(/\s+$/, "");
-    return `${base}\n\n## Логи\n\n${entry}\n`;
+    return `${base}\n\n## Логи\n${entry}\n`;
   }
 
   const body = lines.slice(section.bodyStart, section.bodyEnd);
@@ -281,8 +283,8 @@ export function appendLogEntry(content: string, timestamp: string, text: string)
 
   const newBody = body.length ? [...body, "", entry] : [entry];
   const after = lines.slice(section.bodyEnd);
-  const rebuilt = [...lines.slice(0, section.bodyStart), "", ...newBody];
-  if (after.length) rebuilt.push("", ...after);
+  const rebuilt = [...lines.slice(0, section.bodyStart), ...newBody];
+  if (after.length) rebuilt.push(...after);
 
   const result = rebuilt.join("\n");
   return result.endsWith("\n") ? result : `${result}\n`;
