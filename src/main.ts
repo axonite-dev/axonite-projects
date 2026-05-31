@@ -59,7 +59,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
     );
     this.app.workspace.onLayoutReady(() => this.statusWatcher.seed());
 
-    // The side-panel view is added per docs/tasks.md.
+    // In-note widgets (status panel, change-log button) are added per docs/tasks.md.
   }
 
   async onunload(): Promise<void> {

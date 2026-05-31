@@ -27,7 +27,7 @@ Projects/                              # root folder (configurable in settings)
 
 `<PROJECT_NAME>` / `<STREAM_NAME>` are filesystem-path-safe names. A stream's `<YYYY>/<MM>` is fixed at **creation time** and never changes afterward (a status change does not move the folder). See `docs/tasks.md` for the canonical description.
 
-The project is at an early stage — `src/main.ts` is currently an empty `Plugin` shell that only loads settings. The build/lint/format toolchain is in place; the feature work is decomposed in `docs/tasks.md`. **Read `docs/tasks.md` before implementing features** — it defines the MVP increments (data model & storage → entity creation → status & change log → side-panel view) and what's explicitly out of scope.
+The project is at an early stage — `src/main.ts` is currently an empty `Plugin` shell that only loads settings. The build/lint/format toolchain is in place; the feature work is decomposed in `docs/tasks.md`. **Read `docs/tasks.md` before implementing features** — it defines the MVP increments (data model & storage → entity creation → status & change log → in-note widgets) and what's explicitly out of scope. All management UI is embedded directly into notes as widgets — there is no separate side-panel view.
 
 The sibling plugin `../axonite-memos` shares the same toolchain and conventions and is a useful reference for working patterns (settings tab, modals, vault file I/O, `styles.css` using Obsidian CSS variables).
 
