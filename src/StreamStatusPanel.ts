@@ -2,6 +2,12 @@ import { editorInfoField, Menu, setIcon, setTooltip, TFile } from "obsidian";
 import { EditorState, RangeSetBuilder, StateField } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { insertEmptyLogEntryIntoView } from "@/LogEntryButton";
+import {
+  firstStreamSectionLine,
+  insertStreamSections,
+  missingStreamSections,
+  StreamSection,
+} from "@/model";
 import { ProjectsRepository } from "@/repository";
 import {
   DEFAULT_STREAM_PRIORITY,
@@ -222,7 +228,97 @@ class StreamStatusPanelWidget extends WidgetType {
       event.stopPropagation();
       insertEmptyLogEntryIntoView(view);
     });
+
+    // An empty separator stretches to fill the row, pushing the "more" button to
+    // the far right of the panel.
+    panel.createSpan({ cls: "axonite-projects-panel-spacer" });
+
+    // "More" button, rightmost: a "⋯" that opens a menu of secondary, lower-
+    // priority actions (e.g. adding the stream's template sections).
+    const more = panel.createEl("button", { cls: "axonite-projects-more-btn" });
+    more.type = "button";
+    const moreIcon = more.createSpan({ cls: "axonite-projects-more-icon" });
+    setIcon(moreIcon, "more-horizontal");
+    setTooltip(more, "Дополнительные действия");
+    more.setAttribute("aria-label", "Дополнительные действия");
+    more.addEventListener("mousedown", (event) => event.preventDefault());
+    more.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.openMoreMenu(more, view);
+    });
     return panel;
+  }
+
+  /**
+   * Opens the secondary-actions menu anchored under the "⋯" button. Its first
+   * item, "Добавить пункты", opens a submenu of the stream's template sections
+   * (see `STREAM_SECTIONS`) that aren't yet present as headings: "Все пункты"
+   * adds every missing one, a separator, then one item per individual missing
+   * section. When all sections are already present the item stays visible but
+   * is disabled and offers no submenu.
+   */
+  private openMoreMenu(button: HTMLElement, view: EditorView): void {
+    const menu = new Menu();
+    // Force the DOM menu (same reasoning as the status/priority menus) so the
+    // submenu renders consistently.
+    menu.setUseNativeMenu(false);
+
+    const missing = missingStreamSections(view.state.doc.toString());
+    menu.addItem((item) => {
+      item.setTitle("Добавить пункты").setIcon("list-plus");
+      if (missing.length === 0) {
+        item.setDisabled(true);
+        return;
+      }
+      // `setSubmenu` is available at runtime (Obsidian ≥ 1.4) but isn't in the
+      // public typings yet, so reach for it through a cast. Force the DOM menu
+      // here too (same reasoning as the status/priority menus) so the submenu
+      // matches the custom status dropdown rather than the native macOS menu.
+      const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
+      submenu.setUseNativeMenu(false);
+      submenu.addItem((all) =>
+        all
+          .setTitle("Все пункты")
+          .setIcon("list-checks")
+          .onClick(() => {
+            // Selecting a submenu item leaves the menu chain open otherwise —
+            // close it explicitly before mutating the doc.
+            menu.hide();
+            this.insertSections(view, missing);
+          }),
+      );
+      submenu.addSeparator();
+      for (const section of missing) {
+        submenu.addItem((sub) =>
+          sub.setTitle(section).onClick(() => {
+            menu.hide();
+            this.insertSections(view, [section]);
+          }),
+        );
+      }
+    });
+
+    const rect = button.getBoundingClientRect();
+    menu.showAtPosition({ x: rect.left, y: rect.bottom });
+  }
+
+  /**
+   * Inserts the given template sections as bare `## <name>` headings at their
+   * canonical positions (no blank lines or body) by replacing the whole doc with
+   * the rewritten content — see {@link insertStreamSections} — then parks the
+   * cursor at the end of the first inserted heading line for immediate typing.
+   */
+  private insertSections(view: EditorView, sections: readonly StreamSection[]): void {
+    const content = insertStreamSections(view.state.doc.toString(), sections);
+    if (content === view.state.doc.toString()) return;
+    const line = firstStreamSectionLine(content, sections);
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: content },
+      selection: line !== -1 ? { anchor: lineEndOffset(content, line) } : undefined,
+      scrollIntoView: true,
+    });
+    view.focus();
   }
 
   /** Opens the transition dropdown anchored under the button. */
@@ -272,4 +368,16 @@ class StreamStatusPanelWidget extends WidgetType {
     const rect = button.getBoundingClientRect();
     menu.showAtPosition({ x: rect.left, y: rect.bottom });
   }
+}
+
+/** Character offset of the end of `lineIndex` (0-based) within `text` — before its newline. */
+function lineEndOffset(text: string, lineIndex: number): number {
+  let start = 0;
+  for (let i = 0; i < lineIndex; i++) {
+    const nl = text.indexOf("\n", start);
+    if (nl === -1) return text.length;
+    start = nl + 1;
+  }
+  const nl = text.indexOf("\n", start);
+  return nl === -1 ? text.length : nl;
 }

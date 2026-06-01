@@ -208,7 +208,7 @@ export function serializeProjectNote(name: string): string {
 
 // Body section headings of a stream note, in the canonical order (see
 // `docs/stream-format.md`). Created empty as a ready-to-fill skeleton.
-const STREAM_SECTIONS = [
+export const STREAM_SECTIONS = [
   "Цель",
   "DoD",
   "Описание",
@@ -218,6 +218,104 @@ const STREAM_SECTIONS = [
   "Логи",
   "Итоги",
 ] as const;
+
+/** One of the canonical stream body sections ({@link STREAM_SECTIONS}). */
+export type StreamSection = (typeof STREAM_SECTIONS)[number];
+
+/** Matches the `## <name>` heading line of a given stream section (exact name). */
+function sectionHeadingRegex(name: string): RegExp {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^##\\s+${escaped}\\s*$`);
+}
+
+/**
+ * Returns the canonical {@link STREAM_SECTIONS} not yet present in `content` as a
+ * `## <name>` heading, in canonical order. A section "exists" once its heading is
+ * there (regardless of any body beneath it).
+ */
+export function missingStreamSections(content: string): StreamSection[] {
+  const lines = content.split("\n");
+  return STREAM_SECTIONS.filter(
+    (name) => !lines.some((line) => sectionHeadingRegex(name).test(line)),
+  );
+}
+
+/**
+ * Line index (0-based) of the topmost heading among `sections` present in
+ * `content`, or `-1` when none of them is present. Used to park the cursor on a
+ * just-inserted section heading.
+ */
+export function firstStreamSectionLine(
+  content: string,
+  sections: readonly StreamSection[],
+): number {
+  const lines = content.split("\n");
+  let result = -1;
+  for (const name of sections) {
+    const idx = lines.findIndex((line) => sectionHeadingRegex(name).test(line));
+    if (idx !== -1 && (result === -1 || idx < result)) result = idx;
+  }
+  return result;
+}
+
+/** Line index of each present canonical section's heading, keyed by section. */
+function streamSectionHeadingLines(lines: string[]): Map<StreamSection, number> {
+  const map = new Map<StreamSection, number>();
+  for (const name of STREAM_SECTIONS) {
+    const idx = lines.findIndex((line) => sectionHeadingRegex(name).test(line));
+    if (idx !== -1) map.set(name, idx);
+  }
+  return map;
+}
+
+/**
+ * Inserts the missing `## <name>` heading for a single canonical section at its
+ * place in the canonical order: right before the earliest-positioned existing
+ * section that should follow it, or appended at the end when none does. Only the
+ * bare heading is inserted — no blank lines, no body. A no-op when the heading is
+ * already present. The result always ends with a newline.
+ */
+function insertOneStreamSection(content: string, name: StreamSection): string {
+  const lines = content.split("\n");
+  if (lines.some((line) => sectionHeadingRegex(name).test(line))) return content;
+
+  const targetIdx = STREAM_SECTIONS.indexOf(name);
+  const present = streamSectionHeadingLines(lines);
+
+  // Anchor: the existing section that should come after `name` and sits earliest
+  // in the note — `name`'s heading goes right above it.
+  let nextLine = -1;
+  for (let i = targetIdx + 1; i < STREAM_SECTIONS.length; i++) {
+    const line = present.get(STREAM_SECTIONS[i]);
+    if (line !== undefined && (nextLine === -1 || line < nextLine)) nextLine = line;
+  }
+
+  const heading = `## ${name}`;
+  if (nextLine !== -1) {
+    lines.splice(nextLine, 0, heading);
+  } else {
+    while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
+    lines.push(heading);
+  }
+
+  const result = lines.join("\n");
+  return result.endsWith("\n") ? result : `${result}\n`;
+}
+
+/**
+ * Adds the `## <name>` headings for `sections` (each a canonical
+ * {@link StreamSection}) to a stream note body, each at its canonical position —
+ * see {@link insertOneStreamSection}. Inserting in canonical order keeps the
+ * relative ordering correct as each lands. Headings only: no blank lines or body.
+ * The result always ends with a newline.
+ */
+export function insertStreamSections(content: string, sections: readonly StreamSection[]): string {
+  let result = content;
+  for (const name of STREAM_SECTIONS) {
+    if (sections.includes(name)) result = insertOneStreamSection(result, name);
+  }
+  return result;
+}
 
 /** Matches the `## Логи` change-log heading (the only allowed spelling). */
 const LOG_HEADING = /^##\s+Логи\s*$/;
