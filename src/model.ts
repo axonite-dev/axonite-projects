@@ -91,6 +91,29 @@ function isStreamStatus(value: unknown): value is StreamStatus {
 }
 
 /**
+ * Resolves a stream's `project` frontmatter value to a plain project reference.
+ * The field may be an Obsidian wikilink (`[[Project]]`, `[[path/Project|Alias]]`)
+ * or a bare name; either way this returns the linked note's basename (its alias
+ * and folder path stripped), which is what {@link buildTree} matches against a
+ * project's name/folder. A bare name is returned unchanged.
+ */
+function resolveProjectRef(value: string): string {
+  const wikilink = /^\[\[(.+)\]\]$/.exec(value.trim());
+  const inner = wikilink ? wikilink[1] : value;
+  const target = inner.split("|")[0].split("/").pop() ?? inner;
+  return target.replace(/\.md$/i, "").trim();
+}
+
+/**
+ * Builds the wikilink stored in a stream's `project` frontmatter, pointing at the
+ * project's folder note (basename = `folder`). When the human-readable `name`
+ * differs from the path-safe `folder`, it is kept as the link's display alias.
+ */
+export function projectWikilink(folder: string, name: string): string {
+  return folder === name ? `[[${folder}]]` : `[[${folder}|${name}]]`;
+}
+
+/**
  * Parses project frontmatter. Returns `null` when the record is not a project
  * note (missing/incorrect `type` or no usable `name`).
  *
@@ -115,7 +138,8 @@ export function parseStreamFrontmatter(fm: RawFrontmatter | undefined): StreamFr
   if (!fm) return null;
 
   const title = asTrimmedString(fm.title);
-  const project = asTrimmedString(fm.project);
+  const projectRaw = asTrimmedString(fm.project);
+  const project = projectRaw ? resolveProjectRef(projectRaw) : undefined;
   const created = asTrimmedString(fm.created);
   const updated = asTrimmedString(fm.updated);
 

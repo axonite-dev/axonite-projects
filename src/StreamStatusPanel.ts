@@ -1,6 +1,7 @@
-import { editorInfoField, Menu, setIcon, TFile } from "obsidian";
+import { editorInfoField, Menu, setIcon, setTooltip, TFile } from "obsidian";
 import { EditorState, RangeSetBuilder, StateField } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView, WidgetType } from "@codemirror/view";
+import { insertEmptyLogEntryIntoView } from "@/LogEntryButton";
 import { ProjectsRepository } from "@/repository";
 import {
   getStreamStatusTransitions,
@@ -79,7 +80,11 @@ export function streamStatusPanelExtension(
   });
 }
 
-/** The status button block rendered above a stream note's body. */
+/**
+ * The block rendered above a stream note's body: the status button (opens the
+ * transition dropdown) plus an "Добавить лог" button beside it that inserts a
+ * fresh, empty change-log entry for inline typing.
+ */
 class StreamStatusPanelWidget extends WidgetType {
   constructor(
     private readonly file: TFile,
@@ -97,7 +102,7 @@ class StreamStatusPanelWidget extends WidgetType {
     );
   }
 
-  toDOM(): HTMLElement {
+  toDOM(view: EditorView): HTMLElement {
     const panel = document.createElement("div");
     panel.className = "axonite-projects-status-panel";
 
@@ -115,6 +120,24 @@ class StreamStatusPanelWidget extends WidgetType {
       event.preventDefault();
       event.stopPropagation();
       this.openMenu(button);
+    });
+
+    // "Add log" button beside the status button: drops a fresh, empty change-log
+    // entry and parks the cursor on it — the same inline flow as the "+" button at
+    // the `## Логи` heading (see `insertEmptyLogEntryIntoView`).
+    const addLog = panel.createEl("button", { cls: "axonite-projects-add-log-btn" });
+    addLog.type = "button";
+    const addLogIcon = addLog.createSpan({ cls: "axonite-projects-add-log-icon" });
+    setIcon(addLogIcon, "plus");
+    addLog.createSpan({ text: "Добавить лог" });
+    setTooltip(addLog, "Добавить запись в журнал");
+    addLog.setAttribute("aria-label", "Добавить запись в журнал");
+    // Keep editor focus/selection from shifting on press; act on the click.
+    addLog.addEventListener("mousedown", (event) => event.preventDefault());
+    addLog.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      insertEmptyLogEntryIntoView(view);
     });
     return panel;
   }

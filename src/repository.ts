@@ -17,6 +17,7 @@ import {
   parseStreamFrontmatter,
   Project,
   ProjectsTree,
+  projectWikilink,
   removeLogEntryAt,
   replaceLogEntryAt,
   serializeProjectNote,
@@ -191,7 +192,7 @@ export class ProjectsRepository {
     await this.ensureFolder(dir);
     const content = serializeStreamNote({
       title: title.trim(),
-      project: project.name,
+      project: projectWikilink(project.folder, project.name),
       status: "backlog",
       created,
       updated: created,
