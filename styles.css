@@ -100,6 +100,38 @@
   height: var(--icon-s);
 }
 
+/* "Back to project" button, leftmost in the panel: a back arrow + the project
+   name that opens the parent project note. */
+.axonite-projects-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  padding: var(--size-4-1) var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background-color: var(--interactive-normal);
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.axonite-projects-back-btn:hover {
+  background-color: var(--interactive-hover);
+}
+
+.axonite-projects-back-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+}
+
+.axonite-projects-back-icon .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
 /* Priority picker button, left of the status button: icon-only (priority icon +
    dropdown chevron, no label). */
 .axonite-projects-priority-btn {

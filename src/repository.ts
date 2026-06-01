@@ -99,6 +99,27 @@ export class ProjectsRepository {
     return relative === null ? null : projectFolderOf(relative);
   }
 
+  /**
+   * Resolves the parent project of a stream `file` from its path: the project
+   * note (`<root>/<project>/<project>.md`) and a display name. Prefers the
+   * project note's `name` frontmatter, falling back to the folder name. Returns
+   * `null` when the path is outside the root or has no project segment.
+   * Layout/cache-only — used by the stream panel's "back to project" button.
+   */
+  projectNoteForStream(file: TFile): { path: string; name: string } | null {
+    const root = this.settings.rootFolder.trim();
+    const folder = this.projectFolderForPath(file.path);
+    if (root.length === 0 || folder === null) return null;
+    const { notePath } = buildProjectPaths(root, folder);
+    const note = this.app.vault.getAbstractFileByPath(notePath);
+    const name =
+      note instanceof TFile
+        ? (parseProjectFrontmatter(this.app.metadataCache.getFileCache(note)?.frontmatter, folder)
+            ?.name ?? folder)
+        : folder;
+    return { path: notePath, name };
+  }
+
   /** `true` when `file` is a valid stream note (right layout and frontmatter). */
   isStreamNote(file: TFile): boolean {
     if (!this.isStreamPath(file)) return false;

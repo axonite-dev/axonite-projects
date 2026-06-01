@@ -124,6 +124,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
         this.repository,
         (file, status) => void this.changeStreamStatus(file, status),
         (file, priority) => void this.changeStreamPriority(file, priority),
+        (path) => void this.app.workspace.openLinkText(path, "", false),
       ),
     );
 

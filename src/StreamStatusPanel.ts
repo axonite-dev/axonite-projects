@@ -71,6 +71,7 @@ export function streamStatusPanelExtension(
   repository: ProjectsRepository,
   onSelect: (file: TFile, to: StreamStatus) => void,
   onSelectPriority: (file: TFile, to: StreamPriority) => void,
+  onOpenProject: (path: string) => void,
 ) {
   const build = (state: EditorState): DecorationSet => {
     const builder = new RangeSetBuilder<Decoration>();
@@ -81,12 +82,21 @@ export function streamStatusPanelExtension(
     const status = readStreamStatusFromDoc(doc);
     if (!status) return builder.finish();
     const priority = readStreamPriorityFromDoc(doc);
+    const project = repository.projectNoteForStream(file);
 
     builder.add(
       bodyStartOffset(doc),
       bodyStartOffset(doc),
       Decoration.widget({
-        widget: new StreamStatusPanelWidget(file, status, priority, onSelect, onSelectPriority),
+        widget: new StreamStatusPanelWidget(
+          file,
+          status,
+          priority,
+          project,
+          onSelect,
+          onSelectPriority,
+          onOpenProject,
+        ),
         block: true,
         side: -1,
       }),
@@ -115,8 +125,10 @@ class StreamStatusPanelWidget extends WidgetType {
     private readonly file: TFile,
     private readonly status: StreamStatus,
     private readonly priority: StreamPriority,
+    private readonly project: { path: string; name: string } | null,
     private readonly onSelect: (file: TFile, to: StreamStatus) => void,
     private readonly onSelectPriority: (file: TFile, to: StreamPriority) => void,
+    private readonly onOpenProject: (path: string) => void,
   ) {
     super();
   }
@@ -126,14 +138,36 @@ class StreamStatusPanelWidget extends WidgetType {
       other.status === this.status &&
       other.priority === this.priority &&
       other.file.path === this.file.path &&
+      other.project?.path === this.project?.path &&
+      other.project?.name === this.project?.name &&
       other.onSelect === this.onSelect &&
-      other.onSelectPriority === this.onSelectPriority
+      other.onSelectPriority === this.onSelectPriority &&
+      other.onOpenProject === this.onOpenProject
     );
   }
 
   toDOM(view: EditorView): HTMLElement {
     const panel = document.createElement("div");
     panel.className = "axonite-projects-status-panel";
+
+    // "Back to project" button, leftmost: a back arrow + the project name that
+    // opens the parent project note. Omitted when the project can't be resolved.
+    if (this.project) {
+      const project = this.project;
+      const backButton = panel.createEl("button", { cls: "axonite-projects-back-btn" });
+      backButton.type = "button";
+      const backIcon = backButton.createSpan({ cls: "axonite-projects-back-icon" });
+      setIcon(backIcon, "arrow-left");
+      backButton.createSpan({ text: project.name });
+      setTooltip(backButton, `К проекту: ${project.name}`);
+      backButton.setAttribute("aria-label", "Перейти к проекту");
+      backButton.addEventListener("mousedown", (event) => event.preventDefault());
+      backButton.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.onOpenProject(project.path);
+      });
+    }
 
     // Priority picker, left of the status button: icon-only (current priority's
     // colored icon + a dropdown chevron, no label). Its menu lists every priority
