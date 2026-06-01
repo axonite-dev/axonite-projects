@@ -21,6 +21,7 @@ import {
   ProjectStreamsBlock,
   STREAMS_BLOCK_LANGUAGE,
 } from "@/ProjectStreamsBlock";
+import { migrateAviasalesStreams } from "@/MigrateAviasalesStreams";
 
 export default class AxoniteProjectsPlugin extends Plugin {
   settings: AxoniteProjectsSettings = { ...DEFAULT_SETTINGS };
@@ -70,6 +71,14 @@ export default class AxoniteProjectsPlugin extends Plugin {
       id: "add-log-entry",
       name: "Добавить запись в журнал стрима",
       editorCallback: (editor) => this.addEmptyLogEntry(editor),
+    });
+
+    // TEMPORARY (remove after running): copies the legacy Aviasales feature notes
+    // into the canonical `aviasales` project layout. Copy-only, never deletes.
+    this.addCommand({
+      id: "migrate-aviasales-streams",
+      name: "Перенести старые стримы Aviasales (временная)",
+      callback: () => void migrateAviasalesStreams(this.app, this.settings, this.repository),
     });
 
     // Reconcile `updated`/the change log on status changes, and emit log events
