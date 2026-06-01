@@ -320,8 +320,13 @@ export function insertStreamSections(content: string, sections: readonly StreamS
 /** Matches the `## Логи` change-log heading (the only allowed spelling). */
 const LOG_HEADING = /^##\s+Логи\s*$/;
 
-/** Matches a change-log entry's timestamp line, `YYYY-MM-DD HH:mm`. */
-const LOG_TIMESTAMP = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/;
+/**
+ * Matches a change-log entry's timestamp line. The plugin writes `YYYY-MM-DD HH:mm`,
+ * but hand-kept logs commonly date entries with the day alone, so the time is
+ * optional — both `2026-05-22` and `2026-05-22 18:58` start an entry. (The line is
+ * trimmed before testing, so a trailing space is tolerated.)
+ */
+const LOG_TIMESTAMP = /^\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?$/;
 
 /** Line range of the `## Логи` section body within a note's split lines. */
 interface LogSection {
@@ -356,37 +361,39 @@ interface LogEntrySpan extends LogEntry {
 }
 
 /**
- * Parses the entries of the `## Логи` section, each as a timestamp line followed
- * by its (possibly empty) body up to the next blank line. Non-timestamp blocks
- * are skipped. Returns the entries with their line spans, in file order.
+ * Parses the entries of the `## Логи` section. Entry boundaries are the timestamp
+ * lines: an entry owns every line from its `YYYY-MM-DD HH:mm` timestamp up to (but
+ * not including) the next entry's timestamp, or the section end. This keeps
+ * multi-paragraph entries — blank lines *inside* an entry included — intact, and
+ * never drops an entry when the blank separator between two is missing (delimiting
+ * on blank lines did both). Any lines before the first timestamp are ignored.
+ * Returns the entries with their line spans (trailing blank separators excluded),
+ * in file order.
  */
 function parseLogEntrySpans(lines: string[]): LogEntrySpan[] {
   const section = locateLogSection(lines);
   if (!section) return [];
 
-  const spans: LogEntrySpan[] = [];
-  let i = section.bodyStart;
-  while (i < section.bodyEnd) {
-    if (lines[i].trim() === "") {
-      i++;
-      continue;
-    }
-    if (!LOG_TIMESTAMP.test(lines[i].trim())) {
-      // Not an entry (stray text) — skip to the next blank line.
-      while (i < section.bodyEnd && lines[i].trim() !== "") i++;
-      continue;
-    }
-    const startLine = i;
-    const timestamp = lines[i].trim();
-    i++;
-    const textLines: string[] = [];
-    while (i < section.bodyEnd && lines[i].trim() !== "") {
-      textLines.push(lines[i]);
-      i++;
-    }
-    spans.push({ timestamp, text: textLines.join("\n").trim(), startLine, endLine: i });
+  const starts: number[] = [];
+  for (let i = section.bodyStart; i < section.bodyEnd; i++) {
+    if (LOG_TIMESTAMP.test(lines[i].trim())) starts.push(i);
   }
-  return spans;
+
+  return starts.map((startLine, index) => {
+    const blockEnd = index + 1 < starts.length ? starts[index + 1] : section.bodyEnd;
+    // Trim the blank separator line(s) before the next entry off this one's body.
+    let endLine = blockEnd;
+    while (endLine > startLine + 1 && lines[endLine - 1].trim() === "") endLine--;
+    return {
+      timestamp: lines[startLine].trim(),
+      text: lines
+        .slice(startLine + 1, endLine)
+        .join("\n")
+        .trim(),
+      startLine,
+      endLine,
+    };
+  });
 }
 
 /** Parses the change-log entries of a note body, in file order. */

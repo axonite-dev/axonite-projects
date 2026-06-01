@@ -333,7 +333,8 @@
   margin-left: auto;
 }
 
-/* Toolbar icon buttons: the priority-group toggle and the filter button share one look. */
+/* Toolbar icon buttons: the copy, priority-group, and filter buttons share one look. */
+.axonite-projects-streams-copy-btn,
 .axonite-projects-streams-group-btn,
 .axonite-projects-streams-filter-btn {
   position: relative;
@@ -349,6 +350,7 @@
   cursor: pointer;
 }
 
+.axonite-projects-streams-copy-btn:hover,
 .axonite-projects-streams-group-btn:hover,
 .axonite-projects-streams-filter-btn:hover {
   background-color: var(--interactive-hover);
@@ -361,6 +363,7 @@
   color: var(--text-on-accent);
 }
 
+.axonite-projects-streams-copy-btn .svg-icon,
 .axonite-projects-streams-group-btn .svg-icon,
 .axonite-projects-streams-filter-btn .svg-icon {
   width: var(--icon-s);
@@ -555,4 +558,90 @@
 .axonite-projects-streams-date {
   color: var(--text-muted);
   white-space: nowrap;
+}
+
+/* Logs view: a `## stream` heading per stream, its change-log entries beneath. */
+.axonite-projects-streams-logs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-3);
+}
+
+.axonite-projects-streams-logs-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  margin: 0;
+  font-size: var(--font-ui-medium);
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+/* Extra breathing room above every stream after the first, separating it from
+   the previous stream's entries (adds to the flex gap). */
+.axonite-projects-streams-logs-heading:not(:first-child) {
+  margin-top: var(--size-4-4);
+}
+
+.axonite-projects-streams-logs-heading:hover {
+  color: var(--text-accent);
+}
+
+.axonite-projects-streams-logs-entries {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-5);
+  padding-left: var(--size-4-2);
+}
+
+.axonite-projects-streams-logs-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.axonite-projects-streams-logs-timestamp {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-bold);
+  font-variant-numeric: tabular-nums;
+}
+
+.axonite-projects-streams-logs-timestamp-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-faint);
+}
+
+.axonite-projects-streams-logs-timestamp-icon .svg-icon {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}
+
+.axonite-projects-streams-logs-text {
+  color: var(--text-normal);
+}
+
+/* Tame the margins Obsidian's Markdown renderer adds so entry bodies stay tight:
+   small, even spacing between paragraphs and lists within a single log entry. */
+.axonite-projects-streams-logs-text p,
+.axonite-projects-streams-logs-text ul,
+.axonite-projects-streams-logs-text ol {
+  margin: var(--size-4-1) 0;
+}
+
+.axonite-projects-streams-logs-text ul,
+.axonite-projects-streams-logs-text ol {
+  padding-left: 0;
+}
+
+.axonite-projects-streams-logs-text > :first-child {
+  margin-top: 0;
+}
+
+.axonite-projects-streams-logs-text > :last-child {
+  margin-bottom: 0;
 }

@@ -144,7 +144,11 @@ function readField(fmLines: string[], key: string): string {
   const re = new RegExp(`^${key}\\s*:\\s*(.*)$`);
   for (const line of fmLines) {
     const match = re.exec(line);
-    if (match) return match[1].trim().replace(/^"(.*)"$/, "$1").trim();
+    if (match)
+      return match[1]
+        .trim()
+        .replace(/^"(.*)"$/, "$1")
+        .trim();
   }
   return "";
 }
@@ -185,7 +189,8 @@ function resolveStatus(basename: string, label: string): StreamStatus {
 
 /** Quotes a YAML scalar only when it carries characters that could be misread. */
 function yamlValue(value: string): string {
-  const needsQuote = /^\s|\s$/.test(value) || /[:#"'[\]{}|>&*!?,]/.test(value) || /^[-?]/.test(value);
+  const needsQuote =
+    /^\s|\s$/.test(value) || /[:#"'[\]{}|>&*!?,]/.test(value) || /^[-?]/.test(value);
   return needsQuote ? `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : value;
 }
 

@@ -2,6 +2,8 @@ import {
   App,
   MarkdownPostProcessorContext,
   MarkdownRenderChild,
+  MarkdownRenderer,
+  Notice,
   setIcon,
   setTooltip,
   TFile,
@@ -9,6 +11,7 @@ import {
 import { ProjectsRepository, RootFolderMissingError } from "@/repository";
 import { openStreamsFilterPopup } from "@/StreamsFilterPopup";
 import { renderStreamsTable } from "@/StreamsTableView";
+import { renderStreamsLogs, StreamLogGroup, streamLogsToMarkdown } from "@/StreamsLogsView";
 import {
   applyStreamsFilter,
   createDefaultStreamsViewState,
@@ -78,9 +81,10 @@ export function parseStreamsBlockConfig(source: string): StreamsBlockConfig {
   return { projects, id };
 }
 
-/** View kinds offered by the toolbar switcher. Only the table exists today. */
+/** View kinds offered by the toolbar switcher, in display order. */
 const VIEW_OPTIONS: { kind: StreamsViewKind; label: string; icon: string }[] = [
   { kind: "table", label: "Таблица", icon: "table" },
+  { kind: "logs", label: "Логи", icon: "scroll-text" },
 ];
 
 /**
@@ -102,6 +106,17 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
   private contentEl: HTMLElement | null = null;
   /** Closes the open filter popup, or `null` when none is open. */
   private closePopup: (() => void) | null = null;
+  /**
+   * Log groups from the last logs-view render (sorted as shown) — the source the
+   * copy button serializes. Empty whenever the logs view is not the active draw.
+   */
+  private logGroups: StreamLogGroup[] = [];
+  /**
+   * Monotonic token discriminating logs renders: a fetch reads each stream's
+   * body asynchronously, so a later render (sort/filter/refresh) bumps this to
+   * make stale fetches discard their result instead of overwriting the view.
+   */
+  private logsRenderToken = 0;
 
   constructor(
     containerEl: HTMLElement,
@@ -210,6 +225,9 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
     const content = this.contentEl;
     if (!content) return;
     content.empty();
+    // Any in-flight logs fetch is now stale; bump the token so it discards itself.
+    this.logsRenderToken++;
+    this.logGroups = [];
 
     const filtered = applyStreamsFilter(
       filterBySearch(filterByProject(this.scoped, this.state.projectFilter), this.state.search),
@@ -231,7 +249,41 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
           onOpenStream: (path) => this.openStream(path),
         });
         break;
+      case "logs":
+        void this.renderLogs(content, filtered);
+        break;
     }
+  }
+
+  /**
+   * Renders the logs view: reads each filtered stream's change log from disk (the
+   * entries are not in the metadata cache), then draws the headings + entries.
+   * Guarded by {@link logsRenderToken} so a redraw started while this fetch is in
+   * flight wins — a superseded fetch returns without touching the DOM or state.
+   */
+  private async renderLogs(content: HTMLElement, rows: StreamRow[]): Promise<void> {
+    const token = this.logsRenderToken;
+    const groups = await this.collectLogGroups(rows);
+    if (token !== this.logsRenderToken || this.contentEl !== content) return;
+    this.logGroups = groups;
+    content.empty();
+    renderStreamsLogs(content, groups, this.state, {
+      onOpenStream: (path) => this.openStream(path),
+      renderMarkdown: (el, markdown) => {
+        void MarkdownRenderer.render(this.app, markdown, el, this.ctx.sourcePath, this);
+      },
+    });
+  }
+
+  /** Pairs each row with its stream note's change-log entries, read from disk. */
+  private async collectLogGroups(rows: StreamRow[]): Promise<StreamLogGroup[]> {
+    const groups: StreamLogGroup[] = [];
+    for (const row of rows) {
+      const file = this.app.vault.getAbstractFileByPath(row.path);
+      const entries = file instanceof TFile ? await this.repository.readLogEntries(file) : [];
+      groups.push({ row, entries });
+    }
+    return groups;
   }
 
   /**
@@ -289,9 +341,36 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
     // Group + filter buttons sit tight together in their own flex cluster, which the
     // `margin-left: auto` pushes to the right; the search field trails it.
     const actions = toolbar.createDiv({ cls: "axonite-projects-streams-actions" });
+    if (this.state.view === "logs") this.renderCopyButton(actions);
     this.renderGroupToggle(actions);
     this.renderFilterButton(actions);
     this.renderSearch(toolbar);
+  }
+
+  /**
+   * Copy-to-clipboard button, shown only in the logs view: serializes the current
+   * (filtered, sorted) log groups to Markdown and writes them to the clipboard,
+   * flashing a check icon on success. Logs are fetched asynchronously, so the
+   * button reflects whatever {@link logGroups} held at click time.
+   */
+  private renderCopyButton(toolbar: HTMLElement): void {
+    const button = toolbar.createEl("button", { cls: "axonite-projects-streams-copy-btn" });
+    button.type = "button";
+    const icon = button.createSpan();
+    setIcon(icon, "clipboard-copy");
+    setTooltip(button, "Скопировать логи");
+    button.setAttribute("aria-label", "Скопировать логи");
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(streamLogsToMarkdown(this.logGroups, this.state));
+        new Notice("Логи скопированы в буфер обмена");
+        setIcon(icon, "check");
+        window.setTimeout(() => setIcon(icon, "clipboard-copy"), 1500);
+      } catch (error) {
+        console.error("Axonite Projects: не удалось скопировать логи", error);
+        new Notice("Не удалось скопировать логи");
+      }
+    });
   }
 
   /**

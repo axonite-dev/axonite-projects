@@ -29,11 +29,12 @@ export type StreamSortField = "status" | "title" | "created" | "updated";
 export type SortDirection = "asc" | "desc";
 
 /**
- * Available representations of the streams data. Only the table exists today;
- * the gantt and others land as separate tasks. Kept as the single switch point
- * so adding a view is a local change (see `docs/tasks.md`, Task 9).
+ * Available representations of the streams data: the sortable **table** and the
+ * **logs** list (stream headings with each stream's change-log entries beneath).
+ * Kept as the single switch point so adding a view is a local change (see
+ * `docs/tasks.md`, Task 9).
  */
-export type StreamsViewKind = "table";
+export type StreamsViewKind = "table" | "logs";
 
 /**
  * The popup filter (Task 10): status set, title substring, and inclusive
@@ -157,7 +158,7 @@ export function sanitizeStreamsViewState(raw: unknown): StreamsViewState {
   const state = createDefaultStreamsViewState();
   if (!raw || typeof raw !== "object") return state;
   const r = raw as Record<string, unknown>;
-  if (r.view === "table") state.view = "table";
+  if (r.view === "table" || r.view === "logs") state.view = r.view;
   if (isSortField(r.sortBy)) state.sortBy = r.sortBy;
   if (r.sortDir === "asc" || r.sortDir === "desc") state.sortDir = r.sortDir;
   if (typeof r.groupByPriority === "boolean") state.groupByPriority = r.groupByPriority;
