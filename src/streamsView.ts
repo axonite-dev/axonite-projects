@@ -75,6 +75,12 @@ export interface StreamsViewState {
   view: StreamsViewKind;
   sortBy: StreamSortField;
   sortDir: SortDirection;
+  /**
+   * When true, rows are grouped by priority (critical → none) first and the chosen
+   * `sortBy`/`sortDir` orders rows *within* each priority band; when false, `sortBy`
+   * is the primary key and priority is only a tie-break. Toolbar toggle, on by default.
+   */
+  groupByPriority: boolean;
   /** Selected project, or `null` for all projects in scope. */
   projectFilter: string | null;
   /** Live toolbar search on the title (case-insensitive substring). */
@@ -83,16 +89,83 @@ export interface StreamsViewState {
   filter: StreamsFilter;
 }
 
-/** A fresh default state: table, newest first by creation date, nothing filtered. */
+/** A fresh default state: table, priority-grouped, newest first within a band, nothing filtered. */
 export function createDefaultStreamsViewState(): StreamsViewState {
   return {
     view: "table",
     sortBy: "created",
     sortDir: "desc",
+    groupByPriority: true,
     projectFilter: null,
     search: "",
     filter: cloneStreamsFilter(EMPTY_STREAMS_FILTER),
   };
+}
+
+/** A deep copy of a view state (clones the nested filter) — used when persisting/restoring. */
+export function cloneStreamsViewState(state: StreamsViewState): StreamsViewState {
+  return {
+    view: state.view,
+    sortBy: state.sortBy,
+    sortDir: state.sortDir,
+    groupByPriority: state.groupByPriority,
+    projectFilter: state.projectFilter,
+    search: state.search,
+    filter: cloneStreamsFilter(state.filter),
+  };
+}
+
+/** Every column the table can be sorted by — the runtime guard for {@link StreamSortField}. */
+const STREAM_SORT_FIELDS: readonly StreamSortField[] = ["status", "title", "created", "updated"];
+
+function isSortField(value: unknown): value is StreamSortField {
+  return typeof value === "string" && (STREAM_SORT_FIELDS as readonly string[]).includes(value);
+}
+
+/**
+ * Coerces an untrusted value (a `data.json` entry, possibly hand-edited or written
+ * by an older version) into a valid {@link StreamsFilter}: unknown statuses/priorities
+ * are dropped and non-string bounds fall back to empty, so a malformed blob degrades
+ * to "no filtering" rather than throwing.
+ */
+function sanitizeStreamsFilter(raw: unknown): StreamsFilter {
+  const filter = cloneStreamsFilter(EMPTY_STREAMS_FILTER);
+  if (!raw || typeof raw !== "object") return filter;
+  const r = raw as Record<string, unknown>;
+  if (Array.isArray(r.statuses)) {
+    filter.statuses = r.statuses.filter((s): s is StreamStatus =>
+      (STREAM_STATUSES as readonly string[]).includes(s as string),
+    );
+  }
+  if (Array.isArray(r.priorities)) {
+    filter.priorities = r.priorities.filter((p): p is StreamPriority =>
+      (STREAM_PRIORITIES as readonly string[]).includes(p as string),
+    );
+  }
+  for (const key of ["createdFrom", "createdTo", "updatedFrom", "updatedTo"] as const) {
+    if (typeof r[key] === "string") filter[key] = r[key] as string;
+  }
+  return filter;
+}
+
+/**
+ * Coerces an untrusted value into a valid {@link StreamsViewState}, starting from
+ * the defaults and only adopting recognized fields. Keeps persistence forgiving of
+ * schema drift and manual edits to `data.json` (see {@link sanitizeStreamsFilter}).
+ */
+export function sanitizeStreamsViewState(raw: unknown): StreamsViewState {
+  const state = createDefaultStreamsViewState();
+  if (!raw || typeof raw !== "object") return state;
+  const r = raw as Record<string, unknown>;
+  if (r.view === "table") state.view = "table";
+  if (isSortField(r.sortBy)) state.sortBy = r.sortBy;
+  if (r.sortDir === "asc" || r.sortDir === "desc") state.sortDir = r.sortDir;
+  if (typeof r.groupByPriority === "boolean") state.groupByPriority = r.groupByPriority;
+  if (typeof r.projectFilter === "string") state.projectFilter = r.projectFilter;
+  else if (r.projectFilter === null) state.projectFilter = null;
+  if (typeof r.search === "string") state.search = r.search;
+  state.filter = sanitizeStreamsFilter(r.filter);
+  return state;
 }
 
 /** Flattens a model {@link Stream} into a {@link StreamRow}. */
@@ -137,23 +210,35 @@ function compareByField(a: StreamRow, b: StreamRow, field: StreamSortField): num
 }
 
 /**
- * Returns a new array of `rows` sorted by `field`/`dir`, then by priority
- * (critical → none, always — an "importance" tie-break that does not flip with
- * `dir`), then by creation date descending (newest first) as the final stable
- * fallback. The priority tier matters most when the primary field has many ties
- * (e.g. sorting by status groups statuses, and orders each group by importance).
+ * Returns a new array of `rows` sorted for display. The priority tier (critical →
+ * none, never flipped by `dir`) is either the primary key or a tie-break depending
+ * on `groupByPriority`:
+ *
+ * - `true` (default): priority first, then `field`/`dir` *within* each band — so the
+ *   most important streams stay on top and the chosen column orders them inside.
+ * - `false`: `field`/`dir` first, with priority as the tie-break — the classic
+ *   "sort by this column" behavior.
+ *
+ * Creation date descending (newest first) is always the final stable fallback.
  */
 export function sortStreamRows(
   rows: StreamRow[],
   field: StreamSortField,
   dir: SortDirection,
+  groupByPriority: boolean,
 ): StreamRow[] {
   const sign = dir === "asc" ? 1 : -1;
   return [...rows].sort((a, b) => {
+    if (groupByPriority) {
+      const byPriority = priorityRank(a.priority) - priorityRank(b.priority);
+      if (byPriority !== 0) return byPriority;
+    }
     const primary = compareByField(a, b, field) * sign;
     if (primary !== 0) return primary;
-    const byPriority = priorityRank(a.priority) - priorityRank(b.priority);
-    if (byPriority !== 0) return byPriority;
+    if (!groupByPriority) {
+      const byPriority = priorityRank(a.priority) - priorityRank(b.priority);
+      if (byPriority !== 0) return byPriority;
+    }
     return b.created.localeCompare(a.created);
   });
 }

@@ -231,16 +231,22 @@
   align-items: center;
 }
 
-.axonite-projects-streams-search-input {
+/*
+ * Scoped under the container so the two-class selector (0,2,0) outranks Obsidian's
+ * core `input[type='text']` rule (0,1,1) — otherwise core's `--input-padding` wins
+ * and the icon's reserved slot below is ignored.
+ */
+.axonite-projects-streams-search .axonite-projects-streams-search-input {
   padding: var(--size-4-1) var(--size-4-2);
-  padding-right: calc(var(--size-4-2) + var(--icon-s) + var(--size-4-1));
+  /* Reserve the icon's slot on the left: left gutter + icon width + a clear gap. */
+  padding-left: calc(var(--size-4-2) + var(--icon-s) + var(--size-4-2));
   font-size: var(--font-ui-small);
   line-height: 1.2;
 }
 
 .axonite-projects-streams-search-icon {
   position: absolute;
-  right: var(--size-4-2);
+  left: var(--size-4-2);
   display: inline-flex;
   align-items: center;
   color: var(--text-muted);
@@ -252,10 +258,20 @@
   height: var(--icon-s);
 }
 
-/* Toolbar filter button (Task 10): icon button with an optional activity badge. */
-.axonite-projects-streams-filter-btn {
-  /* Pushed to the right corner; the empty gap sits to its left. */
+/*
+ * Right-hand action cluster: the group toggle and filter button sit tight together
+ * (the small gap mirrors the view switcher), pushed to the corner by `margin-left: auto`.
+ */
+.axonite-projects-streams-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-1);
   margin-left: auto;
+}
+
+/* Toolbar icon buttons: the priority-group toggle and the filter button share one look. */
+.axonite-projects-streams-group-btn,
+.axonite-projects-streams-filter-btn {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -269,28 +285,22 @@
   cursor: pointer;
 }
 
+.axonite-projects-streams-group-btn:hover,
 .axonite-projects-streams-filter-btn:hover {
   background-color: var(--interactive-hover);
   color: var(--text-normal);
 }
 
+.axonite-projects-streams-group-btn.is-active,
 .axonite-projects-streams-filter-btn.is-active {
-  color: var(--text-normal);
+  background-color: var(--interactive-accent);
+  color: var(--text-on-accent);
 }
 
+.axonite-projects-streams-group-btn .svg-icon,
 .axonite-projects-streams-filter-btn .svg-icon {
   width: var(--icon-s);
   height: var(--icon-s);
-}
-
-.axonite-projects-streams-filter-badge {
-  position: absolute;
-  top: -3px;
-  right: -3px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background-color: var(--interactive-accent);
 }
 
 /* Filter popup (Task 10): anchored to the filter button, appended to <body>. */
@@ -437,6 +447,19 @@
 .axonite-projects-streams-row td {
   padding: var(--size-4-1) var(--size-4-2);
   vertical-align: middle;
+}
+
+/* No outer border, so the edge columns shouldn't be inset: flush their outer side
+   with the table edge (the `:first/last-child` pseudo lifts specificity above the
+   per-cell padding rules above). */
+.axonite-projects-streams-table th:first-child,
+.axonite-projects-streams-table td:first-child {
+  padding-left: 0;
+}
+
+.axonite-projects-streams-table th:last-child,
+.axonite-projects-streams-table td:last-child {
+  padding-right: 0;
 }
 
 /* Highlight the whole row on hover. Targeted via the table class + `tbody` so it

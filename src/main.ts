@@ -1,5 +1,10 @@
 import { debounce, Editor, Notice, Plugin, TFile } from "obsidian";
-import { AxoniteProjectsSettings, DEFAULT_SETTINGS, StreamPriority, StreamStatus } from "@/settings";
+import {
+  AxoniteProjectsSettings,
+  DEFAULT_SETTINGS,
+  StreamPriority,
+  StreamStatus,
+} from "@/settings";
 import { AxoniteProjectsSettingTab } from "@/AxoniteProjectsSettingTab";
 import {
   EntityCreateError,
@@ -21,7 +26,19 @@ import {
   ProjectStreamsBlock,
   STREAMS_BLOCK_LANGUAGE,
 } from "@/ProjectStreamsBlock";
+import { cloneStreamsViewState, StreamsViewState } from "@/streamsView";
+import { sanitizeStoredStreamViews, StreamsViewStore } from "@/streamViewStore";
 import { migrateAviasalesStreams } from "@/MigrateAviasalesStreams";
+
+/**
+ * Shape of the plugin's `data.json`: settings plus the persisted per-block streams
+ * view state, keyed by block id. Older installs stored the settings object flat at
+ * the top level; {@link AxoniteProjectsPlugin.loadSettings} migrates that on load.
+ */
+interface PersistedData {
+  settings: AxoniteProjectsSettings;
+  streamViews: Record<string, StreamsViewState>;
+}
 
 export default class AxoniteProjectsPlugin extends Plugin {
   settings: AxoniteProjectsSettings = { ...DEFAULT_SETTINGS };
@@ -29,6 +46,10 @@ export default class AxoniteProjectsPlugin extends Plugin {
   /** Public event bus — other plugins subscribe here (see `docs/log-events-api.md`). */
   readonly events = new AxoniteProjectsEvents();
   private statusWatcher!: StreamStatusWatcher;
+  /** Persisted streams-view state per block id; loaded from / saved to `data.json`. */
+  private streamViews: Record<string, StreamsViewState> = {};
+  /** Coalesces the rapid saves of live filtering into one `data.json` write. */
+  private readonly persistStreamViews = debounce(() => void this.savePersisted(), 500, true);
 
   async onload(): Promise<void> {
     await this.loadSettings();
@@ -133,7 +154,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
         this.app,
         this.repository,
         parseStreamsBlockConfig(source),
-        ctx.sourcePath,
+        ctx,
+        this.streamViewStore,
       );
       blocks.add(block);
       block.register(() => blocks.delete(block));
@@ -157,11 +179,41 @@ export default class AxoniteProjectsPlugin extends Plugin {
   }
 
   async loadSettings(): Promise<void> {
-    this.settings = { ...DEFAULT_SETTINGS, ...(await this.loadData()) };
+    const raw = (await this.loadData()) as Record<string, unknown> | null;
+    if (raw && "settings" in raw) {
+      const data = raw as unknown as PersistedData;
+      this.settings = { ...DEFAULT_SETTINGS, ...data.settings };
+      this.streamViews = sanitizeStoredStreamViews(data.streamViews);
+    } else {
+      // Legacy layout: the whole blob was the flat settings object. Adopt it as-is;
+      // it migrates to the nested shape on the next save.
+      this.settings = { ...DEFAULT_SETTINGS, ...(raw ?? {}) };
+      this.streamViews = {};
+    }
   }
 
   async saveSettings(): Promise<void> {
-    await this.saveData(this.settings);
+    await this.savePersisted();
+  }
+
+  /** Writes the whole `data.json` blob (settings + persisted view state). */
+  private async savePersisted(): Promise<void> {
+    const data: PersistedData = { settings: this.settings, streamViews: this.streamViews };
+    await this.saveData(data);
+  }
+
+  /** Backs the streams blocks' {@link StreamsViewStore} with the `data.json` map. */
+  private get streamViewStore(): StreamsViewStore {
+    return {
+      load: (id) => {
+        const saved = this.streamViews[id];
+        return saved ? cloneStreamsViewState(saved) : null;
+      },
+      save: (id, state) => {
+        this.streamViews[id] = cloneStreamsViewState(state);
+        this.persistStreamViews();
+      },
+    };
   }
 
   private openCreateProjectModal(): void {

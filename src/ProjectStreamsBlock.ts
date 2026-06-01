@@ -1,4 +1,11 @@
-import { App, MarkdownRenderChild, setIcon } from "obsidian";
+import {
+  App,
+  MarkdownPostProcessorContext,
+  MarkdownRenderChild,
+  setIcon,
+  setTooltip,
+  TFile,
+} from "obsidian";
 import { ProjectsRepository, RootFolderMissingError } from "@/repository";
 import { openStreamsFilterPopup } from "@/StreamsFilterPopup";
 import { renderStreamsTable } from "@/StreamsTableView";
@@ -16,6 +23,7 @@ import {
   StreamsViewState,
   streamToRow,
 } from "@/streamsView";
+import { generateStreamViewId, StreamsViewStore } from "@/streamViewStore";
 
 /** Code-block fence the streams widget is rendered from. */
 export const STREAMS_BLOCK_LANGUAGE = "axonite-projects-streams";
@@ -24,14 +32,20 @@ export const STREAMS_BLOCK_LANGUAGE = "axonite-projects-streams";
 export interface StreamsBlockConfig {
   /** Explicit project names, the literal `"all"`, or `null` for the host project. */
   projects: string[] | "all" | null;
+  /**
+   * Stable id keying this block's persisted view state in `data.json`. `null` until
+   * the block first assigns one (written back into the block's `id:` line on load).
+   */
+  id: string | null;
 }
 
 /**
- * Parses the code-block body. Currently only `projects:` is recognized:
+ * Parses the code-block body. Two keys are recognized:
  *
  * ```
  * projects: all          # every project in the vault
  * projects: A, B         # the named projects
+ * id: axp-k7m2x9q4       # persisted-view id (auto-assigned, not meant to be hand-set)
  * ```
  *
  * An empty body (the common case) leaves `projects` as `null`, meaning "the
@@ -39,6 +53,7 @@ export interface StreamsBlockConfig {
  */
 export function parseStreamsBlockConfig(source: string): StreamsBlockConfig {
   let projects: string[] | "all" | null = null;
+  let id: string | null = null;
   for (const raw of source.split("\n")) {
     const line = raw.trim();
     if (line.length === 0 || line.startsWith("#")) continue;
@@ -56,9 +71,11 @@ export function parseStreamsBlockConfig(source: string): StreamsBlockConfig {
           .filter((name) => name.length > 0);
         projects = names.length > 0 ? names : null;
       }
+    } else if (key === "id") {
+      id = value.length > 0 ? value : null;
     }
   }
-  return { projects };
+  return { projects, id };
 }
 
 /** View kinds offered by the toolbar switcher. Only the table exists today. */
@@ -91,13 +108,48 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
     private readonly app: App,
     private readonly repository: ProjectsRepository,
     private readonly config: StreamsBlockConfig,
-    private readonly sourcePath: string,
+    private readonly ctx: MarkdownPostProcessorContext,
+    private readonly store: StreamsViewStore,
   ) {
     super(containerEl);
   }
 
   onload(): void {
+    this.restoreState();
     this.render();
+    // First render of a block without an id: stamp one into its source so the view
+    // state has a stable key. One write per block, ever — never on a filter change.
+    void this.ensurePersistentId();
+  }
+
+  /** Adopts the saved view state for this block's id, if any (no-op until one is assigned). */
+  private restoreState(): void {
+    const id = this.config.id;
+    if (!id) return;
+    const saved = this.store.load(id);
+    if (saved) Object.assign(this.state, saved);
+  }
+
+  /** Writes the current view state to the store, keyed by this block's id (no-op without one). */
+  private persist(): void {
+    if (this.config.id) this.store.save(this.config.id, this.state);
+  }
+
+  /**
+   * When the block carries no `id:` yet, generates one and inserts it as the first
+   * body line via a single `vault.process`. Editing the source re-runs the code-block
+   * processor, so a fresh instance comes back with the id present and persistence
+   * live — this instance stays ephemeral. Aborts quietly when the block's location is
+   * unknown (e.g. an embed/export) or the fence no longer matches.
+   */
+  private async ensurePersistentId(): Promise<void> {
+    if (this.config.id) return;
+    const info = this.ctx.getSectionInfo(this.containerEl);
+    if (!info) return;
+    const file = this.app.vault.getAbstractFileByPath(this.ctx.sourcePath);
+    if (!(file instanceof TFile)) return;
+    const id = generateStreamViewId();
+    await this.app.vault.process(file, (data) => insertBlockId(data, info.lineStart, id));
   }
 
   onunload(): void {
@@ -160,10 +212,7 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
     content.empty();
 
     const filtered = applyStreamsFilter(
-      filterBySearch(
-        filterByProject(this.scoped, this.state.projectFilter),
-        this.state.search,
-      ),
+      filterBySearch(filterByProject(this.scoped, this.state.projectFilter), this.state.search),
       this.state.filter,
     );
 
@@ -204,7 +253,7 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
       const wanted = new Set(projects);
       inScope = tree.projects.filter((project) => wanted.has(project.name));
     } else {
-      const folder = this.repository.projectFolderForPath(this.sourcePath);
+      const folder = this.repository.projectFolderForPath(this.ctx.sourcePath);
       const host = folder ? tree.projects.find((project) => project.folder === folder) : undefined;
       if (!host) return null;
       inScope = [host];
@@ -231,13 +280,37 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
       button.createSpan({ text: option.label });
       button.addEventListener("click", () => {
         this.state.view = option.kind;
+        this.persist();
         this.render();
       });
     }
 
     this.renderProjectFilter(toolbar, scoped);
-    this.renderFilterButton(toolbar);
+    // Group + filter buttons sit tight together in their own flex cluster, which the
+    // `margin-left: auto` pushes to the right; the search field trails it.
+    const actions = toolbar.createDiv({ cls: "axonite-projects-streams-actions" });
+    this.renderGroupToggle(actions);
+    this.renderFilterButton(actions);
     this.renderSearch(toolbar);
+  }
+
+  /**
+   * Toggle for {@link StreamsViewState.groupByPriority}: when active, rows are grouped
+   * by priority (critical → none) and the column sort orders within each band.
+   */
+  private renderGroupToggle(toolbar: HTMLElement): void {
+    const button = toolbar.createEl("button", { cls: "axonite-projects-streams-group-btn" });
+    button.type = "button";
+    setIcon(button.createSpan(), "layers");
+    setTooltip(button, "Группировать по приоритету");
+    button.setAttribute("aria-label", "Группировать по приоритету");
+    button.toggleClass("is-active", this.state.groupByPriority);
+    button.addEventListener("click", () => {
+      this.state.groupByPriority = !this.state.groupByPriority;
+      button.toggleClass("is-active", this.state.groupByPriority);
+      this.persist();
+      this.renderContent();
+    });
   }
 
   /** Multi-project scope only: a dropdown to narrow the table to one project. */
@@ -260,6 +333,7 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
     select.value = this.state.projectFilter ?? "";
     select.addEventListener("change", () => {
       this.state.projectFilter = select.value.length > 0 ? select.value : null;
+      this.persist();
       this.renderContent();
     });
   }
@@ -274,20 +348,18 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
     setIcon(search.createSpan({ cls: "axonite-projects-streams-search-icon" }), "search");
     input.addEventListener("input", () => {
       this.state.search = input.value;
+      this.persist();
       this.renderContent();
     });
   }
 
-  /** Filter button: toggles the popup; shows an activity badge when a filter is set. */
+  /** Filter button: toggles the popup; lit with the active color when a filter is set. */
   private renderFilterButton(toolbar: HTMLElement): void {
     const button = toolbar.createEl("button", { cls: "axonite-projects-streams-filter-btn" });
     button.type = "button";
     button.setAttribute("aria-label", "Фильтр");
     setIcon(button.createSpan(), "filter");
-    if (isStreamsFilterActive(this.state.filter)) {
-      button.addClass("is-active");
-      button.createSpan({ cls: "axonite-projects-streams-filter-badge" });
-    }
+    button.toggleClass("is-active", isStreamsFilterActive(this.state.filter));
     button.addEventListener("click", () => this.toggleFilterPopup(button));
   }
 
@@ -300,6 +372,7 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
     this.closePopup = openStreamsFilterPopup(anchor, this.state.filter, {
       onApply: (filter) => {
         this.state.filter = filter;
+        this.persist();
         this.render();
       },
       onClose: () => {
@@ -321,14 +394,28 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
       this.state.sortBy = field;
       this.state.sortDir = defaultSortDirection(field);
     }
+    this.persist();
     this.renderContent();
   }
 
   private openStream(path: string): void {
-    void this.app.workspace.openLinkText(path, this.sourcePath, false);
+    void this.app.workspace.openLinkText(path, this.ctx.sourcePath, false);
   }
 
   private renderHint(text: string): void {
     this.containerEl.createDiv({ cls: "axonite-projects-streams-hint", text });
   }
+}
+
+/**
+ * Inserts an `id: <id>` line immediately after the block's opening fence at
+ * `fenceLine`. Returns `content` unchanged if that line is not our opening fence
+ * (a stale {@link MarkdownPostProcessorContext.getSectionInfo} offset) — better to
+ * skip persistence this session than to corrupt the note.
+ */
+function insertBlockId(content: string, fenceLine: number, id: string): string {
+  const lines = content.split("\n");
+  if (!lines[fenceLine]?.includes(STREAMS_BLOCK_LANGUAGE)) return content;
+  lines.splice(fenceLine + 1, 0, `id: ${id}`);
+  return lines.join("\n");
 }

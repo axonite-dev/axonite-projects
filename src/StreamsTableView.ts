@@ -41,7 +41,7 @@ export function renderStreamsTable(
   state: StreamsViewState,
   handlers: StreamsTableHandlers,
 ): void {
-  const sorted = sortStreamRows(rows, state.sortBy, state.sortDir);
+  const sorted = sortStreamRows(rows, state.sortBy, state.sortDir, state.groupByPriority);
 
   const table = container.createEl("table", { cls: "axonite-projects-streams-table" });
 

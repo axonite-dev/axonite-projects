@@ -162,9 +162,11 @@ export const STREAM_PRIORITY_ICONS: Record<StreamPriority, string> = {
  * tint the priority icon. Mirrors the manual emoji convention's colors.
  */
 export const STREAM_PRIORITY_COLORS: Record<StreamPriority, string> = {
+  // Critical and high both read red (their chevron glyphs tell them apart) so any
+  // raised priority jumps out; the "normal" baseline stays a light, unobtrusive grey.
   critical: "var(--color-red)",
-  high: "var(--color-orange)",
-  medium: "var(--color-yellow)",
+  high: "var(--color-red)",
+  medium: "var(--text-faint)",
   low: "var(--color-blue)",
   none: "var(--text-faint)",
 };
