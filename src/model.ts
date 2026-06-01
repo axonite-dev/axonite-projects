@@ -1,4 +1,10 @@
-import { STREAM_STATUSES, StreamStatus } from "@/settings";
+import {
+  DEFAULT_STREAM_PRIORITY,
+  STREAM_PRIORITIES,
+  STREAM_STATUSES,
+  StreamPriority,
+  StreamStatus,
+} from "@/settings";
 
 /**
  * Data model for the project → stream hierarchy. Entities live in the vault as
@@ -20,6 +26,11 @@ export interface StreamFrontmatter {
   /** Parent project name (matches a project's `name`). */
   project: string;
   status: StreamStatus;
+  /**
+   * Priority axis (orthogonal to `status`). Always defined in the parsed shape:
+   * a note with no (valid) `priority` field resolves to {@link DEFAULT_STREAM_PRIORITY}.
+   */
+  priority: StreamPriority;
   /**
    * `YYYY-MM-DDTHH:mm:ss` (local). Its date part fixes the `Streams/<YYYY>/<MM>/`
    * layout and never changes.
@@ -91,6 +102,17 @@ function isStreamStatus(value: unknown): value is StreamStatus {
 }
 
 /**
+ * Resolves a raw `priority` frontmatter value to a {@link StreamPriority},
+ * falling back to {@link DEFAULT_STREAM_PRIORITY} when it is absent or not one of
+ * the known keys — so legacy notes without the field read as the default.
+ */
+function parseStreamPriority(value: unknown): StreamPriority {
+  return typeof value === "string" && (STREAM_PRIORITIES as readonly string[]).includes(value)
+    ? (value as StreamPriority)
+    : DEFAULT_STREAM_PRIORITY;
+}
+
+/**
  * Resolves a stream's `project` frontmatter value to a plain project reference.
  * The field may be an Obsidian wikilink (`[[Project]]`, `[[path/Project|Alias]]`)
  * or a bare name; either way this returns the linked note's basename (its alias
@@ -151,6 +173,7 @@ export function parseStreamFrontmatter(fm: RawFrontmatter | undefined): StreamFr
     title,
     project,
     status: fm.status,
+    priority: parseStreamPriority(fm.priority),
     created,
     updated,
     period: asTrimmedString(fm.period),
@@ -452,6 +475,7 @@ export function serializeStreamNote(fm: StreamFrontmatter): string {
     `title: ${yamlScalar(fm.title)}`,
     `project: ${yamlScalar(fm.project)}`,
     `status: ${fm.status}`,
+    `priority: ${fm.priority}`,
     `created: ${fm.created}`,
     `updated: ${fm.updated}`,
     `period:${fm.period ? ` ${yamlScalar(fm.period)}` : ""}`,

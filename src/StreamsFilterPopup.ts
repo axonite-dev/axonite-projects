@@ -1,5 +1,9 @@
 import { setIcon } from "obsidian";
 import {
+  STREAM_PRIORITIES,
+  STREAM_PRIORITY_COLORS,
+  STREAM_PRIORITY_ICONS,
+  STREAM_PRIORITY_LABELS,
   STREAM_STATUS_COLORS,
   STREAM_STATUS_ICONS,
   STREAM_STATUS_LABELS,
@@ -51,6 +55,28 @@ export function openStreamsFilterPopup(
       draft.statuses = box.checked
         ? [...draft.statuses, status]
         : draft.statuses.filter((s) => s !== status);
+    });
+  }
+
+  // — Priority: a checkbox per priority, with its colored icon and Russian label.
+  const prioritySection = popup.createDiv({ cls: "axonite-projects-streams-filter-section" });
+  prioritySection.createDiv({ cls: "axonite-projects-streams-filter-label", text: "Приоритет" });
+  const priorityList = prioritySection.createDiv({
+    cls: "axonite-projects-streams-filter-statuses",
+  });
+  for (const priority of STREAM_PRIORITIES) {
+    const item = priorityList.createEl("label", { cls: "axonite-projects-streams-filter-status" });
+    const box = item.createEl("input");
+    box.type = "checkbox";
+    box.checked = draft.priorities.includes(priority);
+    const icon = item.createSpan({ cls: "axonite-projects-streams-filter-status-icon" });
+    setIcon(icon, STREAM_PRIORITY_ICONS[priority]);
+    icon.style.color = STREAM_PRIORITY_COLORS[priority];
+    item.createSpan({ text: STREAM_PRIORITY_LABELS[priority] });
+    box.addEventListener("change", () => {
+      draft.priorities = box.checked
+        ? [...draft.priorities, priority]
+        : draft.priorities.filter((p) => p !== priority);
     });
   }
 

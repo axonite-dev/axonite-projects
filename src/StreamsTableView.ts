@@ -1,6 +1,13 @@
 import { setIcon, setTooltip } from "obsidian";
 import { displayDateTime } from "@/datetime";
-import { STREAM_STATUS_COLORS, STREAM_STATUS_ICONS, STREAM_STATUS_LABELS } from "@/settings";
+import {
+  STREAM_PRIORITY_COLORS,
+  STREAM_PRIORITY_ICONS,
+  STREAM_PRIORITY_LABELS,
+  STREAM_STATUS_COLORS,
+  STREAM_STATUS_ICONS,
+  STREAM_STATUS_LABELS,
+} from "@/settings";
 import { sortStreamRows, StreamRow, StreamSortField, StreamsViewState } from "@/streamsView";
 
 /** Interactions the table delegates back to its host (the streams block). */
@@ -71,9 +78,15 @@ export function renderStreamsTable(
     const tr = tbody.createEl("tr", { cls: "axonite-projects-streams-row" });
     tr.addEventListener("click", () => handlers.onOpenStream(row.path));
 
-    // Title cell leads with the colored status icon inline before the name; the
-    // Russian label is kept as a tooltip / aria-label so the meaning stays accessible.
+    // Title cell leads with the colored priority and status icons inline before the
+    // name; their Russian labels are kept as tooltips / aria-labels so the meaning
+    // stays accessible.
     const titleTd = tr.createEl("td", { cls: "axonite-projects-streams-title" });
+    const priorityIcon = titleTd.createSpan({ cls: "axonite-projects-streams-priority-icon" });
+    setIcon(priorityIcon, STREAM_PRIORITY_ICONS[row.priority]);
+    priorityIcon.style.color = STREAM_PRIORITY_COLORS[row.priority];
+    setTooltip(priorityIcon, `Приоритет: ${STREAM_PRIORITY_LABELS[row.priority]}`);
+    priorityIcon.setAttribute("aria-label", `Приоритет: ${STREAM_PRIORITY_LABELS[row.priority]}`);
     const icon = titleTd.createSpan({ cls: "axonite-projects-streams-status-icon" });
     setIcon(icon, STREAM_STATUS_ICONS[row.status]);
     icon.style.color = STREAM_STATUS_COLORS[row.status];

@@ -118,6 +118,57 @@ export function getStreamStatusTransitions(status: StreamStatus): StreamStatusTr
   return STREAM_STATUS_TRANSITIONS[status];
 }
 
+/**
+ * Stream priority levels, highest first — an axis orthogonal to {@link StreamStatus}
+ * (a stream has both). Stored as the English key in the optional `priority`
+ * frontmatter field; a note without it is treated as {@link DEFAULT_STREAM_PRIORITY}
+ * (the field is never written back just to fill the default — see the data model).
+ */
+export const STREAM_PRIORITIES = ["critical", "high", "medium", "low", "none"] as const;
+
+export type StreamPriority = (typeof STREAM_PRIORITIES)[number];
+
+/** Priority assumed when a stream note has no (valid) `priority` field. */
+export const DEFAULT_STREAM_PRIORITY: StreamPriority = "medium";
+
+/**
+ * Russian labels per priority — the display layer (the key stays English in
+ * frontmatter). Matches the long-standing manual convention documented in
+ * `docs/stream-format.md` (🔴 критичный … 🔵 фоновый).
+ */
+export const STREAM_PRIORITY_LABELS: Record<StreamPriority, string> = {
+  critical: "Критичный",
+  high: "Высокий",
+  medium: "Средний",
+  low: "Низкий",
+  none: "Фоновый",
+};
+
+/**
+ * Built-in (Lucide) icon name per priority — a single chevron metaphor whose
+ * direction encodes the weight, so the scale reads even without color (used via
+ * Obsidian's `setIcon`).
+ */
+export const STREAM_PRIORITY_ICONS: Record<StreamPriority, string> = {
+  critical: "chevrons-up",
+  high: "chevron-up",
+  medium: "equal",
+  low: "chevron-down",
+  none: "chevrons-down",
+};
+
+/**
+ * Accent color per priority as an Obsidian CSS variable — theme-aware, used to
+ * tint the priority icon. Mirrors the manual emoji convention's colors.
+ */
+export const STREAM_PRIORITY_COLORS: Record<StreamPriority, string> = {
+  critical: "var(--color-red)",
+  high: "var(--color-orange)",
+  medium: "var(--color-yellow)",
+  low: "var(--color-blue)",
+  none: "var(--text-faint)",
+};
+
 /** Whether moving `from → to` is part of the recommended lifecycle. */
 export function canTransitionStreamStatus(from: StreamStatus, to: StreamStatus): boolean {
   return STREAM_STATUS_TRANSITIONS[from].some((t) => t.to === to);

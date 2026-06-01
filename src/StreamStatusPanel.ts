@@ -4,11 +4,17 @@ import { Decoration, DecorationSet, EditorView, WidgetType } from "@codemirror/v
 import { insertEmptyLogEntryIntoView } from "@/LogEntryButton";
 import { ProjectsRepository } from "@/repository";
 import {
+  DEFAULT_STREAM_PRIORITY,
   getStreamStatusTransitions,
+  STREAM_PRIORITIES,
+  STREAM_PRIORITY_COLORS,
+  STREAM_PRIORITY_ICONS,
+  STREAM_PRIORITY_LABELS,
   STREAM_STATUS_COLORS,
   STREAM_STATUS_ICONS,
   STREAM_STATUS_LABELS,
   STREAM_STATUSES,
+  StreamPriority,
   StreamStatus,
 } from "@/settings";
 
@@ -20,6 +26,23 @@ function readStreamStatusFromDoc(doc: string): StreamStatus | null {
   if (!statusLine) return null;
   const value = statusLine[1].trim().replace(/^["']|["']$/g, "");
   return (STREAM_STATUSES as readonly string[]).includes(value) ? (value as StreamStatus) : null;
+}
+
+/**
+ * Picks the `priority` value out of a note's leading YAML frontmatter, falling
+ * back to {@link DEFAULT_STREAM_PRIORITY} when the field is absent or unknown
+ * (legacy notes have no `priority`). Read from the doc, like the status, so the
+ * button stays in sync the instant the frontmatter changes.
+ */
+function readStreamPriorityFromDoc(doc: string): StreamPriority {
+  const frontmatter = /^---\n([\s\S]*?)\n---/.exec(doc);
+  if (!frontmatter) return DEFAULT_STREAM_PRIORITY;
+  const priorityLine = /^priority:\s*(.+)$/m.exec(frontmatter[1]);
+  if (!priorityLine) return DEFAULT_STREAM_PRIORITY;
+  const value = priorityLine[1].trim().replace(/^["']|["']$/g, "");
+  return (STREAM_PRIORITIES as readonly string[]).includes(value)
+    ? (value as StreamPriority)
+    : DEFAULT_STREAM_PRIORITY;
 }
 
 /** Character offset where the note body starts — right after the frontmatter block. */
@@ -47,6 +70,7 @@ function bodyStartOffset(doc: string): number {
 export function streamStatusPanelExtension(
   repository: ProjectsRepository,
   onSelect: (file: TFile, to: StreamStatus) => void,
+  onSelectPriority: (file: TFile, to: StreamPriority) => void,
 ) {
   const build = (state: EditorState): DecorationSet => {
     const builder = new RangeSetBuilder<Decoration>();
@@ -56,12 +80,13 @@ export function streamStatusPanelExtension(
     const doc = state.doc.toString();
     const status = readStreamStatusFromDoc(doc);
     if (!status) return builder.finish();
+    const priority = readStreamPriorityFromDoc(doc);
 
     builder.add(
       bodyStartOffset(doc),
       bodyStartOffset(doc),
       Decoration.widget({
-        widget: new StreamStatusPanelWidget(file, status, onSelect),
+        widget: new StreamStatusPanelWidget(file, status, priority, onSelect, onSelectPriority),
         block: true,
         side: -1,
       }),
@@ -89,7 +114,9 @@ class StreamStatusPanelWidget extends WidgetType {
   constructor(
     private readonly file: TFile,
     private readonly status: StreamStatus,
+    private readonly priority: StreamPriority,
     private readonly onSelect: (file: TFile, to: StreamStatus) => void,
+    private readonly onSelectPriority: (file: TFile, to: StreamPriority) => void,
   ) {
     super();
   }
@@ -97,14 +124,36 @@ class StreamStatusPanelWidget extends WidgetType {
   eq(other: StreamStatusPanelWidget): boolean {
     return (
       other.status === this.status &&
+      other.priority === this.priority &&
       other.file.path === this.file.path &&
-      other.onSelect === this.onSelect
+      other.onSelect === this.onSelect &&
+      other.onSelectPriority === this.onSelectPriority
     );
   }
 
   toDOM(view: EditorView): HTMLElement {
     const panel = document.createElement("div");
     panel.className = "axonite-projects-status-panel";
+
+    // Priority picker, left of the status button: icon-only (current priority's
+    // colored icon + a dropdown chevron, no label). Its menu lists every priority
+    // as a bare colored icon.
+    const priorityButton = panel.createEl("button", { cls: "axonite-projects-priority-btn" });
+    priorityButton.type = "button";
+    setTooltip(priorityButton, `Приоритет: ${STREAM_PRIORITY_LABELS[this.priority]}`);
+    priorityButton.setAttribute("aria-label", "Изменить приоритет стрима");
+    const priorityIcon = priorityButton.createSpan({ cls: "axonite-projects-priority-icon" });
+    setIcon(priorityIcon, STREAM_PRIORITY_ICONS[this.priority]);
+    priorityIcon.style.color = STREAM_PRIORITY_COLORS[this.priority];
+    const priorityChevron = priorityButton.createSpan({
+      cls: "axonite-projects-priority-chevron",
+    });
+    setIcon(priorityChevron, "chevron-down");
+    priorityButton.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.openPriorityMenu(priorityButton);
+    });
 
     const button = panel.createEl("button", { cls: "axonite-projects-status-btn" });
     button.type = "button";
@@ -159,6 +208,31 @@ class StreamStatusPanelWidget extends WidgetType {
         // — the icon still renders (just uncolored) if it ever goes away.
         const iconEl = (item as unknown as { iconEl?: HTMLElement }).iconEl;
         if (iconEl) iconEl.style.color = STREAM_STATUS_COLORS[to];
+      });
+    }
+    const rect = button.getBoundingClientRect();
+    menu.showAtPosition({ x: rect.left, y: rect.bottom });
+  }
+
+  /**
+   * Opens the priority dropdown anchored under the button: one item per priority,
+   * rendered as a bare colored icon (no label, per design) with the priority name
+   * kept as a hover tooltip for discoverability.
+   */
+  private openPriorityMenu(button: HTMLElement): void {
+    const menu = new Menu();
+    // Force the DOM menu: the native macOS menu can't render custom Lucide icons,
+    // so item icons would silently not show (same as the status menu).
+    menu.setUseNativeMenu(false);
+    for (const priority of STREAM_PRIORITIES) {
+      menu.addItem((item) => {
+        item
+          .setTitle(STREAM_PRIORITY_LABELS[priority])
+          .setIcon(STREAM_PRIORITY_ICONS[priority])
+          .onClick(() => this.onSelectPriority(this.file, priority));
+        // Tint the item's icon with the priority color (see the status menu).
+        const iconEl = (item as unknown as { iconEl?: HTMLElement }).iconEl;
+        if (iconEl) iconEl.style.color = STREAM_PRIORITY_COLORS[priority];
       });
     }
     const rect = button.getBoundingClientRect();

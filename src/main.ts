@@ -1,5 +1,5 @@
 import { debounce, Editor, Notice, Plugin, TFile } from "obsidian";
-import { AxoniteProjectsSettings, DEFAULT_SETTINGS, StreamStatus } from "@/settings";
+import { AxoniteProjectsSettings, DEFAULT_SETTINGS, StreamPriority, StreamStatus } from "@/settings";
 import { AxoniteProjectsSettingTab } from "@/AxoniteProjectsSettingTab";
 import {
   EntityCreateError,
@@ -102,6 +102,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       streamStatusPanelExtension(
         this.repository,
         (file, status) => void this.changeStreamStatus(file, status),
+        (file, priority) => void this.changeStreamPriority(file, priority),
       ),
     );
 
@@ -236,6 +237,18 @@ export default class AxoniteProjectsPlugin extends Plugin {
     } catch (error) {
       console.error("Axonite Projects: не удалось изменить статус", error);
       new Notice("Axonite Projects: не удалось изменить статус. Подробности в консоли.");
+      return false;
+    }
+  }
+
+  /** Writes the new priority to the stream's frontmatter (no log/`updated` side effects). */
+  private async changeStreamPriority(file: TFile, priority: StreamPriority): Promise<boolean> {
+    try {
+      await this.repository.setStreamPriority(file, priority);
+      return true;
+    } catch (error) {
+      console.error("Axonite Projects: не удалось изменить приоритет", error);
+      new Notice("Axonite Projects: не удалось изменить приоритет. Подробности в консоли.");
       return false;
     }
   }

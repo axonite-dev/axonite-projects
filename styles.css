@@ -46,8 +46,18 @@
 .axonite-projects-status-panel {
   display: flex;
   align-items: center;
-  gap: var(--size-4-3);
+  gap: var(--size-2-1);
   margin: var(--size-4-2) 0 var(--size-4-3);
+}
+
+/* Obsidian forces every direct child of `.cm-content` to `display: block` via
+   `.markdown-source-view.mod-cm6 .cm-content > *` (specificity 0,3,0), which beats
+   the rule above and silently turns the panel into a block — so its `gap` never
+   applies and button spacing collapses. Restore `display: flex` with a selector
+   that out-specifies that rule (0,3,1); the panel is a direct child of
+   `.cm-content` (that is exactly the element Obsidian's rule targets), so `>` holds. */
+.markdown-source-view .cm-content > .axonite-projects-status-panel {
+  display: flex;
 }
 
 .axonite-projects-status-btn {
@@ -90,12 +100,50 @@
   height: var(--icon-s);
 }
 
+/* Priority picker button, left of the status button: icon-only (priority icon +
+   dropdown chevron, no label). */
+.axonite-projects-priority-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  padding: var(--size-4-1) var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background-color: var(--interactive-normal);
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.axonite-projects-priority-btn:hover {
+  background-color: var(--interactive-hover);
+}
+
+.axonite-projects-priority-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+.axonite-projects-priority-icon .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
+.axonite-projects-priority-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+}
+
+.axonite-projects-priority-chevron .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
 /* "Add log" button rendered beside the status button (reuses the Task 5 flow). */
 .axonite-projects-add-log-btn {
   display: inline-flex;
   align-items: center;
   gap: var(--size-4-1);
-  margin-left: var(--size-4-2);
   padding: var(--size-4-1) var(--size-4-2);
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-s);
@@ -398,7 +446,8 @@
   background-color: var(--background-modifier-hover);
 }
 
-/* Title cell: the status icon sits inline before the name. */
+/* Title cell: the priority and status icons sit inline before the name. */
+.axonite-projects-streams-priority-icon,
 .axonite-projects-streams-status-icon {
   display: inline-flex;
   align-items: center;
@@ -406,6 +455,7 @@
   margin-right: var(--size-4-1);
 }
 
+.axonite-projects-streams-priority-icon .svg-icon,
 .axonite-projects-streams-status-icon .svg-icon {
   width: var(--icon-xs);
   height: var(--icon-xs);

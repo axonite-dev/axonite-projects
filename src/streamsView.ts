@@ -1,5 +1,5 @@
 import { Stream } from "@/model";
-import { STREAM_STATUSES, StreamStatus } from "@/settings";
+import { STREAM_PRIORITIES, STREAM_STATUSES, StreamPriority, StreamStatus } from "@/settings";
 
 /**
  * View-agnostic data layer for the streams widget (Task 9). A {@link StreamRow}
@@ -11,6 +11,7 @@ import { STREAM_STATUSES, StreamStatus } from "@/settings";
 /** A single stream as shown in the streams widget, flattened from the model. */
 export interface StreamRow {
   status: StreamStatus;
+  priority: StreamPriority;
   title: string;
   /** `created` frontmatter (`YYYY-MM-DDTHH:mm:ss`). */
   created: string;
@@ -44,6 +45,8 @@ export type StreamsViewKind = "table";
 export interface StreamsFilter {
   /** Statuses to include; empty = no status constraint (all pass). */
   statuses: StreamStatus[];
+  /** Priorities to include; empty = no priority constraint (all pass). */
+  priorities: StreamPriority[];
   /** Inclusive lower/upper bounds on `created` (`YYYY-MM-DD` or empty). */
   createdFrom: string;
   createdTo: string;
@@ -55,15 +58,16 @@ export interface StreamsFilter {
 /** An all-empty filter — the "no filtering" baseline. */
 export const EMPTY_STREAMS_FILTER: StreamsFilter = {
   statuses: [],
+  priorities: [],
   createdFrom: "",
   createdTo: "",
   updatedFrom: "",
   updatedTo: "",
 };
 
-/** A deep copy of a filter (clones the `statuses` array so drafts stay isolated). */
+/** A deep copy of a filter (clones the array fields so drafts stay isolated). */
 export function cloneStreamsFilter(filter: StreamsFilter): StreamsFilter {
-  return { ...filter, statuses: [...filter.statuses] };
+  return { ...filter, statuses: [...filter.statuses], priorities: [...filter.priorities] };
 }
 
 /** View-agnostic widget state: which view, how it is sorted and filtered. */
@@ -95,6 +99,7 @@ export function createDefaultStreamsViewState(): StreamsViewState {
 export function streamToRow(stream: Stream): StreamRow {
   return {
     status: stream.status,
+    priority: stream.priority,
     title: stream.title,
     created: stream.created,
     updated: stream.updated,
@@ -106,6 +111,15 @@ export function streamToRow(stream: Stream): StreamRow {
 /** Workflow rank of a status (its index in {@link STREAM_STATUSES}) for sorting. */
 function statusRank(status: StreamStatus): number {
   return STREAM_STATUSES.indexOf(status);
+}
+
+/**
+ * Importance rank of a priority (its index in {@link STREAM_PRIORITIES}, which is
+ * ordered highest-first) — smaller = more important. Used as the secondary sort
+ * key, always critical → none regardless of the primary direction.
+ */
+function priorityRank(priority: StreamPriority): number {
+  return STREAM_PRIORITIES.indexOf(priority);
 }
 
 /** Compares two rows by `field`, ascending — callers apply the direction. */
@@ -123,8 +137,11 @@ function compareByField(a: StreamRow, b: StreamRow, field: StreamSortField): num
 }
 
 /**
- * Returns a new array of `rows` sorted by `field`/`dir`. Ties fall back to
- * creation date descending (newest first) for a stable, sensible order.
+ * Returns a new array of `rows` sorted by `field`/`dir`, then by priority
+ * (critical → none, always — an "importance" tie-break that does not flip with
+ * `dir`), then by creation date descending (newest first) as the final stable
+ * fallback. The priority tier matters most when the primary field has many ties
+ * (e.g. sorting by status groups statuses, and orders each group by importance).
  */
 export function sortStreamRows(
   rows: StreamRow[],
@@ -134,7 +151,10 @@ export function sortStreamRows(
   const sign = dir === "asc" ? 1 : -1;
   return [...rows].sort((a, b) => {
     const primary = compareByField(a, b, field) * sign;
-    return primary !== 0 ? primary : b.created.localeCompare(a.created);
+    if (primary !== 0) return primary;
+    const byPriority = priorityRank(a.priority) - priorityRank(b.priority);
+    if (byPriority !== 0) return byPriority;
+    return b.created.localeCompare(a.created);
   });
 }
 
@@ -181,6 +201,7 @@ function withinDateRange(value: string, from: string, to: string): boolean {
 export function isStreamsFilterActive(filter: StreamsFilter): boolean {
   return (
     filter.statuses.length > 0 ||
+    filter.priorities.length > 0 ||
     filter.createdFrom.length > 0 ||
     filter.createdTo.length > 0 ||
     filter.updatedFrom.length > 0 ||
@@ -188,11 +209,13 @@ export function isStreamsFilterActive(filter: StreamsFilter): boolean {
   );
 }
 
-/** Rows passing `filter`: status set, title substring, and created/updated ranges (all ANDed). */
+/** Rows passing `filter`: status set, priority set, and created/updated ranges (all ANDed). */
 export function applyStreamsFilter(rows: StreamRow[], filter: StreamsFilter): StreamRow[] {
   const statuses = new Set(filter.statuses);
+  const priorities = new Set(filter.priorities);
   return rows.filter((row) => {
     if (statuses.size > 0 && !statuses.has(row.status)) return false;
+    if (priorities.size > 0 && !priorities.has(row.priority)) return false;
     if (!withinDateRange(row.created, filter.createdFrom, filter.createdTo)) return false;
     if (!withinDateRange(row.updated, filter.updatedFrom, filter.updatedTo)) return false;
     return true;

@@ -1,5 +1,11 @@
 import { App, TFile, TFolder } from "obsidian";
-import { AxoniteProjectsSettings, STREAM_STATUS_LABELS, StreamStatus } from "@/settings";
+import {
+  AxoniteProjectsSettings,
+  DEFAULT_STREAM_PRIORITY,
+  STREAM_STATUS_LABELS,
+  StreamPriority,
+  StreamStatus,
+} from "@/settings";
 import { formatDateTime, formatLogTimestamp, pad2 } from "@/datetime";
 import {
   buildProjectPaths,
@@ -194,6 +200,7 @@ export class ProjectsRepository {
       title: title.trim(),
       project: projectWikilink(project.folder, project.name),
       status: "backlog",
+      priority: DEFAULT_STREAM_PRIORITY,
       created,
       updated: created,
     });
@@ -208,6 +215,18 @@ export class ProjectsRepository {
   async setStreamStatus(file: TFile, status: StreamStatus): Promise<void> {
     await this.app.fileManager.processFrontMatter(file, (fm) => {
       fm.status = status;
+    });
+  }
+
+  /**
+   * Writes a new `priority` to a stream note's frontmatter (adding the field when
+   * absent). Priority is an axis independent of status — this is a plain
+   * frontmatter write with no change-log entry or `updated` bump (the status
+   * watcher ignores it, as only `status` and `## Логи` edits are reconciled).
+   */
+  async setStreamPriority(file: TFile, priority: StreamPriority): Promise<void> {
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      fm.priority = priority;
     });
   }
 
