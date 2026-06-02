@@ -21,6 +21,7 @@ import { ChangeStreamStatusModal } from "@/ChangeStreamStatusModal";
 import { StreamStatusWatcher } from "@/StreamStatusWatcher";
 import { insertEmptyLogEntryViaCommand, logEntryButtonExtension } from "@/LogEntryButton";
 import { streamStatusPanelExtension } from "@/StreamStatusPanel";
+import { streamLinkIconExtension, streamLinkIconProcessor } from "@/StreamLinkIcon";
 import {
   parseStreamsBlockConfig,
   ProjectStreamsBlock,
@@ -127,6 +128,14 @@ export default class AxoniteProjectsPlugin extends Plugin {
         (path) => void this.app.workspace.openLinkText(path, "", false),
       ),
     );
+
+    // Inline link decoration: internal links to stream notes get a status icon
+    // prefixed (tinted per status, like the streams table). The post-processor
+    // covers Reading view; the editor extension covers Live Preview (where
+    // CodeMirror renders inline links and post-processors don't reach them).
+    // Either way, editing a line reveals the plain `[[…]]` source.
+    this.registerMarkdownPostProcessor(streamLinkIconProcessor(this.app, this.repository));
+    this.registerEditorExtension(streamLinkIconExtension(this.app, this.repository));
 
     this.registerStreamsBlock();
   }

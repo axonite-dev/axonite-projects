@@ -568,6 +568,19 @@
   height: var(--icon-xs);
 }
 
+/* Status icon prefixed to an internal link that points to a stream note. */
+.axonite-projects-stream-link-icon {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin-right: var(--size-4-1);
+}
+
+.axonite-projects-stream-link-icon .svg-icon {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}
+
 .axonite-projects-streams-title {
   color: var(--text-normal);
 }
