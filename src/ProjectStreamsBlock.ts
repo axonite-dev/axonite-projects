@@ -19,6 +19,8 @@ import {
   distinctProjects,
   filterByProject,
   filterBySearch,
+  filterLogEntriesByPeriod,
+  isLogPeriodActive,
   isStreamsFilterActive,
   StreamRow,
   StreamsViewKind,
@@ -234,40 +236,70 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
       this.state.filter,
     );
 
-    if (filtered.length === 0) {
-      content.createDiv({
-        cls: "axonite-projects-streams-hint",
-        text: "Нет стримов, удовлетворяющих условиям.",
+    // Table view without a log-period filter renders straight from the metadata
+    // cache — no disk reads. Any other case (logs view, or a log-period filter in
+    // either view) needs each stream's change-log entries, fetched asynchronously.
+    if (this.state.view === "table" && !isLogPeriodActive(this.state.filter)) {
+      if (filtered.length === 0) {
+        this.renderNoMatches(content);
+        return;
+      }
+      renderStreamsTable(content, filtered, this.state, {
+        onSortToggle: (field) => this.toggleSort(field),
+        onOpenStream: (path) => this.openStream(path),
       });
       return;
     }
 
-    switch (this.state.view) {
-      case "table":
-        renderStreamsTable(content, filtered, this.state, {
-          onSortToggle: (field) => this.toggleSort(field),
-          onOpenStream: (path) => this.openStream(path),
-        });
-        break;
-      case "logs":
-        void this.renderLogs(content, filtered);
-        break;
-    }
+    void this.renderWithLogs(content, filtered);
+  }
+
+  /** The "nothing matches the current filter" placeholder. */
+  private renderNoMatches(content: HTMLElement): void {
+    content.createDiv({
+      cls: "axonite-projects-streams-hint",
+      text: "Нет стримов, удовлетворяющих условиям.",
+    });
   }
 
   /**
-   * Renders the logs view: reads each filtered stream's change log from disk (the
-   * entries are not in the metadata cache), then draws the headings + entries.
-   * Guarded by {@link logsRenderToken} so a redraw started while this fetch is in
-   * flight wins — a superseded fetch returns without touching the DOM or state.
+   * Renders any view that needs change-log entries: reads each filtered stream's
+   * log from disk (entries are not in the metadata cache), keeps only the entries
+   * within the log period, then draws the active view. When the log period is set,
+   * a stream qualifies only if it has a matching entry, so empty groups are dropped
+   * for both the table and the logs list. Guarded by {@link logsRenderToken} so a
+   * redraw started while this fetch is in flight wins — a superseded fetch returns
+   * without touching the DOM or state.
    */
-  private async renderLogs(content: HTMLElement, rows: StreamRow[]): Promise<void> {
+  private async renderWithLogs(content: HTMLElement, rows: StreamRow[]): Promise<void> {
     const token = this.logsRenderToken;
     const groups = await this.collectLogGroups(rows);
     if (token !== this.logsRenderToken || this.contentEl !== content) return;
-    this.logGroups = groups;
+    // A log-period filter narrows the set to streams that actually logged in the
+    // window; without it, every in-scope stream stays (the logs list omits empty
+    // ones itself, the table shows them regardless).
+    const visible = isLogPeriodActive(this.state.filter)
+      ? groups.filter((group) => group.entries.length > 0)
+      : groups;
+    this.logGroups = visible;
     content.empty();
-    renderStreamsLogs(content, groups, this.state, {
+    if (visible.length === 0) {
+      this.renderNoMatches(content);
+      return;
+    }
+    if (this.state.view === "table") {
+      renderStreamsTable(
+        content,
+        visible.map((group) => group.row),
+        this.state,
+        {
+          onSortToggle: (field) => this.toggleSort(field),
+          onOpenStream: (path) => this.openStream(path),
+        },
+      );
+      return;
+    }
+    renderStreamsLogs(content, visible, this.state, {
       onOpenStream: (path) => this.openStream(path),
       renderMarkdown: (el, markdown) => {
         void MarkdownRenderer.render(this.app, markdown, el, this.ctx.sourcePath, this);
@@ -275,13 +307,18 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
     });
   }
 
-  /** Pairs each row with its stream note's change-log entries, read from disk. */
+  /**
+   * Pairs each row with its stream note's change-log entries (read from disk),
+   * keeping only the entries inside the filter's log period — the authoritative
+   * "logs made in this window" selection.
+   */
   private async collectLogGroups(rows: StreamRow[]): Promise<StreamLogGroup[]> {
+    const { logFrom, logTo } = this.state.filter;
     const groups: StreamLogGroup[] = [];
     for (const row of rows) {
       const file = this.app.vault.getAbstractFileByPath(row.path);
       const entries = file instanceof TFile ? await this.repository.readLogEntries(file) : [];
-      groups.push({ row, entries });
+      groups.push({ row, entries: filterLogEntriesByPeriod(entries, logFrom, logTo) });
     }
     return groups;
   }

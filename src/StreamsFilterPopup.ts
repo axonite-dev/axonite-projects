@@ -1,4 +1,4 @@
-import { setIcon } from "obsidian";
+import { setIcon, setTooltip } from "obsidian";
 import {
   STREAM_PRIORITIES,
   STREAM_PRIORITY_COLORS,
@@ -8,6 +8,8 @@ import {
   STREAM_STATUS_ICONS,
   STREAM_STATUS_LABELS,
   STREAM_STATUSES,
+  StreamPriority,
+  StreamStatus,
 } from "@/settings";
 import { cloneStreamsFilter, EMPTY_STREAMS_FILTER, StreamsFilter } from "@/streamsView";
 
@@ -38,63 +40,102 @@ export function openStreamsFilterPopup(
 
   const popup = document.body.createDiv({ cls: "axonite-projects-streams-filter-popup" });
 
-  // — Status: a checkbox per status, with its colored icon and Russian label.
-  const statusSection = popup.createDiv({ cls: "axonite-projects-streams-filter-section" });
-  statusSection.createDiv({ cls: "axonite-projects-streams-filter-label", text: "Статус" });
-  const statusList = statusSection.createDiv({ cls: "axonite-projects-streams-filter-statuses" });
-  for (const status of STREAM_STATUSES) {
-    const item = statusList.createEl("label", { cls: "axonite-projects-streams-filter-status" });
-    const box = item.createEl("input");
-    box.type = "checkbox";
-    box.checked = draft.statuses.includes(status);
-    const icon = item.createSpan({ cls: "axonite-projects-streams-filter-status-icon" });
-    setIcon(icon, STREAM_STATUS_ICONS[status]);
-    icon.style.color = STREAM_STATUS_COLORS[status];
-    item.createSpan({ text: STREAM_STATUS_LABELS[status] });
-    box.addEventListener("change", () => {
-      draft.statuses = box.checked
-        ? [...draft.statuses, status]
-        : draft.statuses.filter((s) => s !== status);
+  /**
+   * Opens a labelled section. The header carries the `label` and a flat
+   * `clickable-icon` reset control on the right that clears just this criterion:
+   * clicking it runs `onReset` (which clears the relevant `draft` field(s) and the
+   * section's own controls), so the reset is visible immediately but only commits
+   * on "Применить" (like every other edit in the draft).
+   *
+   * Returns the body element to fill plus `setActive`, which shows the reset
+   * control only while the criterion is non-empty — callers must call it on build
+   * and whenever the criterion changes.
+   */
+  function section(
+    label: string,
+    onReset: () => void,
+  ): { body: HTMLElement; setActive: (active: boolean) => void } {
+    const body = popup.createDiv({ cls: "axonite-projects-streams-filter-section" });
+    const header = body.createDiv({ cls: "axonite-projects-streams-filter-label" });
+    header.createSpan({ text: label });
+    const clear = header.createEl("div", {
+      cls: "axonite-projects-streams-filter-clear clickable-icon",
     });
+    setIcon(clear, "undo");
+    setTooltip(clear, "Сбросить критерий");
+    clear.setAttribute("aria-label", `Сбросить: ${label}`);
+    clear.addEventListener("click", onReset);
+    return { body, setActive: (active) => clear.toggle(active) };
   }
 
-  // — Priority: a checkbox per priority, with its colored icon and Russian label.
-  const prioritySection = popup.createDiv({ cls: "axonite-projects-streams-filter-section" });
-  prioritySection.createDiv({ cls: "axonite-projects-streams-filter-label", text: "Приоритет" });
-  const priorityList = prioritySection.createDiv({
-    cls: "axonite-projects-streams-filter-statuses",
-  });
-  for (const priority of STREAM_PRIORITIES) {
-    const item = priorityList.createEl("label", { cls: "axonite-projects-streams-filter-status" });
-    const box = item.createEl("input");
-    box.type = "checkbox";
-    box.checked = draft.priorities.includes(priority);
-    const icon = item.createSpan({ cls: "axonite-projects-streams-filter-status-icon" });
-    setIcon(icon, STREAM_PRIORITY_ICONS[priority]);
-    icon.style.color = STREAM_PRIORITY_COLORS[priority];
-    item.createSpan({ text: STREAM_PRIORITY_LABELS[priority] });
-    box.addEventListener("change", () => {
-      draft.priorities = box.checked
-        ? [...draft.priorities, priority]
-        : draft.priorities.filter((p) => p !== priority);
+  /**
+   * A checkbox group (status or priority): a box per `value` with its colored icon
+   * and label. `get`/`set` read and replace the backing `draft` array; the reset
+   * control empties it and unchecks every box, and is shown only while a box is set.
+   */
+  function checkboxGroup<T extends string>(
+    label: string,
+    values: readonly T[],
+    icons: Record<T, string>,
+    colors: Record<T, string>,
+    labels: Record<T, string>,
+    get: () => T[],
+    set: (values: T[]) => void,
+  ): void {
+    const boxes = new Map<T, HTMLInputElement>();
+    const refresh = (): void => setActive(get().length > 0);
+    const { body, setActive } = section(label, () => {
+      set([]);
+      boxes.forEach((box) => (box.checked = false));
+      refresh();
     });
+    const list = body.createDiv({ cls: "axonite-projects-streams-filter-statuses" });
+    for (const value of values) {
+      const item = list.createEl("label", { cls: "axonite-projects-streams-filter-status" });
+      const box = item.createEl("input");
+      box.type = "checkbox";
+      box.checked = get().includes(value);
+      boxes.set(value, box);
+      const icon = item.createSpan({ cls: "axonite-projects-streams-filter-status-icon" });
+      setIcon(icon, icons[value]);
+      icon.style.color = colors[value];
+      item.createSpan({ text: labels[value] });
+      box.addEventListener("change", () => {
+        set(box.checked ? [...get(), value] : get().filter((v) => v !== value));
+        refresh();
+      });
+    }
+    refresh();
   }
 
-  /** Builds a "от … до" pair of date inputs writing into `draft` via the setters. */
+  /**
+   * A "от … до" pair of date inputs writing into `draft` via the setters; the reset
+   * control clears both bounds and empties the inputs, and is shown only while
+   * either bound is set.
+   */
   function dateRange(
     label: string,
     from: { value: string; set: (v: string) => void },
     to: { value: string; set: (v: string) => void },
   ): void {
-    const section = popup.createDiv({ cls: "axonite-projects-streams-filter-section" });
-    section.createDiv({ cls: "axonite-projects-streams-filter-label", text: label });
-    const range = section.createDiv({ cls: "axonite-projects-streams-filter-range" });
+    const refresh = (): void => setActive(fromInput.value.length > 0 || toInput.value.length > 0);
+    const { body, setActive } = section(label, () => {
+      from.set("");
+      to.set("");
+      fromInput.value = "";
+      toInput.value = "";
+      refresh();
+    });
+    const range = body.createDiv({ cls: "axonite-projects-streams-filter-range" });
 
     const fromInput = range.createEl("input", { cls: "axonite-projects-streams-filter-date" });
     fromInput.type = "date";
     fromInput.value = from.value;
     fromInput.setAttribute("aria-label", `${label}: от`);
-    fromInput.addEventListener("change", () => from.set(fromInput.value));
+    fromInput.addEventListener("change", () => {
+      from.set(fromInput.value);
+      refresh();
+    });
 
     range.createSpan({ cls: "axonite-projects-streams-filter-range-sep", text: "—" });
 
@@ -102,8 +143,32 @@ export function openStreamsFilterPopup(
     toInput.type = "date";
     toInput.value = to.value;
     toInput.setAttribute("aria-label", `${label}: до`);
-    toInput.addEventListener("change", () => to.set(toInput.value));
+    toInput.addEventListener("change", () => {
+      to.set(toInput.value);
+      refresh();
+    });
+
+    refresh();
   }
+
+  checkboxGroup<StreamStatus>(
+    "Статус",
+    STREAM_STATUSES,
+    STREAM_STATUS_ICONS,
+    STREAM_STATUS_COLORS,
+    STREAM_STATUS_LABELS,
+    () => draft.statuses,
+    (values) => (draft.statuses = values),
+  );
+  checkboxGroup<StreamPriority>(
+    "Приоритет",
+    STREAM_PRIORITIES,
+    STREAM_PRIORITY_ICONS,
+    STREAM_PRIORITY_COLORS,
+    STREAM_PRIORITY_LABELS,
+    () => draft.priorities,
+    (values) => (draft.priorities = values),
+  );
 
   dateRange(
     "Дата создания",
@@ -114,6 +179,11 @@ export function openStreamsFilterPopup(
     "Дата редактирования",
     { value: draft.updatedFrom, set: (v) => (draft.updatedFrom = v) },
     { value: draft.updatedTo, set: (v) => (draft.updatedTo = v) },
+  );
+  dateRange(
+    "Период логов",
+    { value: draft.logFrom, set: (v) => (draft.logFrom = v) },
+    { value: draft.logTo, set: (v) => (draft.logTo = v) },
   );
 
   // — Footer: Применить commits the draft; Сбросить commits an empty filter.

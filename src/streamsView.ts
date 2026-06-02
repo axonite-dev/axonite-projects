@@ -1,4 +1,4 @@
-import { Stream } from "@/model";
+import { LogEntry, Stream } from "@/model";
 import { STREAM_PRIORITIES, STREAM_STATUSES, StreamPriority, StreamStatus } from "@/settings";
 
 /**
@@ -37,11 +37,16 @@ export type SortDirection = "asc" | "desc";
 export type StreamsViewKind = "table" | "logs";
 
 /**
- * The popup filter (Task 10): status set, title substring, and inclusive
- * `created`/`updated` date ranges. Every field is "empty" by default, meaning
- * it constrains nothing; an empty `statuses` set passes all statuses. Date
- * bounds are `YYYY-MM-DD` strings (or empty), compared against the date prefix
- * of the stored `YYYY-MM-DDTHH:mm:ss` values.
+ * The popup filter (Task 10): status set, title substring, inclusive
+ * `created`/`updated` date ranges, and a **log period** range. Every field is
+ * "empty" by default, meaning it constrains nothing; an empty `statuses` set
+ * passes all statuses. Date bounds are `YYYY-MM-DD` strings (or empty), compared
+ * against the date prefix of the stored `YYYY-MM-DDTHH:mm:ss` values.
+ *
+ * The log period is special: it does not constrain a stream's frontmatter but
+ * the **change-log entries themselves** (by each entry's timestamp). It is the
+ * authoritative axis for "logs made in this window" — `updated` is only a
+ * stream-level proxy. See {@link filterLogEntriesByPeriod}.
  */
 export interface StreamsFilter {
   /** Statuses to include; empty = no status constraint (all pass). */
@@ -54,6 +59,9 @@ export interface StreamsFilter {
   /** Inclusive lower/upper bounds on `updated` (`YYYY-MM-DD` or empty). */
   updatedFrom: string;
   updatedTo: string;
+  /** Inclusive lower/upper bounds on a change-log entry's timestamp (`YYYY-MM-DD` or empty). */
+  logFrom: string;
+  logTo: string;
 }
 
 /** An all-empty filter — the "no filtering" baseline. */
@@ -64,6 +72,8 @@ export const EMPTY_STREAMS_FILTER: StreamsFilter = {
   createdTo: "",
   updatedFrom: "",
   updatedTo: "",
+  logFrom: "",
+  logTo: "",
 };
 
 /** A deep copy of a filter (clones the array fields so drafts stay isolated). */
@@ -143,7 +153,14 @@ function sanitizeStreamsFilter(raw: unknown): StreamsFilter {
       (STREAM_PRIORITIES as readonly string[]).includes(p as string),
     );
   }
-  for (const key of ["createdFrom", "createdTo", "updatedFrom", "updatedTo"] as const) {
+  for (const key of [
+    "createdFrom",
+    "createdTo",
+    "updatedFrom",
+    "updatedTo",
+    "logFrom",
+    "logTo",
+  ] as const) {
     if (typeof r[key] === "string") filter[key] = r[key] as string;
   }
   return filter;
@@ -291,8 +308,34 @@ export function isStreamsFilterActive(filter: StreamsFilter): boolean {
     filter.createdFrom.length > 0 ||
     filter.createdTo.length > 0 ||
     filter.updatedFrom.length > 0 ||
-    filter.updatedTo.length > 0
+    filter.updatedTo.length > 0 ||
+    isLogPeriodActive(filter)
   );
+}
+
+/**
+ * Whether the log-period range is set. When true, every view needs the streams'
+ * change-log entries (read from disk) to apply the filter — a stream qualifies
+ * only if it has at least one entry inside the window. The block uses this to
+ * decide whether the table can render straight from the metadata cache.
+ */
+export function isLogPeriodActive(filter: StreamsFilter): boolean {
+  return filter.logFrom.length > 0 || filter.logTo.length > 0;
+}
+
+/**
+ * Keeps the change-log `entries` whose timestamp falls within the inclusive
+ * `[from, to]` log period (empty bound = open, both empty = no filtering). The
+ * entry's `YYYY-MM-DD HH:mm` timestamp is compared on its date prefix, matching
+ * the frontmatter date ranges.
+ */
+export function filterLogEntriesByPeriod(
+  entries: LogEntry[],
+  from: string,
+  to: string,
+): LogEntry[] {
+  if (from.length === 0 && to.length === 0) return entries;
+  return entries.filter((entry) => withinDateRange(entry.timestamp, from, to));
 }
 
 /** Rows passing `filter`: status set, priority set, and created/updated ranges (all ANDed). */

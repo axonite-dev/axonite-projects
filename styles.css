@@ -394,9 +394,26 @@
 }
 
 .axonite-projects-streams-filter-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-2);
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
   font-weight: var(--font-medium);
+}
+
+/* Per-criterion reset: a flat `clickable-icon` at the right of a section label
+   that clears only that criterion (Obsidian gives it the muted look + hover wash).
+   Overridden here to sit compactly inline with the label, shown only when set. */
+.axonite-projects-streams-filter-clear {
+  padding: var(--size-2-1);
+  color: var(--text-faint);
+}
+
+.axonite-projects-streams-filter-clear .svg-icon {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
 }
 
 .axonite-projects-streams-filter-statuses {
