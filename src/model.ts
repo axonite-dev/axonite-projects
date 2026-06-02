@@ -228,10 +228,12 @@ export type StreamSection = (typeof STREAM_SECTIONS)[number];
  * created — both in the initial skeleton ({@link serializeStreamNote}) and when
  * added later ({@link insertOneStreamSection}). Sections absent from this map are
  * created as a bare heading with no body. `Участники` gets an empty
- * Участник/Роль/Описание table ready to fill in.
+ * Участник/Роль/Описание table, and `Ссылки` an empty Ссылка/Описание table,
+ * ready to fill in.
  */
 const STREAM_SECTION_BODIES: Partial<Record<StreamSection, readonly string[]>> = {
   Участники: ["| Участник | Роль | Описание |", "| --- | --- | --- |", "|  |  |  |"],
+  Ссылки: ["| Ссылка | Описание |", "| --- | --- |", "|  |  |"],
 };
 
 /** Matches the `## <name>` heading line of a given stream section (exact name). */
