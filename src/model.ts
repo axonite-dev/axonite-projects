@@ -212,6 +212,7 @@ export const STREAM_SECTIONS = [
   "Цель",
   "DoD",
   "Описание",
+  "Участники",
   "Ссылки",
   "Инциденты",
   "ToDo",
@@ -221,6 +222,17 @@ export const STREAM_SECTIONS = [
 
 /** One of the canonical stream body sections ({@link STREAM_SECTIONS}). */
 export type StreamSection = (typeof STREAM_SECTIONS)[number];
+
+/**
+ * Default body lines inserted beneath a section's heading when the section is
+ * created — both in the initial skeleton ({@link serializeStreamNote}) and when
+ * added later ({@link insertOneStreamSection}). Sections absent from this map are
+ * created as a bare heading with no body. `Участники` gets an empty
+ * Участник/Роль/Описание table ready to fill in.
+ */
+const STREAM_SECTION_BODIES: Partial<Record<StreamSection, readonly string[]>> = {
+  Участники: ["| Участник | Роль | Описание |", "| --- | --- | --- |", "|  |  |  |"],
+};
 
 /** Matches the `## <name>` heading line of a given stream section (exact name). */
 function sectionHeadingRegex(name: string): RegExp {
@@ -271,9 +283,10 @@ function streamSectionHeadingLines(lines: string[]): Map<StreamSection, number> 
 /**
  * Inserts the missing `## <name>` heading for a single canonical section at its
  * place in the canonical order: right before the earliest-positioned existing
- * section that should follow it, or appended at the end when none does. Only the
- * bare heading is inserted — no blank lines, no body. A no-op when the heading is
- * already present. The result always ends with a newline.
+ * section that should follow it, or appended at the end when none does. The
+ * heading is followed by the section's default body when it has one (see
+ * {@link STREAM_SECTION_BODIES}), otherwise nothing — no blank lines. A no-op when
+ * the heading is already present. The result always ends with a newline.
  */
 function insertOneStreamSection(content: string, name: StreamSection): string {
   const lines = content.split("\n");
@@ -290,12 +303,13 @@ function insertOneStreamSection(content: string, name: StreamSection): string {
     if (line !== undefined && (nextLine === -1 || line < nextLine)) nextLine = line;
   }
 
-  const heading = `## ${name}`;
+  const body = STREAM_SECTION_BODIES[name] ?? [];
+  const block = [`## ${name}`, ...body];
   if (nextLine !== -1) {
-    lines.splice(nextLine, 0, heading);
+    lines.splice(nextLine, 0, ...block);
   } else {
     while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
-    lines.push(heading);
+    lines.push(...block);
   }
 
   const result = lines.join("\n");
@@ -586,6 +600,9 @@ export function serializeStreamNote(fm: StreamFrontmatter): string {
     `period:${fm.period ? ` ${yamlScalar(fm.period)}` : ""}`,
     "---",
   ];
-  const body = STREAM_SECTIONS.map((heading) => `## ${heading}`);
+  const body = STREAM_SECTIONS.flatMap((heading) => [
+    `## ${heading}`,
+    ...(STREAM_SECTION_BODIES[heading] ?? []),
+  ]);
   return [...front, ...body, ""].join("\n");
 }
