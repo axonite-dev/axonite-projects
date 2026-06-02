@@ -483,14 +483,6 @@
   border-bottom: 1px solid var(--background-modifier-border-hover);
 }
 
-/* Obsidian's `.markdown-rendered table` sets its own font-size, which beats the
-   size inherited from the container — restate it on the table and its cells. */
-.axonite-projects-streams-table,
-.axonite-projects-streams-table th,
-.axonite-projects-streams-table td {
-  font-size: calc(var(--font-ui-smaller) - 1px);
-}
-
 .axonite-projects-streams-th {
   padding: var(--size-4-1) var(--size-4-2);
   color: var(--text-muted);
@@ -529,7 +521,7 @@
 }
 
 .axonite-projects-streams-row td {
-  padding: var(--size-4-1) var(--size-4-2);
+  padding: var(--size-4-2) var(--size-4-2);
   vertical-align: middle;
 }
 

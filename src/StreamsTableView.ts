@@ -25,7 +25,6 @@ export interface StreamsTableHandlers {
 const COLUMNS: { label: string; sort?: StreamSortField; cls?: string }[] = [
   { label: "Название", sort: "title" },
   { label: "Создан", sort: "created" },
-  { label: "Обновлён", sort: "updated" },
 ];
 
 /**
@@ -94,6 +93,5 @@ export function renderStreamsTable(
     icon.setAttribute("aria-label", STREAM_STATUS_LABELS[row.status]);
     titleTd.createSpan({ text: row.title });
     tr.createEl("td", { text: displayDateTime(row.created), cls: "axonite-projects-streams-date" });
-    tr.createEl("td", { text: displayDateTime(row.updated), cls: "axonite-projects-streams-date" });
   }
 }
