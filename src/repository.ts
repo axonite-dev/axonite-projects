@@ -17,6 +17,7 @@ import {
 } from "@/layout";
 import {
   appendLogEntry,
+  KindDef,
   LogEntry,
   parseLogEntries,
   parseProjectFrontmatter,
@@ -118,6 +119,57 @@ export class ProjectsRepository {
             ?.name ?? folder)
         : folder;
     return { path: notePath, name };
+  }
+
+  /**
+   * `true` when `file` sits at a project note's path (`<root>/<project>/<project>.md`).
+   * Layout-only — like {@link isStreamPath}, ignores frontmatter so it is stable
+   * mid-edit (used by the project toolbar panel).
+   */
+  isProjectPath(file: TFile): boolean {
+    const relative = toRootRelative(this.settings.rootFolder.trim(), file.path);
+    return relative !== null && classifyEntityPath(relative).kind === "project";
+  }
+
+  /** The stream kinds declared by a project note, or `[]` when it declares none. */
+  readProjectKinds(file: TFile): KindDef[] {
+    const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+    return parseProjectFrontmatter(fm, file.basename)?.kinds ?? [];
+  }
+
+  /**
+   * Writes the project note's `kinds:` frontmatter, replacing whatever was there.
+   * An empty list removes the field entirely (keeping the note clean).
+   */
+  async setProjectKinds(file: TFile, kinds: KindDef[]): Promise<void> {
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      if (kinds.length === 0) {
+        delete fm.kinds;
+        return;
+      }
+      fm.kinds = kinds.map((kind) => ({ key: kind.key, label: kind.label, color: kind.color }));
+    });
+  }
+
+  /**
+   * Clears the `kind` of every stream under `projectFolder` whose kind is one of
+   * `keys` — used when a kind is deleted, so no stream is left referencing a kind
+   * that no longer exists. A no-op for an unknown project or an empty `keys`.
+   */
+  async clearStreamsKinds(projectFolder: string, keys: string[]): Promise<void> {
+    if (keys.length === 0) return;
+    const keySet = new Set(keys);
+    const project = this.buildTree().projects.find((p) => p.folder === projectFolder);
+    if (!project) return;
+    for (const stream of project.streams) {
+      if (!stream.kind || !keySet.has(stream.kind)) continue;
+      const file = this.app.vault.getAbstractFileByPath(stream.path);
+      if (file instanceof TFile) {
+        await this.app.fileManager.processFrontMatter(file, (fm) => {
+          delete fm.kind;
+        });
+      }
+    }
   }
 
   /** `true` when `file` is a valid stream note (right layout and frontmatter). */
@@ -249,6 +301,26 @@ export class ProjectsRepository {
     await this.app.fileManager.processFrontMatter(file, (fm) => {
       fm.priority = priority;
     });
+  }
+
+  /**
+   * Writes a new `kind` to a stream note's frontmatter, or removes the field when
+   * `kind` is `null` (back to "no kind"). Like priority, the kind axis is a plain
+   * frontmatter write with no change-log entry or `updated` bump.
+   */
+  async setStreamKind(file: TFile, kind: string | null): Promise<void> {
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      if (kind === null) delete fm.kind;
+      else fm.kind = kind;
+    });
+  }
+
+  /** The kinds declared by the parent project of a stream `file`, or `[]` if none. */
+  projectKindsForStream(file: TFile): KindDef[] {
+    const note = this.projectNoteForStream(file);
+    if (!note) return [];
+    const projectFile = this.app.vault.getAbstractFileByPath(note.path);
+    return projectFile instanceof TFile ? this.readProjectKinds(projectFile) : [];
   }
 
   /**

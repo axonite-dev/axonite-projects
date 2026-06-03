@@ -5,6 +5,7 @@ import { insertEmptyLogEntryIntoView } from "@/LogEntryButton";
 import {
   firstStreamSectionLine,
   insertStreamSections,
+  KindDef,
   missingStreamSections,
   StreamSection,
 } from "@/model";
@@ -12,6 +13,7 @@ import { ProjectsRepository } from "@/repository";
 import {
   DEFAULT_STREAM_PRIORITY,
   getStreamStatusTransitions,
+  resolveKindColor,
   STREAM_PRIORITIES,
   STREAM_PRIORITY_COLORS,
   STREAM_PRIORITY_ICONS,
@@ -51,12 +53,26 @@ function readStreamPriorityFromDoc(doc: string): StreamPriority {
     : DEFAULT_STREAM_PRIORITY;
 }
 
+/** Picks the `kind` key out of a note's leading YAML frontmatter, or `null` when absent. */
+function readStreamKindFromDoc(doc: string): string | null {
+  const frontmatter = /^---\n([\s\S]*?)\n---/.exec(doc);
+  if (!frontmatter) return null;
+  const kindLine = /^kind:\s*(.+)$/m.exec(frontmatter[1]);
+  if (!kindLine) return null;
+  const value = kindLine[1].trim().replace(/^["']|["']$/g, "");
+  return value.length > 0 ? value : null;
+}
+
 /** The frontmatter-derived data the panel renders; `null` when the note isn't a stream. */
 interface StreamPanelData {
   readonly file: TFile;
   readonly status: StreamStatus;
   readonly priority: StreamPriority;
   readonly project: { path: string; name: string } | null;
+  /** Current kind key (frontmatter `kind`), or `null` when the stream has none. */
+  readonly kind: string | null;
+  /** Kinds the parent project offers (for the picker dropdown). */
+  readonly kinds: KindDef[];
 }
 
 function computeStreamPanelData(
@@ -71,7 +87,14 @@ function computeStreamPanelData(
   if (!status) return null;
   const priority = readStreamPriorityFromDoc(doc);
   const project = repository.projectNoteForStream(file);
-  return { file, status, priority, project };
+  const kind = readStreamKindFromDoc(doc);
+  const kinds = repository.projectKindsForStream(file);
+  return { file, status, priority, project, kind, kinds };
+}
+
+/** A cheap content signature of a kinds list, for {@link streamPanelDataEqual}. */
+function kindsSignature(kinds: KindDef[]): string {
+  return kinds.map((kind) => `${kind.key}:${kind.label}:${kind.color}`).join("|");
 }
 
 /** Whether two panel datas would render identically (so the panel can be reused). */
@@ -83,7 +106,9 @@ function streamPanelDataEqual(a: StreamPanelData | null, b: StreamPanelData | nu
     a.priority === b.priority &&
     a.file.path === b.file.path &&
     a.project?.path === b.project?.path &&
-    a.project?.name === b.project?.name
+    a.project?.name === b.project?.name &&
+    a.kind === b.kind &&
+    kindsSignature(a.kinds) === kindsSignature(b.kinds)
   );
 }
 
@@ -113,6 +138,7 @@ export function streamStatusPanelExtension(
   repository: ProjectsRepository,
   onSelect: (file: TFile, to: StreamStatus) => void,
   onSelectPriority: (file: TFile, to: StreamPriority) => void,
+  onSelectKind: (file: TFile, to: string | null) => void,
   onOpenProject: (path: string) => void,
 ) {
   const panelDataField = StateField.define<StreamPanelData | null>({
@@ -128,7 +154,7 @@ export function streamStatusPanelExtension(
     const data = state.field(panelDataField);
     if (!data) return null;
     return (view: EditorView): Panel =>
-      new StreamStatusPanel(view, data, onSelect, onSelectPriority, onOpenProject);
+      new StreamStatusPanel(view, data, onSelect, onSelectPriority, onSelectKind, onOpenProject);
   });
 
   return [panelDataField, panel];
@@ -148,6 +174,7 @@ class StreamStatusPanel implements Panel {
     private readonly data: StreamPanelData,
     private readonly onSelect: (file: TFile, to: StreamStatus) => void,
     private readonly onSelectPriority: (file: TFile, to: StreamPriority) => void,
+    private readonly onSelectKind: (file: TFile, to: string | null) => void,
     private readonly onOpenProject: (path: string) => void,
   ) {
     this.dom = this.render();
@@ -195,6 +222,33 @@ class StreamStatusPanel implements Panel {
       event.stopPropagation();
       this.openPriorityMenu(priorityButton);
     });
+
+    // Kind picker, between priority and status: a colored swatch of the current kind
+    // (faint when none) + a dropdown chevron. Shown only when the parent project
+    // declares kinds (or the stream already has one to clear) — there is nothing to
+    // pick otherwise. Its menu lists each project kind plus a "Без типа" clear item.
+    const current = this.data.kind
+      ? this.data.kinds.find((kind) => kind.key === this.data.kind)
+      : undefined;
+    if (this.data.kinds.length > 0 || this.data.kind) {
+      const kindButton = panel.createEl("button", { cls: "axonite-projects-kind-btn" });
+      kindButton.type = "button";
+      const label = current?.label || (this.data.kind ? this.data.kind : "Без типа");
+      setTooltip(kindButton, `Тип: ${label}`);
+      kindButton.setAttribute("aria-label", "Изменить тип стрима");
+      const swatch = kindButton.createSpan({ cls: "axonite-projects-kind-swatch" });
+      const color = resolveKindColor(current?.color);
+      swatch.style.backgroundColor = color;
+      swatch.style.borderColor = `color-mix(in srgb, ${color}, black 30%)`;
+      const kindChevron = kindButton.createSpan({ cls: "axonite-projects-kind-chevron" });
+      setIcon(kindChevron, "chevron-down");
+      kindButton.addEventListener("mousedown", (event) => event.preventDefault());
+      kindButton.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.openKindMenu(kindButton);
+      });
+    }
 
     const button = panel.createEl("button", { cls: "axonite-projects-status-btn" });
     button.type = "button";
@@ -367,6 +421,44 @@ class StreamStatusPanel implements Panel {
         if (iconEl) iconEl.style.color = STREAM_PRIORITY_COLORS[priority];
       });
     }
+    const rect = button.getBoundingClientRect();
+    menu.showAtPosition({ x: rect.left, y: rect.bottom });
+  }
+
+  /**
+   * Opens the kind dropdown anchored under the button: one item per project kind —
+   * a filled colored square (its palette color) plus the kind's label — then a
+   * separator and a "Без типа" item that clears the kind. Selecting an item writes
+   * the new `kind` (or removes it) via {@link onSelectKind}.
+   */
+  private openKindMenu(button: HTMLElement): void {
+    const menu = new Menu();
+    // Force the DOM menu so the colored square icons render (see the status menu).
+    menu.setUseNativeMenu(false);
+    for (const kind of this.data.kinds) {
+      menu.addItem((item) => {
+        item
+          .setTitle(kind.label || "Без названия")
+          .setIcon("square")
+          .onClick(() => this.onSelectKind(this.data.file, kind.key));
+        // Fill the square with the kind's color (stroke + fill), turning the
+        // outline glyph into a solid swatch. `iconEl` is undocumented — guard it.
+        const iconEl = (item as unknown as { iconEl?: HTMLElement }).iconEl;
+        if (iconEl) {
+          const color = resolveKindColor(kind.color);
+          iconEl.style.color = color;
+          const svg = iconEl.querySelector("svg");
+          if (svg) (svg as SVGElement).style.fill = color;
+        }
+      });
+    }
+    if (this.data.kinds.length > 0) menu.addSeparator();
+    menu.addItem((item) =>
+      item
+        .setTitle("Без типа")
+        .setIcon("x")
+        .onClick(() => this.onSelectKind(this.data.file, null)),
+    );
     const rect = button.getBoundingClientRect();
     menu.showAtPosition({ x: rect.left, y: rect.bottom });
   }

@@ -1,5 +1,11 @@
-import { LogEntry, Stream } from "@/model";
-import { STREAM_PRIORITIES, STREAM_STATUSES, StreamPriority, StreamStatus } from "@/settings";
+import { KindDef, LogEntry, Stream } from "@/model";
+import {
+  resolveKindColor,
+  STREAM_PRIORITIES,
+  STREAM_STATUSES,
+  StreamPriority,
+  StreamStatus,
+} from "@/settings";
 
 /**
  * View-agnostic data layer for the streams widget (Task 9). A {@link StreamRow}
@@ -21,6 +27,16 @@ export interface StreamRow {
   project: string;
   /** Vault path of the stream note (for opening it on click). */
   path: string;
+  /**
+   * Resolved kind stripe color (CSS) for the table's left stripe — grey when the
+   * stream has no kind or one the parent project does not declare.
+   */
+  kindColor: string;
+  /**
+   * Kind label for the tooltip, or `null` when the stream has no kind. A kind key
+   * the project does not declare keeps the raw key here (so a typo is visible).
+   */
+  kindLabel: string | null;
 }
 
 /** Columns the table can be sorted by. */
@@ -186,8 +202,14 @@ export function sanitizeStreamsViewState(raw: unknown): StreamsViewState {
   return state;
 }
 
-/** Flattens a model {@link Stream} into a {@link StreamRow}. */
-export function streamToRow(stream: Stream): StreamRow {
+/**
+ * Flattens a model {@link Stream} into a {@link StreamRow}, resolving its `kind`
+ * key against `kinds` (the parent project's declared kinds) into a stripe color
+ * and label. A stream with no kind, or one the project does not declare, gets a
+ * grey stripe; an undeclared key is still surfaced as the tooltip label.
+ */
+export function streamToRow(stream: Stream, kinds: KindDef[] = []): StreamRow {
+  const def = stream.kind ? kinds.find((k) => k.key === stream.kind) : undefined;
   return {
     status: stream.status,
     priority: stream.priority,
@@ -196,6 +218,8 @@ export function streamToRow(stream: Stream): StreamRow {
     updated: stream.updated,
     project: stream.project,
     path: stream.path,
+    kindColor: resolveKindColor(def?.color),
+    kindLabel: def ? def.label || null : (stream.kind ?? null),
   };
 }
 

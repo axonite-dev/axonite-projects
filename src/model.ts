@@ -13,11 +13,42 @@ import {
  * frontmatter record (as returned by `app.metadataCache`) into typed entities.
  */
 
+/**
+ * A stream kind a project offers, parsed from its note's `kinds:` frontmatter.
+ * `key` is the opaque, stable id a stream stores in its `kind` field (generated
+ * once, never changes — so renaming a kind's label leaves streams pointing at it).
+ * `color` is the palette color *name* (see `KIND_PALETTE`); the view layer resolves
+ * it to a CSS value via `resolveKindColor`.
+ */
+export interface KindDef {
+  /** Stable key referenced by a stream's `kind` field. */
+  key: string;
+  /** Human-readable label (tooltip); may be empty. */
+  label: string;
+  /** Palette color name (e.g. `blue`); empty/unknown renders as the faint default. */
+  color: string;
+}
+
+/** A fresh, unique kind key not colliding with `existingKeys`. */
+export function generateKindKey(existingKeys: readonly string[]): string {
+  const used = new Set(existingKeys);
+  let key: string;
+  do {
+    key = `kind-${Math.random().toString(36).slice(2, 8)}`;
+  } while (used.has(key));
+  return key;
+}
+
 /** Frontmatter of a project note (`<PROJECT_NAME>/<PROJECT_NAME>.md`). */
 export interface ProjectFrontmatter {
   type: "project";
   /** Human-readable project name; streams reference it via their `project`. */
   name: string;
+  /**
+   * Stream kinds this project offers (its own classification axis). Always an
+   * array in the parsed shape — empty when the note declares no `kinds:`.
+   */
+  kinds: KindDef[];
 }
 
 /** Frontmatter of a stream note (see `docs/stream-format.md`). */
@@ -40,6 +71,12 @@ export interface StreamFrontmatter {
   updated: string;
   /** Planning period, e.g. `2026S2`. Logical grouping, not a folder. */
   period?: string;
+  /**
+   * Kind key (вид/категория), referencing a {@link KindDef} declared by the
+   * parent project. Optional — a stream without it shows a neutral grey stripe.
+   * Stored as the raw key; the label/color are resolved against the project.
+   */
+  kind?: string;
 }
 
 /** A parsed project together with the streams attached to it. */
@@ -136,6 +173,30 @@ export function projectWikilink(folder: string, name: string): string {
 }
 
 /**
+ * Parses a project's `kinds:` frontmatter into {@link KindDef}s. Accepts a list of
+ * `{ key, label?, color? }` records; entries without a usable `key` are skipped,
+ * `label`/`color` default to empty strings, and `color` is kept as the raw palette
+ * *name* (resolved to CSS only at the view layer). A non-array value yields an empty
+ * list, so a note without (or with a malformed) `kinds:` reads as "no kinds".
+ */
+function parseProjectKinds(value: unknown): KindDef[] {
+  if (!Array.isArray(value)) return [];
+  const kinds: KindDef[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as RawFrontmatter;
+    const key = asTrimmedString(record.key);
+    if (!key) continue;
+    kinds.push({
+      key,
+      label: asTrimmedString(record.label) ?? "",
+      color: asTrimmedString(record.color) ?? "",
+    });
+  }
+  return kinds;
+}
+
+/**
  * Parses project frontmatter. Returns `null` when the record is not a project
  * note (missing/incorrect `type` or no usable `name`).
  *
@@ -149,7 +210,7 @@ export function parseProjectFrontmatter(
   if (!fm || fm.type !== "project") return null;
   const name = asTrimmedString(fm.name) ?? asTrimmedString(fallbackName);
   if (!name) return null;
-  return { type: "project", name };
+  return { type: "project", name, kinds: parseProjectKinds(fm.kinds) };
 }
 
 /**
@@ -177,6 +238,7 @@ export function parseStreamFrontmatter(fm: RawFrontmatter | undefined): StreamFr
     created,
     updated,
     period: asTrimmedString(fm.period),
+    kind: asTrimmedString(fm.kind),
   };
 }
 

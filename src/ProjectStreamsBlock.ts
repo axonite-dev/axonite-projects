@@ -348,7 +348,9 @@ export class ProjectStreamsBlock extends MarkdownRenderChild {
       inScope = [host];
     }
 
-    return inScope.flatMap((project) => project.streams.map(streamToRow));
+    return inScope.flatMap((project) =>
+      project.streams.map((stream) => streamToRow(stream, project.kinds)),
+    );
   }
 
   /**

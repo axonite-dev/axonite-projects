@@ -176,6 +176,63 @@ export function canTransitionStreamStatus(from: StreamStatus, to: StreamStatus):
   return STREAM_STATUS_TRANSITIONS[from].some((t) => t.to === to);
 }
 
+/**
+ * Stream **kind** (вид/категория) — a third axis orthogonal to status and
+ * priority, classifying *what sort of work* a stream is (план полугодия, баг,
+ * улучшение процесса, …). Unlike status/priority, the set of kinds is **not
+ * global**: each project declares its own in its note's `kinds:` frontmatter
+ * (see `docs/stream-format.md`). Only the color palette a project may pick from
+ * lives here — kinds are shown in the streams table as a colored left stripe.
+ */
+
+/**
+ * Color names a kind may pick from, in palette order — the order they appear in
+ * the picker grid, and `[0]` is the color a freshly-added kind starts with.
+ */
+export const KIND_COLOR_NAMES = [
+  "red",
+  "orange",
+  "yellow",
+  "green",
+  "cyan",
+  "blue",
+  "purple",
+  "pink",
+  "gray",
+] as const;
+
+export type KindColorName = (typeof KIND_COLOR_NAMES)[number];
+
+/**
+ * Each {@link KindColorName} mapped to a theme-aware Obsidian CSS variable (so it
+ * resolves in both light and dark themes). A kind references a color by name; an
+ * unknown name (or none) falls back to {@link DEFAULT_KIND_COLOR}.
+ */
+export const KIND_PALETTE: Record<KindColorName, string> = {
+  red: "var(--color-red)",
+  orange: "var(--color-orange)",
+  yellow: "var(--color-yellow)",
+  green: "var(--color-green)",
+  cyan: "var(--color-cyan)",
+  blue: "var(--color-blue)",
+  purple: "var(--color-purple)",
+  pink: "var(--color-pink)",
+  gray: "var(--text-muted)",
+};
+
+/**
+ * Stripe color of a stream with no kind (or an unresolved one): a very light grey
+ * (the default border tint), so an unclassified stream's stripe stays unobtrusive.
+ */
+export const DEFAULT_KIND_COLOR = "var(--background-modifier-border)";
+
+/** Resolves a kind color *name* to its CSS value, falling back to the light grey. */
+export function resolveKindColor(name: string | undefined): string {
+  return name !== undefined && name in KIND_PALETTE
+    ? KIND_PALETTE[name as KindColorName]
+    : DEFAULT_KIND_COLOR;
+}
+
 export interface AxoniteProjectsSettings {
   /** Vault folder that holds the project / stream notes. */
   rootFolder: string;

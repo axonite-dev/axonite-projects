@@ -13,7 +13,7 @@ import {
   RootFolderMissingError,
 } from "@/repository";
 import { projectFolderOf, toRootRelative } from "@/layout";
-import { LogEntry, parseStreamFrontmatter, Project, StreamRef, streamRefOf } from "@/model";
+import { KindDef, LogEntry, parseStreamFrontmatter, Project, StreamRef, streamRefOf } from "@/model";
 import { AxoniteProjectsEvents } from "@/events";
 import { CreateProjectModal } from "@/CreateProjectModal";
 import { CreateStreamModal } from "@/CreateStreamModal";
@@ -21,6 +21,7 @@ import { ChangeStreamStatusModal } from "@/ChangeStreamStatusModal";
 import { StreamStatusWatcher } from "@/StreamStatusWatcher";
 import { insertEmptyLogEntryViaCommand, logEntryButtonExtension } from "@/LogEntryButton";
 import { streamStatusPanelExtension } from "@/StreamStatusPanel";
+import { projectToolbarPanelExtension } from "@/ProjectToolbarPanel";
 import { streamLinkIconExtension, streamLinkIconProcessor } from "@/StreamLinkIcon";
 import {
   parseStreamsBlockConfig,
@@ -125,8 +126,19 @@ export default class AxoniteProjectsPlugin extends Plugin {
         this.repository,
         (file, status) => void this.changeStreamStatus(file, status),
         (file, priority) => void this.changeStreamPriority(file, priority),
+        (file, kind) => void this.changeStreamKind(file, kind),
         (path) => void this.app.workspace.openLinkText(path, "", false),
       ),
+    );
+
+    // In-note widget: a top toolbar on project notes with a "Типы стримов" button
+    // that opens the per-project kinds manager (mirrors the stream status panel).
+    this.registerEditorExtension(
+      projectToolbarPanelExtension(this.app, this.repository, {
+        loadKinds: (file) => this.repository.readProjectKinds(file),
+        persistKinds: (file, kinds) => void this.saveProjectKinds(file, kinds),
+        resetStreamsOfKinds: (file, keys) => void this.resetStreamsOfKinds(file, keys),
+      }),
     );
 
     // Inline link decoration: internal links to stream notes get a status icon
@@ -312,6 +324,39 @@ export default class AxoniteProjectsPlugin extends Plugin {
       console.error("Axonite Projects: не удалось изменить приоритет", error);
       new Notice("Axonite Projects: не удалось изменить приоритет. Подробности в консоли.");
       return false;
+    }
+  }
+
+  /** Writes the new kind to the stream's frontmatter (or clears it); no log/`updated`. */
+  private async changeStreamKind(file: TFile, kind: string | null): Promise<boolean> {
+    try {
+      await this.repository.setStreamKind(file, kind);
+      return true;
+    } catch (error) {
+      console.error("Axonite Projects: не удалось изменить тип", error);
+      new Notice("Axonite Projects: не удалось изменить тип. Подробности в консоли.");
+      return false;
+    }
+  }
+
+  /** Writes the project's `kinds:` frontmatter (replacing whatever was there). */
+  private async saveProjectKinds(file: TFile, kinds: KindDef[]): Promise<void> {
+    try {
+      await this.repository.setProjectKinds(file, kinds);
+    } catch (error) {
+      console.error("Axonite Projects: не удалось сохранить типы стримов", error);
+      new Notice("Axonite Projects: не удалось сохранить типы стримов. Подробности в консоли.");
+    }
+  }
+
+  /** Resets the `kind` of every stream of `file`'s project that uses one of `keys`. */
+  private async resetStreamsOfKinds(file: TFile, keys: string[]): Promise<void> {
+    try {
+      const folder = this.repository.projectFolderForPath(file.path);
+      if (folder) await this.repository.clearStreamsKinds(folder, keys);
+    } catch (error) {
+      console.error("Axonite Projects: не удалось сбросить тип у стримов", error);
+      new Notice("Axonite Projects: не удалось сбросить тип у стримов. Подробности в консоли.");
     }
   }
 
