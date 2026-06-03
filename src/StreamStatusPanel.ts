@@ -1,6 +1,6 @@
 import { editorInfoField, Menu, setIcon, setTooltip, TFile } from "obsidian";
-import { EditorState, RangeSetBuilder, StateField } from "@codemirror/state";
-import { Decoration, DecorationSet, EditorView, WidgetType } from "@codemirror/view";
+import { EditorState, StateField } from "@codemirror/state";
+import { EditorView, Panel, showPanel } from "@codemirror/view";
 import { insertEmptyLogEntryIntoView } from "@/LogEntryButton";
 import {
   firstStreamSectionLine,
@@ -51,27 +51,63 @@ function readStreamPriorityFromDoc(doc: string): StreamPriority {
     : DEFAULT_STREAM_PRIORITY;
 }
 
-/** Character offset where the note body starts — right after the frontmatter block. */
-function bodyStartOffset(doc: string): number {
-  const frontmatter = /^---\n[\s\S]*?\n---[ \t]*\n?/.exec(doc);
-  return frontmatter ? frontmatter[0].length : 0;
+/** The frontmatter-derived data the panel renders; `null` when the note isn't a stream. */
+interface StreamPanelData {
+  readonly file: TFile;
+  readonly status: StreamStatus;
+  readonly priority: StreamPriority;
+  readonly project: { path: string; name: string } | null;
+}
+
+function computeStreamPanelData(
+  state: EditorState,
+  repository: ProjectsRepository,
+): StreamPanelData | null {
+  const file = state.field(editorInfoField, false)?.file ?? null;
+  if (!file || !repository.isStreamPath(file)) return null;
+
+  const doc = state.doc.toString();
+  const status = readStreamStatusFromDoc(doc);
+  if (!status) return null;
+  const priority = readStreamPriorityFromDoc(doc);
+  const project = repository.projectNoteForStream(file);
+  return { file, status, priority, project };
+}
+
+/** Whether two panel datas would render identically (so the panel can be reused). */
+function streamPanelDataEqual(a: StreamPanelData | null, b: StreamPanelData | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.status === b.status &&
+    a.priority === b.priority &&
+    a.file.path === b.file.path &&
+    a.project?.path === b.project?.path &&
+    a.project?.name === b.project?.name
+  );
 }
 
 /**
- * In-note widget for stream notes (Task 6): a panel pinned above the body with a
- * button showing the current status (emoji + Russian label + a chevron). Clicking
- * it opens a dropdown of the allowed transitions from the current status (see
+ * In-note widget for stream notes (Task 6): a panel above the body with a button
+ * showing the current status (emoji + Russian label + a chevron). Clicking it opens
+ * a dropdown of the allowed transitions from the current status (see
  * `STREAM_STATUS_TRANSITIONS`), each labelled with its action text; selecting one
  * reuses the Task 4 flow — `onSelect` writes the new `status`, and the status
  * watcher reconciles `updated` and appends the change-log entry.
  *
- * Implemented as a CodeMirror `StateField` rather than a `ViewPlugin`: the panel
- * is a *block* decoration (it occupies its own line above the body), and block
- * decorations may only be supplied by a state field, not a view plugin. Like the
- * log-entry button it lives only in the editor (Live Preview + source); the
- * read-only Reading view has no CodeMirror extension. The status is read straight
- * from the editor doc so the button stays in sync the instant the frontmatter
- * changes (the metadata cache lags a tick behind an edit).
+ * Implemented as a CodeMirror **panel** (`showPanel`) rather than a block decoration:
+ * panels live in `.cm-panels-top`, outside the scroller, so the bar stays pinned to
+ * the top of the editor while scrolling a long note. A block decoration would scroll
+ * with the body and — because CodeMirror only renders the visible viewport — get
+ * unmounted entirely once the top of the doc scrolls far enough out of view. Like the
+ * log-entry button it lives only in the editor (Live Preview + source); the read-only
+ * Reading view has no CodeMirror extension.
+ *
+ * The frontmatter-derived data is funnelled through {@link panelDataField}, a state
+ * field that re-reads the doc but keeps the same value reference unless the rendered
+ * status/priority/file/project actually change. `showPanel` depends only on that
+ * field, so typing in the note body never churns the panel — it rebuilds only when
+ * the displayed data changes.
  */
 export function streamStatusPanelExtension(
   repository: ProjectsRepository,
@@ -79,87 +115,52 @@ export function streamStatusPanelExtension(
   onSelectPriority: (file: TFile, to: StreamPriority) => void,
   onOpenProject: (path: string) => void,
 ) {
-  const build = (state: EditorState): DecorationSet => {
-    const builder = new RangeSetBuilder<Decoration>();
-    const file = state.field(editorInfoField, false)?.file ?? null;
-    if (!file || !repository.isStreamPath(file)) return builder.finish();
-
-    const doc = state.doc.toString();
-    const status = readStreamStatusFromDoc(doc);
-    if (!status) return builder.finish();
-    const priority = readStreamPriorityFromDoc(doc);
-    const project = repository.projectNoteForStream(file);
-
-    builder.add(
-      bodyStartOffset(doc),
-      bodyStartOffset(doc),
-      Decoration.widget({
-        widget: new StreamStatusPanelWidget(
-          file,
-          status,
-          priority,
-          project,
-          onSelect,
-          onSelectPriority,
-          onOpenProject,
-        ),
-        block: true,
-        side: -1,
-      }),
-    );
-    return builder.finish();
-  };
-
-  return StateField.define<DecorationSet>({
-    create: (state) => build(state),
+  const panelDataField = StateField.define<StreamPanelData | null>({
+    create: (state) => computeStreamPanelData(state, repository),
     update(value, tr) {
-      // The panel depends only on the frontmatter, so rebuild on doc changes;
-      // otherwise just remap the existing decoration through the edit.
-      return tr.docChanged ? build(tr.state) : value.map(tr.changes);
+      if (!tr.docChanged) return value;
+      const next = computeStreamPanelData(tr.state, repository);
+      return streamPanelDataEqual(value, next) ? value : next;
     },
-    provide: (field) => EditorView.decorations.from(field),
   });
+
+  const panel = showPanel.compute([panelDataField], (state) => {
+    const data = state.field(panelDataField);
+    if (!data) return null;
+    return (view: EditorView): Panel =>
+      new StreamStatusPanel(view, data, onSelect, onSelectPriority, onOpenProject);
+  });
+
+  return [panelDataField, panel];
 }
 
 /**
- * The block rendered above a stream note's body: the status button (opens the
- * transition dropdown) plus an "Добавить лог" button beside it that inserts a
- * fresh, empty change-log entry for inline typing.
+ * The top panel rendered for a stream note: a "back to project" button, the priority
+ * picker, the status button (opens the transition dropdown), an "Добавить лог" button,
+ * and a "⋯" menu of secondary actions. Implements CodeMirror's {@link Panel} interface.
  */
-class StreamStatusPanelWidget extends WidgetType {
+class StreamStatusPanel implements Panel {
+  readonly dom: HTMLElement;
+  readonly top = true;
+
   constructor(
-    private readonly file: TFile,
-    private readonly status: StreamStatus,
-    private readonly priority: StreamPriority,
-    private readonly project: { path: string; name: string } | null,
+    private readonly view: EditorView,
+    private readonly data: StreamPanelData,
     private readonly onSelect: (file: TFile, to: StreamStatus) => void,
     private readonly onSelectPriority: (file: TFile, to: StreamPriority) => void,
     private readonly onOpenProject: (path: string) => void,
   ) {
-    super();
+    this.dom = this.render();
   }
 
-  eq(other: StreamStatusPanelWidget): boolean {
-    return (
-      other.status === this.status &&
-      other.priority === this.priority &&
-      other.file.path === this.file.path &&
-      other.project?.path === this.project?.path &&
-      other.project?.name === this.project?.name &&
-      other.onSelect === this.onSelect &&
-      other.onSelectPriority === this.onSelectPriority &&
-      other.onOpenProject === this.onOpenProject
-    );
-  }
-
-  toDOM(view: EditorView): HTMLElement {
+  private render(): HTMLElement {
     const panel = document.createElement("div");
     panel.className = "axonite-projects-status-panel";
 
     // "Back to project" button, leftmost: a back arrow + the project name that
     // opens the parent project note. Omitted when the project can't be resolved.
-    if (this.project) {
-      const project = this.project;
+    if (this.data.project) {
+      const project = this.data.project;
       const backButton = panel.createEl("button", { cls: "axonite-projects-back-btn" });
       backButton.type = "button";
       const backIcon = backButton.createSpan({ cls: "axonite-projects-back-icon" });
@@ -180,11 +181,11 @@ class StreamStatusPanelWidget extends WidgetType {
     // as a bare colored icon.
     const priorityButton = panel.createEl("button", { cls: "axonite-projects-priority-btn" });
     priorityButton.type = "button";
-    setTooltip(priorityButton, `Приоритет: ${STREAM_PRIORITY_LABELS[this.priority]}`);
+    setTooltip(priorityButton, `Приоритет: ${STREAM_PRIORITY_LABELS[this.data.priority]}`);
     priorityButton.setAttribute("aria-label", "Изменить приоритет стрима");
     const priorityIcon = priorityButton.createSpan({ cls: "axonite-projects-priority-icon" });
-    setIcon(priorityIcon, STREAM_PRIORITY_ICONS[this.priority]);
-    priorityIcon.style.color = STREAM_PRIORITY_COLORS[this.priority];
+    setIcon(priorityIcon, STREAM_PRIORITY_ICONS[this.data.priority]);
+    priorityIcon.style.color = STREAM_PRIORITY_COLORS[this.data.priority];
     const priorityChevron = priorityButton.createSpan({
       cls: "axonite-projects-priority-chevron",
     });
@@ -199,9 +200,9 @@ class StreamStatusPanelWidget extends WidgetType {
     button.type = "button";
     button.setAttribute("aria-label", "Изменить статус стрима");
     const icon = button.createSpan({ cls: "axonite-projects-status-icon" });
-    setIcon(icon, STREAM_STATUS_ICONS[this.status]);
-    icon.style.color = STREAM_STATUS_COLORS[this.status];
-    button.createSpan({ text: STREAM_STATUS_LABELS[this.status] });
+    setIcon(icon, STREAM_STATUS_ICONS[this.data.status]);
+    icon.style.color = STREAM_STATUS_COLORS[this.data.status];
+    button.createSpan({ text: STREAM_STATUS_LABELS[this.data.status] });
     const chevron = button.createSpan({ cls: "axonite-projects-status-chevron" });
     setIcon(chevron, "chevron-down");
 
@@ -226,7 +227,7 @@ class StreamStatusPanelWidget extends WidgetType {
     addLog.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
-      insertEmptyLogEntryIntoView(view);
+      insertEmptyLogEntryIntoView(this.view);
     });
 
     // An empty separator stretches to fill the row, pushing the "more" button to
@@ -245,7 +246,7 @@ class StreamStatusPanelWidget extends WidgetType {
     more.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
-      this.openMoreMenu(more, view);
+      this.openMoreMenu(more);
     });
     return panel;
   }
@@ -258,13 +259,13 @@ class StreamStatusPanelWidget extends WidgetType {
    * section. When all sections are already present the item stays visible but
    * is disabled and offers no submenu.
    */
-  private openMoreMenu(button: HTMLElement, view: EditorView): void {
+  private openMoreMenu(button: HTMLElement): void {
     const menu = new Menu();
     // Force the DOM menu (same reasoning as the status/priority menus) so the
     // submenu renders consistently.
     menu.setUseNativeMenu(false);
 
-    const missing = missingStreamSections(view.state.doc.toString());
+    const missing = missingStreamSections(this.view.state.doc.toString());
     menu.addItem((item) => {
       item.setTitle("Добавить пункты").setIcon("list-plus");
       if (missing.length === 0) {
@@ -285,7 +286,7 @@ class StreamStatusPanelWidget extends WidgetType {
             // Selecting a submenu item leaves the menu chain open otherwise —
             // close it explicitly before mutating the doc.
             menu.hide();
-            this.insertSections(view, missing);
+            this.insertSections(missing);
           }),
       );
       submenu.addSeparator();
@@ -293,7 +294,7 @@ class StreamStatusPanelWidget extends WidgetType {
         submenu.addItem((sub) =>
           sub.setTitle(section).onClick(() => {
             menu.hide();
-            this.insertSections(view, [section]);
+            this.insertSections([section]);
           }),
         );
       }
@@ -309,7 +310,8 @@ class StreamStatusPanelWidget extends WidgetType {
    * the rewritten content — see {@link insertStreamSections} — then parks the
    * cursor at the end of the first inserted heading line for immediate typing.
    */
-  private insertSections(view: EditorView, sections: readonly StreamSection[]): void {
+  private insertSections(sections: readonly StreamSection[]): void {
+    const view = this.view;
     const content = insertStreamSections(view.state.doc.toString(), sections);
     if (content === view.state.doc.toString()) return;
     const line = firstStreamSectionLine(content, sections);
@@ -327,12 +329,12 @@ class StreamStatusPanelWidget extends WidgetType {
     // Force the DOM menu: the native macOS menu (default there) can't render
     // custom Lucide icons, so item icons would silently not show.
     menu.setUseNativeMenu(false);
-    for (const { to, label } of getStreamStatusTransitions(this.status)) {
+    for (const { to, label } of getStreamStatusTransitions(this.data.status)) {
       menu.addItem((item) => {
         item
           .setTitle(label)
           .setIcon(STREAM_STATUS_ICONS[to])
-          .onClick(() => this.onSelect(this.file, to));
+          .onClick(() => this.onSelect(this.data.file, to));
         // Tint the menu item's icon with the target status color. `iconEl` is set
         // by `setIcon` but isn't in the public typings, so reach for it defensively
         // — the icon still renders (just uncolored) if it ever goes away.
@@ -359,7 +361,7 @@ class StreamStatusPanelWidget extends WidgetType {
         item
           .setTitle(STREAM_PRIORITY_LABELS[priority])
           .setIcon(STREAM_PRIORITY_ICONS[priority])
-          .onClick(() => this.onSelectPriority(this.file, priority));
+          .onClick(() => this.onSelectPriority(this.data.file, priority));
         // Tint the item's icon with the priority color (see the status menu).
         const iconEl = (item as unknown as { iconEl?: HTMLElement }).iconEl;
         if (iconEl) iconEl.style.color = STREAM_PRIORITY_COLORS[priority];
