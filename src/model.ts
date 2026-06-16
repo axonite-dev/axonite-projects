@@ -398,6 +398,9 @@ export function insertStreamSections(content: string, sections: readonly StreamS
 /** Matches the `## Логи` change-log heading (the only allowed spelling). */
 const LOG_HEADING = /^##\s+Логи\s*$/;
 
+/** Matches the `## ToDo` task-list heading (the only allowed spelling). */
+const TODO_HEADING = /^##\s+ToDo\s*$/;
+
 /**
  * Matches a change-log entry's timestamp line. The plugin writes `YYYY-MM-DD HH:mm`,
  * but hand-kept logs commonly date entries with the day alone, so the time is
@@ -406,9 +409,9 @@ const LOG_HEADING = /^##\s+Логи\s*$/;
  */
 const LOG_TIMESTAMP = /^\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?$/;
 
-/** Line range of the `## Логи` section body within a note's split lines. */
-interface LogSection {
-  /** Line index of the `## Логи` heading. */
+/** Line range of a stream-note section body within the note's split lines. */
+interface Section {
+  /** Line index of the section heading. */
   headingIdx: number;
   /** First body line (right after the heading). */
   bodyStart: number;
@@ -416,9 +419,13 @@ interface LogSection {
   bodyEnd: number;
 }
 
-/** Locates the `## Логи` section in `lines`, or `null` when the heading is absent. */
-function locateLogSection(lines: string[]): LogSection | null {
-  const headingIdx = lines.findIndex((line) => LOG_HEADING.test(line));
+/**
+ * Locates a `## <name>` section (matched by `heading`) in `lines`, returning its
+ * heading and body line range, or `null` when the heading is absent. The body
+ * runs from just after the heading up to the next heading of any level (or EOF).
+ */
+function locateSection(lines: string[], heading: RegExp): Section | null {
+  const headingIdx = lines.findIndex((line) => heading.test(line));
   if (headingIdx === -1) return null;
   let bodyEnd = lines.length;
   for (let i = headingIdx + 1; i < lines.length; i++) {
@@ -428,6 +435,11 @@ function locateLogSection(lines: string[]): LogSection | null {
     }
   }
   return { headingIdx, bodyStart: headingIdx + 1, bodyEnd };
+}
+
+/** Locates the `## Логи` section in `lines`, or `null` when the heading is absent. */
+function locateLogSection(lines: string[]): Section | null {
+  return locateSection(lines, LOG_HEADING);
 }
 
 /** A parsed log entry together with the line range it occupies (for in-place edits). */
@@ -593,6 +605,130 @@ export function diffLogEntries(previous: LogEntry[], next: LogEntry[]): LogEntry
     if (!nextByTimestamp.has(entry.timestamp)) changes.push({ op: "delete", entry });
   }
   return changes;
+}
+
+/** A single task of the `## ToDo` section: its name and checkbox state. */
+export interface TodoTask {
+  /** Task name — the checkbox label, trimmed, with a trailing `✅ YYYY-MM-DD` stripped. */
+  text: string;
+  /** `true` when the checkbox is ticked (`- [x]`). */
+  done: boolean;
+}
+
+/** Matches a Markdown task list item, capturing the checkbox state and its label. */
+const TODO_ITEM = /^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/;
+
+/** Trailing completion mark Obsidian appends to a ticked task (`✅ YYYY-MM-DD`). */
+const TODO_DONE_MARK = /\s*✅\s*\d{4}-\d{2}-\d{2}\s*$/;
+
+/**
+ * Parses the task list of the `## ToDo` section, in file order. A task is any
+ * Markdown checkbox item (`- [ ] …` / `- [x] …`, at any indentation). The name is
+ * the label trimmed, with a trailing completion mark (`✅ YYYY-MM-DD`) stripped so
+ * that ticking a task doesn't read as a rename. Items with an empty name are kept
+ * (they still exist as tasks). Returns `[]` when the section is absent.
+ */
+export function parseTodoTasks(content: string): TodoTask[] {
+  const lines = content.split("\n");
+  const section = locateSection(lines, TODO_HEADING);
+  if (!section) return [];
+
+  const tasks: TodoTask[] = [];
+  for (let i = section.bodyStart; i < section.bodyEnd; i++) {
+    const match = TODO_ITEM.exec(lines[i]);
+    if (!match) continue;
+    tasks.push({
+      text: match[2].replace(TODO_DONE_MARK, "").trim(),
+      done: match[1] === "x" || match[1] === "X",
+    });
+  }
+  return tasks;
+}
+
+/** A single change between two task lists. */
+export interface TodoTaskChange {
+  op: "created" | "renamed" | "completed" | "reopened" | "deleted";
+  /** The task name after the change (the removed name for `deleted`). */
+  text: string;
+  /** Previous name — present only for `renamed`. */
+  previousText?: string;
+}
+
+/**
+ * Diffs two ordered task lists from `previous` to `next`, recognizing creations,
+ * renames, completions, reopens, and deletions. Greedy and order-sensitive — like
+ * {@link diffLogEntries}, it targets the one-edit-at-a-time case manual editing
+ * produces:
+ *
+ * 1. Exact matches (same name and state) are dropped as unchanged.
+ * 2. Remaining tasks sharing a name but differing in state are completions
+ *    (unticked → ticked) or reopens (ticked → unticked).
+ * 3. The still-unmatched leftovers are paired by position: each pair is a rename,
+ *    extra leftovers in `next` are creations, extra in `previous` are deletions.
+ */
+export function diffTodoTasks(previous: TodoTask[], next: TodoTask[]): TodoTaskChange[] {
+  const changes: TodoTaskChange[] = [];
+
+  // 1. Drop exact matches (one previous task per next task), keeping leftovers.
+  const prevLeft = [...previous];
+  const nextLeft: TodoTask[] = [];
+  for (const task of next) {
+    const idx = prevLeft.findIndex((p) => p.text === task.text && p.done === task.done);
+    if (idx === -1) nextLeft.push(task);
+    else prevLeft.splice(idx, 1);
+  }
+
+  // 2. Same name, different state → completion / reopen.
+  const prevRemaining: TodoTask[] = [];
+  const nextRemaining: TodoTask[] = [];
+  const consumedNext = new Set<number>();
+  for (const prev of prevLeft) {
+    const idx = nextLeft.findIndex((n, i) => !consumedNext.has(i) && n.text === prev.text);
+    if (idx === -1) {
+      prevRemaining.push(prev);
+      continue;
+    }
+    consumedNext.add(idx);
+    const task = nextLeft[idx];
+    changes.push({ op: task.done ? "completed" : "reopened", text: task.text });
+  }
+  nextLeft.forEach((task, i) => {
+    if (!consumedNext.has(i)) nextRemaining.push(task);
+  });
+
+  // 3. Pair the rest by position → rename; surplus → creation / deletion.
+  const paired = Math.min(prevRemaining.length, nextRemaining.length);
+  for (let i = 0; i < paired; i++) {
+    changes.push({
+      op: "renamed",
+      text: nextRemaining[i].text,
+      previousText: prevRemaining[i].text,
+    });
+  }
+  for (let i = paired; i < nextRemaining.length; i++) {
+    changes.push({ op: "created", text: nextRemaining[i].text });
+  }
+  for (let i = paired; i < prevRemaining.length; i++) {
+    changes.push({ op: "deleted", text: prevRemaining[i].text });
+  }
+
+  return changes;
+}
+
+/** Renders the change-log line for a {@link TodoTaskChange}. */
+export function todoChangeMessage(change: TodoTaskChange): string {
+  switch (change.op) {
+    case "created":
+      return `Задача «${change.text}» создана`;
+    case "renamed":
+      return `Название задачи изменено: «${change.previousText ?? ""}» → «${change.text}»`;
+    case "deleted":
+      return `Задача «${change.text}» удалена`;
+    case "completed":
+      return `Задача «${change.text}» завершена`;
+    case "reopened":
+      return `Задача «${change.text}» снова открыта`;
+  }
 }
 
 /**

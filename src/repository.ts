@@ -342,6 +342,29 @@ export class ProjectsRepository {
     return { entry: { timestamp, text }, content };
   }
 
+  /**
+   * Appends one dated change-log entry per `messages` item to a stream note's
+   * `## Логи` section (all sharing one timestamp) and bumps `updated` once. Used
+   * by the watcher to record `## ToDo` task events. Returns the appended entries
+   * and the resulting note content. A no-op (no write) for an empty `messages`.
+   */
+  async recordTodoEvents(
+    file: TFile,
+    messages: string[],
+  ): Promise<{ entries: LogEntry[]; content: string }> {
+    if (messages.length === 0) {
+      return { entries: [], content: await this.app.vault.read(file) };
+    }
+    const now = new Date();
+    await this.bumpUpdated(file, now);
+    const timestamp = formatLogTimestamp(now);
+    const content = await this.app.vault.process(file, (c) =>
+      messages.reduce((acc, text) => appendLogEntry(acc, timestamp, text), c),
+    );
+    const entries = messages.map((text) => ({ timestamp, text: text.trim() }));
+    return { entries, content };
+  }
+
   /** Reads the change-log entries of a stream note from disk, in file order. */
   async readLogEntries(file: TFile): Promise<LogEntry[]> {
     return parseLogEntries(await this.app.vault.read(file));

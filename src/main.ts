@@ -199,7 +199,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
   }
 
   async onunload(): Promise<void> {
-    // Cleanup hooks will be added alongside the features that need them.
+    this.statusWatcher?.dispose();
   }
 
   async loadSettings(): Promise<void> {
