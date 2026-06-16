@@ -17,6 +17,7 @@ import { KindDef, LogEntry, parseStreamFrontmatter, Project, StreamRef, streamRe
 import { AxoniteProjectsEvents } from "@/events";
 import { CreateProjectModal } from "@/CreateProjectModal";
 import { CreateStreamModal } from "@/CreateStreamModal";
+import { PromptStreamTitleModal } from "@/PromptStreamTitleModal";
 import { ChangeStreamStatusModal } from "@/ChangeStreamStatusModal";
 import { StreamStatusWatcher } from "@/StreamStatusWatcher";
 import { insertEmptyLogEntryViaCommand, logEntryButtonExtension } from "@/LogEntryButton";
@@ -138,6 +139,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
         loadKinds: (file) => this.repository.readProjectKinds(file),
         persistKinds: (file, kinds) => void this.saveProjectKinds(file, kinds),
         resetStreamsOfKinds: (file, keys) => void this.resetStreamsOfKinds(file, keys),
+        createStream: (file) => this.openCreateStreamForProject(file),
       }),
     );
 
@@ -276,6 +278,36 @@ export default class AxoniteProjectsPlugin extends Plugin {
 
     new CreateStreamModal(this.app, projects, this.activeProjectFolder(), (project, title) =>
       this.createStream(project, title),
+    ).open();
+  }
+
+  /**
+   * Opens a title-only prompt to create a stream under the project `file` sits on
+   * (the "Добавить стрим" button on a project note). The project is fixed, so —
+   * unlike {@link openCreateStreamModal} — there is no project picker.
+   */
+  private openCreateStreamForProject(file: TFile): void {
+    let project: Project | undefined;
+    try {
+      project = this.repository.buildTree().projects.find((p) => p.path === file.path);
+    } catch (error) {
+      if (error instanceof RootFolderMissingError) {
+        new Notice(`Axonite Projects: ${error.message} Укажите её в настройках.`);
+        return;
+      }
+      console.error("Axonite Projects: не удалось прочитать проекты", error);
+      new Notice("Axonite Projects: не удалось прочитать проекты. Подробности в консоли.");
+      return;
+    }
+
+    if (!project) {
+      new Notice("Axonite Projects: не удалось определить проект для стрима.");
+      return;
+    }
+
+    const parent = project;
+    new PromptStreamTitleModal(this.app, parent.name, (title) =>
+      this.createStream(parent, title),
     ).open();
   }
 

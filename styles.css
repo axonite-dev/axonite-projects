@@ -302,6 +302,26 @@
   height: var(--icon-s);
 }
 
+/* "Новый стрим" prompt: stack the label over a full-width name input. */
+.axonite-projects-stream-prompt-name {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--size-4-2);
+  border-top: none;
+}
+
+.axonite-projects-stream-prompt-name .setting-item-info {
+  margin-right: 0;
+}
+
+.axonite-projects-stream-prompt-name .setting-item-control {
+  justify-content: flex-start;
+}
+
+.axonite-projects-stream-prompt-name .setting-item-control input[type="text"] {
+  width: 100%;
+}
+
 /* — Kinds manager popup: a floating list of [swatch · name] rows with Add/Delete. */
 .axonite-projects-kinds-popup {
   position: fixed;

@@ -18,6 +18,8 @@ export interface ProjectToolbarHandlers {
   persistKinds: (file: TFile, kinds: KindDef[]) => void;
   /** Reset to "no kind" every stream of the project referencing one of `keys`. */
   resetStreamsOfKinds: (file: TFile, keys: string[]) => void;
+  /** Prompt for a title and create a new stream under this project note. */
+  createStream: (file: TFile) => void;
 }
 
 function computeProjectPanelData(
@@ -80,6 +82,20 @@ class ProjectToolbarPanel implements Panel {
   private render(): HTMLElement {
     const panel = document.createElement("div");
     panel.className = "axonite-projects-status-panel axonite-projects-project-panel";
+
+    const addButton = panel.createEl("button", { cls: "axonite-projects-kinds-btn" });
+    addButton.type = "button";
+    const addIcon = addButton.createSpan({ cls: "axonite-projects-kinds-btn-icon" });
+    setIcon(addIcon, "plus");
+    addButton.createSpan({ text: "Добавить стрим" });
+    setTooltip(addButton, "Создать новый стрим в проекте");
+    addButton.setAttribute("aria-label", "Создать новый стрим в проекте");
+    addButton.addEventListener("mousedown", (event) => event.preventDefault());
+    addButton.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.handlers.createStream(this.data.file);
+    });
 
     const button = panel.createEl("button", { cls: "axonite-projects-kinds-btn" });
     button.type = "button";
