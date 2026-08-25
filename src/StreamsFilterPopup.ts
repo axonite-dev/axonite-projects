@@ -117,6 +117,7 @@ export function openStreamsFilterPopup(
     label: string,
     from: { value: string; set: (v: string) => void },
     to: { value: string; set: (v: string) => void },
+    options?: { quickYesterday?: boolean },
   ): void {
     const refresh = (): void => setActive(fromInput.value.length > 0 || toInput.value.length > 0);
     const { body, setActive } = section(label, () => {
@@ -147,6 +148,27 @@ export function openStreamsFilterPopup(
       to.set(toInput.value);
       refresh();
     });
+
+    // Quick "Вчера" shortcut: a dotted, small-print link below the inputs that
+    // sets both bounds to yesterday's local date.
+    if (options?.quickYesterday) {
+      const link = body.createEl("a", {
+        cls: "axonite-projects-streams-filter-quick",
+        text: "Вчера",
+      });
+      link.setAttribute("role", "button");
+      link.addEventListener("click", (event) => {
+        event.preventDefault();
+        const yesterday = new Date();
+        yesterday.setDate(yesterday.getDate() - 1);
+        const iso = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, "0")}-${String(yesterday.getDate()).padStart(2, "0")}`;
+        from.set(iso);
+        to.set(iso);
+        fromInput.value = iso;
+        toInput.value = iso;
+        refresh();
+      });
+    }
 
     refresh();
   }
@@ -184,6 +206,7 @@ export function openStreamsFilterPopup(
     "Период логов",
     { value: draft.logFrom, set: (v) => (draft.logFrom = v) },
     { value: draft.logTo, set: (v) => (draft.logTo = v) },
+    { quickYesterday: true },
   );
 
   // — Footer: Применить commits the draft; Сбросить commits an empty filter.

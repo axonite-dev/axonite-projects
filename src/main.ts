@@ -29,6 +29,8 @@ import {
   ProjectStreamsBlock,
   STREAMS_BLOCK_LANGUAGE,
 } from "@/ProjectStreamsBlock";
+import { StreamsRefreshTarget } from "@/StreamsWidget";
+import { PROJECTS_PANEL_VIEW_TYPE, ProjectsPanelView } from "@/ProjectsPanelView";
 import { cloneStreamsViewState, StreamsViewState } from "@/streamsView";
 import { sanitizeStoredStreamViews, StreamsViewStore } from "@/streamViewStore";
 import { migrateAviasalesStreams } from "@/MigrateAviasalesStreams";
@@ -151,18 +153,25 @@ export default class AxoniteProjectsPlugin extends Plugin {
     this.registerMarkdownPostProcessor(streamLinkIconProcessor(this.app, this.repository));
     this.registerEditorExtension(streamLinkIconExtension(this.app, this.repository));
 
-    this.registerStreamsBlock();
+    this.registerStreamsWidgets();
   }
 
   /**
-   * Registers the `axonite-projects-streams` code-block widget (Task 9): a sortable,
-   * filterable table of a project's streams that renders in both Live Preview and
-   * Reading view. Live blocks are tracked so a vault change under the root folder
-   * (a status edit, a new stream, a rename) redraws them without a re-open.
+   * Registers both hosts of the streams widget (Task 9): the
+   * `axonite-projects-streams` code block — a sortable, filterable table of a
+   * project's streams that renders in both Live Preview and Reading view — and the
+   * left-sidebar projects panel, reachable from the command palette.
+   * Live hosts are tracked so a vault change under the root folder (a status edit, a
+   * new stream, a rename) redraws them without a re-open.
    */
-  private registerStreamsBlock(): void {
-    const blocks = new Set<ProjectStreamsBlock>();
-    const refresh = debounce(() => blocks.forEach((block) => block.refresh()), 200, true);
+  private registerStreamsWidgets(): void {
+    const hosts = new Set<StreamsRefreshTarget>();
+    const refresh = debounce(() => hosts.forEach((host) => host.refresh()), 200, true);
+    /** Adds `host` to the refresh registry; the returned function drops it again. */
+    const registerHost = (host: StreamsRefreshTarget): (() => void) => {
+      hosts.add(host);
+      return () => hosts.delete(host);
+    };
 
     const underRoot = (path: string): boolean => {
       const root = this.settings.rootFolder.trim();
@@ -181,9 +190,24 @@ export default class AxoniteProjectsPlugin extends Plugin {
         ctx,
         this.streamViewStore,
       );
-      blocks.add(block);
-      block.register(() => blocks.delete(block));
+      block.register(registerHost(block));
       ctx.addChild(block);
+    });
+
+    this.registerView(
+      PROJECTS_PANEL_VIEW_TYPE,
+      (leaf) => new ProjectsPanelView(leaf, this.repository, this.streamViewStore, registerHost),
+    );
+    // The panel has no ribbon button: its only permanent entry point is the tab
+    // icon in the left sidebar, and that icon exists only while the leaf does. So
+    // the leaf is created once the layout is up (silently — no reveal, no focus,
+    // and the sidebar stays as the user left it), and re-created after a manual
+    // close only on the next reload; the command below opens it in between.
+    this.app.workspace.onLayoutReady(() => void this.ensureProjectsPanel());
+    this.addCommand({
+      id: "open-projects-panel",
+      name: "Открыть панель проектов",
+      callback: () => void this.activateProjectsPanel(),
     });
 
     this.registerEvent(
@@ -198,6 +222,36 @@ export default class AxoniteProjectsPlugin extends Plugin {
     );
   }
 
+  /**
+   * Creates the projects-panel leaf in the left sidebar when none exists, without
+   * revealing or focusing it — so the sidebar's tab bar always carries the panel's
+   * icon, whatever the user's current layout is.
+   */
+  private async ensureProjectsPanel(): Promise<void> {
+    const { workspace } = this.app;
+    if (workspace.getLeavesOfType(PROJECTS_PANEL_VIEW_TYPE).length > 0) return;
+    const leaf = workspace.getLeftLeaf(false);
+    if (!leaf) return;
+    await leaf.setViewState({ type: PROJECTS_PANEL_VIEW_TYPE, active: false });
+  }
+
+  /**
+   * Reveals the projects panel in the left sidebar, creating its leaf on first use.
+   * Idempotent: an existing panel (wherever the user moved it) is only brought to
+   * the front, so re-running the command never spawns a second one.
+   *
+   * `onunload` deliberately does not detach the leaf — Obsidian tears down the views
+   * of an unloading plugin itself, and detaching would rearrange the user's layout.
+   */
+  private async activateProjectsPanel(): Promise<void> {
+    const { workspace } = this.app;
+    const [existing] = workspace.getLeavesOfType(PROJECTS_PANEL_VIEW_TYPE);
+    const leaf = existing ?? workspace.getLeftLeaf(false);
+    if (!leaf) return;
+    if (!existing) await leaf.setViewState({ type: PROJECTS_PANEL_VIEW_TYPE, active: true });
+    await workspace.revealLeaf(leaf);
+  }
+
   async onunload(): Promise<void> {
     this.statusWatcher?.dispose();
   }
@@ -208,6 +262,13 @@ export default class AxoniteProjectsPlugin extends Plugin {
       const data = raw as unknown as PersistedData;
       this.settings = { ...DEFAULT_SETTINGS, ...data.settings };
       this.streamViews = sanitizeStoredStreamViews(data.streamViews);
+      // Sanitizing drops fields the current schema no longer has (`sortBy`/`sortDir`
+      // of the removed date column, say). Rewrite the file when that actually changed
+      // something, so stale keys go away instead of lingering until the next toolbar
+      // click — a normal load of an up-to-date file writes nothing.
+      if (JSON.stringify(data.streamViews ?? {}) !== JSON.stringify(this.streamViews)) {
+        await this.savePersisted();
+      }
     } else {
       // Legacy layout: the whole blob was the flat settings object. Adopt it as-is;
       // it migrates to the nested shape on the next save.

@@ -445,7 +445,7 @@
 /* Streams table widget rendered from an `axonite-projects-streams` code block (Task 9). */
 .axonite-projects-streams {
   margin: var(--size-4-2) 0;
-  font-size: calc(var(--font-ui-smaller) - 1px);
+  font-size: var(--font-ui-small);
 }
 
 .axonite-projects-streams-hint {
@@ -662,66 +662,43 @@
   color: var(--text-muted);
 }
 
+.axonite-projects-streams-filter-quick {
+  align-self: flex-start;
+  font-size: var(--font-smallest);
+  color: var(--text-muted);
+  text-decoration: underline dotted;
+  cursor: pointer;
+}
+
+.axonite-projects-streams-filter-quick:hover {
+  color: var(--text-normal);
+}
+
 .axonite-projects-streams-filter-footer {
   display: flex;
   justify-content: flex-end;
   gap: var(--size-4-2);
 }
 
+/* `table-layout: fixed` pins the single column to the host's width so a long
+   stream name is truncated with an ellipsis instead of stretching the table. */
 .axonite-projects-streams-table {
   width: 100%;
   border-collapse: collapse;
-  table-layout: auto;
+  table-layout: fixed;
   border: none;
+  font-size: var(--font-ui-medium);
 }
 
-/* Borders are scoped to the table element (not the `*-th`/`*-row` classes) so
-   they out-specify Obsidian's default `.markdown-rendered table th/td` frame.
-   No outer border — only the header underline and per-row separators remain. */
-.axonite-projects-streams-table th,
+/* Borders are scoped to the table element (not the `*-row` class) so they
+   out-specify Obsidian's default `.markdown-rendered table th/td` frame. No outer
+   border — only the per-row separators remain. */
 .axonite-projects-streams-table td {
   border: none;
 }
 
-.axonite-projects-streams-table thead th {
-  border-bottom: 1px solid var(--background-modifier-border);
-}
-
 .axonite-projects-streams-table tbody td {
   border-bottom: 1px solid var(--background-modifier-border-hover);
-}
-
-.axonite-projects-streams-th {
-  padding: var(--size-4-1) var(--size-4-2);
-  color: var(--text-muted);
-  font-weight: var(--font-medium);
-  text-align: left;
-  white-space: nowrap;
-  user-select: none;
-}
-
-.axonite-projects-streams-th-sortable {
-  cursor: pointer;
-}
-
-.axonite-projects-streams-th-sortable:hover {
-  color: var(--text-normal);
-}
-
-.axonite-projects-streams-th.is-sorted {
-  color: var(--text-normal);
-}
-
-.axonite-projects-streams-sort {
-  display: inline-flex;
-  align-items: center;
-  vertical-align: middle;
-  margin-left: var(--size-4-1);
-}
-
-.axonite-projects-streams-sort .svg-icon {
-  width: var(--icon-xs);
-  height: var(--icon-xs);
 }
 
 .axonite-projects-streams-row {
@@ -729,22 +706,27 @@
 }
 
 .axonite-projects-streams-row td {
-  padding: var(--size-4-2) var(--size-4-2);
+  padding: var(--size-4-3) var(--size-4-2);
   vertical-align: middle;
 }
 
-/* No outer border, so the right edge column shouldn't be inset: flush it with the
-   table edge (the `:last-child` pseudo lifts specificity above the per-cell padding
-   rules above). The left edge keeps a small inset instead so the kind stripe (an
-   inset box-shadow on the body cells) has room before the content. */
-.axonite-projects-streams-table th:first-child,
+/* A small left inset gives the kind stripe (an inset box-shadow on the cell) room
+   before the content; the right edge is flush, there being no outer border. The
+   `:first-child` pseudo lifts specificity above the per-cell padding rule above. */
 .axonite-projects-streams-table td:first-child {
   padding-left: var(--size-4-3);
+  padding-right: 0;
 }
 
-.axonite-projects-streams-table th:last-child,
-.axonite-projects-streams-table td:last-child {
-  padding-right: 0;
+/* Активный стрим — тот, чья заметка открыта: подсвечен как активный файл в
+   проводнике Obsidian. */
+.axonite-projects-streams-table tbody tr.axonite-projects-streams-row.is-active > td {
+  background-color: var(--nav-item-background-active, var(--background-modifier-hover));
+}
+
+.axonite-projects-streams-table tbody tr.axonite-projects-streams-row.is-active .axonite-projects-streams-title-text {
+  color: var(--nav-item-color-active, var(--text-normal));
+  font-weight: var(--nav-item-weight-active, var(--font-medium));
 }
 
 /* Highlight the whole row on hover. Targeted via the table class + `tbody` so it
@@ -754,9 +736,26 @@
   background-color: var(--background-modifier-hover);
 }
 
+/* Заголовок — одна строка: иконки не сжимаются, имя занимает остаток и
+   обрезается многоточием. */
+.axonite-projects-streams-title {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.axonite-projects-streams-title-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 /* Title cell: the priority and status icons sit inline before the name. */
 .axonite-projects-streams-priority-icon,
 .axonite-projects-streams-status-icon {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   vertical-align: middle;
@@ -765,8 +764,8 @@
 
 .axonite-projects-streams-priority-icon .svg-icon,
 .axonite-projects-streams-status-icon .svg-icon {
-  width: var(--icon-xs);
-  height: var(--icon-xs);
+  width: var(--icon-s);
+  height: var(--icon-s);
 }
 
 /* Status icon prefixed to an internal link that points to a stream note. */
@@ -786,10 +785,6 @@
   color: var(--text-normal);
 }
 
-.axonite-projects-streams-date {
-  color: var(--text-muted);
-  white-space: nowrap;
-}
 
 /* Logs view: a `## stream` heading per stream, its change-log entries beneath. */
 .axonite-projects-streams-logs {
@@ -876,3 +871,82 @@
 .axonite-projects-streams-logs-text > :last-child {
   margin-bottom: 0;
 }
+
+/*
+ * Панель «Проекты» в боковой панели: тот же виджет стримов, что и на странице
+ * проекта, в листе шириной ~280px. Obsidian ставит на лист `data-type` из
+ * `getViewType()`, поэтому отступы и скролл задаются по нему.
+ */
+.workspace-leaf-content[data-type="axonite-projects-panel"] .view-content {
+  padding: 0;
+  overflow-y: auto;
+}
+
+/*
+ * Отступы перенесены с прокручиваемого контейнера на сам виджет: липкий тулбар
+ * прилипает к краю скроллпорта, и padding-top у контейнера оставил бы над ним
+ * щель, сквозь которую видно уезжающие строки.
+ */
+.axonite-projects-streams.is-sidebar {
+  margin: 0;
+  padding: 0 var(--size-4-2) var(--size-4-2);
+}
+
+/*
+ * Тулбар панели зафиксирован вверху: при прокрутке списка кнопки, поиск и
+ * селектор проекта остаются на месте. Фон непрозрачный — иначе строки
+ * просвечивали бы сквозь него.
+ */
+.axonite-projects-streams.is-sidebar .axonite-projects-streams-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: var(--size-4-2) 0;
+  margin-bottom: var(--size-4-1);
+  background-color: var(--background-secondary);
+}
+
+/*
+ * Компактный тулбар: переключатель вида — только иконки (подпись ушла в тултип),
+ * поиск сжимается первым, селектор проекта прижат к правому краю. `flex-wrap` —
+ * страховка: на совсем узкой панели строка переносится, а не расползается.
+ */
+.axonite-projects-streams.is-compact .axonite-projects-streams-toolbar {
+  flex-wrap: wrap;
+  gap: var(--size-4-1);
+}
+
+.axonite-projects-streams.is-compact .axonite-projects-streams-view-btn {
+  padding: var(--size-4-1);
+}
+
+/*
+ * Авто-отступ кластера действий здесь отменён: он забирает свободное место
+ * раньше, чем срабатывает `flex-grow`, и поиск остался бы шириной в `flex-basis`
+ * с пустой дырой посередине. Всё упаковано слева, а к правому краю прижимается
+ * селектор проекта — последний элемент строки.
+ */
+.axonite-projects-streams.is-compact .axonite-projects-streams-actions {
+  margin-left: 0;
+}
+
+.axonite-projects-streams.is-compact .axonite-projects-streams-search {
+  flex: 1 1 60px;
+  min-width: 60px;
+}
+
+.axonite-projects-streams.is-compact .axonite-projects-streams-search .axonite-projects-streams-search-input {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Селектор проекта — последний элемент тулбара, с обрезкой длинных имён. */
+.axonite-projects-streams-project {
+  flex: 0 1 auto;
+  min-width: 4em;
+  max-width: 45%;
+  font-size: var(--font-ui-small);
+  text-overflow: ellipsis;
+}
+
+

@@ -30,15 +30,13 @@ export interface StreamsLogsHandlers {
 
 /**
  * Orders `groups` to match the table: rows are sorted by {@link sortStreamRows}
- * (so the group toggle and column sort apply identically), then the groups are
+ * (so the group toggle applies identically), then the groups are
  * reordered to that ranking. {@link sortStreamRows} preserves row references, so
  * keying the rank map by reference is safe.
  */
 function sortLogGroups(groups: StreamLogGroup[], state: StreamsViewState): StreamLogGroup[] {
   const ranked = sortStreamRows(
     groups.map((group) => group.row),
-    state.sortBy,
-    state.sortDir,
     state.groupByPriority,
   );
   const rank = new Map(ranked.map((row, index) => [row, index]));

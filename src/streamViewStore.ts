@@ -8,6 +8,15 @@ import { sanitizeStreamsViewState, StreamsViewState } from "@/streamsView";
 export const STREAM_VIEW_ID_PREFIX = "axp-";
 
 /**
+ * Reserved {@link StreamsViewStore} key for the left-sidebar projects panel. Unlike a
+ * code block, the panel has no source text to stamp an id into, so it uses a fixed
+ * key; the suffix is shorter than the 8 characters {@link generateStreamViewId}
+ * always produces, so it can never collide with a block's id. A future "prune ids of
+ * blocks that no longer exist" routine must keep this one.
+ */
+export const PANEL_STREAM_VIEW_ID = "axp-panel";
+
+/**
  * Generates a stable id for a streams block — `{@link STREAM_VIEW_ID_PREFIX}` + 8
  * base36 chars drawn from the platform CSPRNG. The ~2.8·10¹² space makes collisions
  * implausible at vault scale, while staying short enough not to clutter the block

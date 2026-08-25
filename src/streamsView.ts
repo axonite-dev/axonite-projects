@@ -39,13 +39,8 @@ export interface StreamRow {
   kindLabel: string | null;
 }
 
-/** Columns the table can be sorted by. */
-export type StreamSortField = "status" | "title" | "created" | "updated";
-
-export type SortDirection = "asc" | "desc";
-
 /**
- * Available representations of the streams data: the sortable **table** and the
+ * Available representations of the streams data: the **table** and the
  * **logs** list (stream headings with each stream's change-log entries beneath).
  * Kept as the single switch point so adding a view is a local change (see
  * `docs/tasks.md`, Task 9).
@@ -100,12 +95,10 @@ export function cloneStreamsFilter(filter: StreamsFilter): StreamsFilter {
 /** View-agnostic widget state: which view, how it is sorted and filtered. */
 export interface StreamsViewState {
   view: StreamsViewKind;
-  sortBy: StreamSortField;
-  sortDir: SortDirection;
   /**
-   * When true, rows are grouped by priority (critical → none) first and the chosen
-   * `sortBy`/`sortDir` orders rows *within* each priority band; when false, `sortBy`
-   * is the primary key and priority is only a tie-break. Toolbar toggle, on by default.
+   * When true, rows are grouped by priority (critical → none) first and the fixed
+   * status/title order applies *within* each priority band; when false, priority is
+   * only the last tie-break. Toolbar toggle, on by default.
    */
   groupByPriority: boolean;
   /** Selected project, or `null` for all projects in scope. */
@@ -116,12 +109,10 @@ export interface StreamsViewState {
   filter: StreamsFilter;
 }
 
-/** A fresh default state: table, priority-grouped, newest first within a band, nothing filtered. */
+/** A fresh default state: table, priority-grouped, nothing filtered. */
 export function createDefaultStreamsViewState(): StreamsViewState {
   return {
     view: "table",
-    sortBy: "created",
-    sortDir: "desc",
     groupByPriority: true,
     projectFilter: null,
     search: "",
@@ -133,20 +124,11 @@ export function createDefaultStreamsViewState(): StreamsViewState {
 export function cloneStreamsViewState(state: StreamsViewState): StreamsViewState {
   return {
     view: state.view,
-    sortBy: state.sortBy,
-    sortDir: state.sortDir,
     groupByPriority: state.groupByPriority,
     projectFilter: state.projectFilter,
     search: state.search,
     filter: cloneStreamsFilter(state.filter),
   };
-}
-
-/** Every column the table can be sorted by — the runtime guard for {@link StreamSortField}. */
-const STREAM_SORT_FIELDS: readonly StreamSortField[] = ["status", "title", "created", "updated"];
-
-function isSortField(value: unknown): value is StreamSortField {
-  return typeof value === "string" && (STREAM_SORT_FIELDS as readonly string[]).includes(value);
 }
 
 /**
@@ -192,8 +174,8 @@ export function sanitizeStreamsViewState(raw: unknown): StreamsViewState {
   if (!raw || typeof raw !== "object") return state;
   const r = raw as Record<string, unknown>;
   if (r.view === "table" || r.view === "logs") state.view = r.view;
-  if (isSortField(r.sortBy)) state.sortBy = r.sortBy;
-  if (r.sortDir === "asc" || r.sortDir === "desc") state.sortDir = r.sortDir;
+  // `sortBy`/`sortDir` were dropped together with the date column: whatever an older
+  // version stored is ignored here and disappears on the next write.
   if (typeof r.groupByPriority === "boolean") state.groupByPriority = r.groupByPriority;
   if (typeof r.projectFilter === "string") state.projectFilter = r.projectFilter;
   else if (r.projectFilter === null) state.projectFilter = null;
@@ -230,65 +212,32 @@ function statusRank(status: StreamStatus): number {
 
 /**
  * Importance rank of a priority (its index in {@link STREAM_PRIORITIES}, which is
- * ordered highest-first) — smaller = more important. Used as the secondary sort
- * key, always critical → none regardless of the primary direction.
+ * ordered highest-first) — smaller = more important. Always ordered critical → none.
  */
 function priorityRank(priority: StreamPriority): number {
   return STREAM_PRIORITIES.indexOf(priority);
 }
 
-/** Compares two rows by `field`, ascending — callers apply the direction. */
-function compareByField(a: StreamRow, b: StreamRow, field: StreamSortField): number {
-  switch (field) {
-    case "status":
-      return statusRank(a.status) - statusRank(b.status);
-    case "title":
-      return a.title.localeCompare(b.title);
-    case "created":
-      return a.created.localeCompare(b.created);
-    case "updated":
-      return a.updated.localeCompare(b.updated);
-  }
-}
-
 /**
- * Returns a new array of `rows` sorted for display. The priority tier (critical →
- * none, never flipped by `dir`) is either the primary key or a tie-break depending
- * on `groupByPriority`:
+ * Returns a new array of `rows` in display order. The order is fixed — the table
+ * shows a single column, so there is nothing to sort by interactively:
  *
- * - `true` (default): priority first, then `field`/`dir` *within* each band — so the
- *   most important streams stay on top and the chosen column orders them inside.
- * - `false`: `field`/`dir` first, with priority as the tie-break — the classic
- *   "sort by this column" behavior.
- *
- * Creation date descending (newest first) is always the final stable fallback.
+ * - `groupByPriority` (default): priority tier first (critical → none), then the
+ *   workflow status, then the title.
+ * - otherwise: status, then title, with the priority tier as the final tie-break.
  */
-export function sortStreamRows(
-  rows: StreamRow[],
-  field: StreamSortField,
-  dir: SortDirection,
-  groupByPriority: boolean,
-): StreamRow[] {
-  const sign = dir === "asc" ? 1 : -1;
+export function sortStreamRows(rows: StreamRow[], groupByPriority: boolean): StreamRow[] {
   return [...rows].sort((a, b) => {
     if (groupByPriority) {
       const byPriority = priorityRank(a.priority) - priorityRank(b.priority);
       if (byPriority !== 0) return byPriority;
     }
-    const primary = compareByField(a, b, field) * sign;
-    if (primary !== 0) return primary;
-    if (!groupByPriority) {
-      const byPriority = priorityRank(a.priority) - priorityRank(b.priority);
-      if (byPriority !== 0) return byPriority;
-    }
-    return b.created.localeCompare(a.created);
+    const byStatus = statusRank(a.status) - statusRank(b.status);
+    if (byStatus !== 0) return byStatus;
+    const byTitle = a.title.localeCompare(b.title);
+    if (byTitle !== 0) return byTitle;
+    return groupByPriority ? 0 : priorityRank(a.priority) - priorityRank(b.priority);
   });
-}
-
-/** The sort direction a column defaults to when first selected. */
-export function defaultSortDirection(field: StreamSortField): SortDirection {
-  // Dates read most naturally newest-first; status/title alphabetically.
-  return field === "created" || field === "updated" ? "desc" : "asc";
 }
 
 /** Distinct project names present in `rows`, alphabetically. */
