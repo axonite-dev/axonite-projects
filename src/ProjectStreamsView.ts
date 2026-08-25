@@ -1,0 +1,177 @@
+import { ItemView, ViewStateResult, Workspace, WorkspaceLeaf } from "obsidian";
+import { ProjectsRepository } from "@/repository";
+import { streamToRow } from "@/streamsView";
+import { StreamsRefreshTarget, StreamsScope, StreamsWidget } from "@/StreamsWidget";
+import { projectStreamViewId, StreamsViewStore } from "@/streamViewStore";
+
+/** View type of a project's streams tab — also the `data-type` its leaf carries. */
+export const PROJECT_STREAMS_VIEW_TYPE = "axonite-project-streams";
+
+/** Tab icon of a project's streams tab (and of the ribbon button that opens them). */
+export const PROJECT_STREAMS_ICON = "folder-kanban";
+
+/** Persisted leaf state of a project's streams tab. */
+interface ProjectStreamsViewState {
+  project: string;
+}
+
+/** Reads a leaf state blob back into {@link ProjectStreamsViewState}. */
+function readState(raw: unknown): string {
+  if (
+    raw &&
+    typeof raw === "object" &&
+    typeof (raw as ProjectStreamsViewState).project === "string"
+  ) {
+    return (raw as ProjectStreamsViewState).project;
+  }
+  return "";
+}
+
+/**
+ * A project's streams as a left-sidebar tab: the same widget the project note embeds,
+ * scoped to the one project named in the leaf state. There is one tab per project —
+ * the ribbon's projects menu reveals an open one instead of spawning a second (see
+ * {@link openProjectStreamsTab}) — and each tab keeps its own view state under
+ * {@link projectStreamViewId}, so sort, filter and search survive a restart.
+ */
+export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget {
+  private widget: StreamsWidget | null = null;
+  /** Project this tab shows; `""` until the first {@link setState}. */
+  private projectName = "";
+  /** Project note's path, refreshed on every scope collection (link resolution root). */
+  private notePath = "";
+  /** Set once {@link onOpen} ran — before that, `setState` must not build the widget. */
+  private opened = false;
+
+  constructor(
+    leaf: WorkspaceLeaf,
+    private readonly repository: ProjectsRepository,
+    private readonly store: StreamsViewStore,
+    /** Joins the plugin's refresh registry; returns the un-registration. */
+    private readonly registerHost: (host: StreamsRefreshTarget) => () => void,
+  ) {
+    super(leaf);
+    // A static view, not a navigable file view: no back/forward history entries.
+    this.navigation = false;
+  }
+
+  /** Project this tab shows — the identity {@link openProjectStreamsTab} matches on. */
+  get project(): string {
+    return this.projectName;
+  }
+
+  getViewType(): string {
+    return PROJECT_STREAMS_VIEW_TYPE;
+  }
+
+  getDisplayText(): string {
+    return this.projectName.length > 0 ? this.projectName : "Стримы";
+  }
+
+  getIcon(): string {
+    return PROJECT_STREAMS_ICON;
+  }
+
+  getState(): Record<string, unknown> {
+    return { project: this.projectName };
+  }
+
+  async setState(state: unknown, result: ViewStateResult): Promise<void> {
+    const project = readState(state);
+    if (project !== this.projectName) {
+      this.projectName = project;
+      this.rebuild();
+    }
+    await super.setState(state, result);
+  }
+
+  protected async onOpen(): Promise<void> {
+    this.opened = true;
+    // Dropped automatically when the view unloads (Component.register).
+    this.register(this.registerHost(this));
+    this.rebuild();
+  }
+
+  protected async onClose(): Promise<void> {
+    this.opened = false;
+    this.widget?.destroy();
+    this.widget = null;
+  }
+
+  /** Recomputes the rows from the vault and redraws, preserving the view state. */
+  refresh(): void {
+    this.widget?.refresh();
+  }
+
+  /**
+   * (Re)builds the widget for the current project. Called from both `onOpen` and
+   * `setState` — Obsidian may run them in either order — and does nothing until the
+   * container exists, so the later of the two does the work.
+   */
+  private rebuild(): void {
+    if (!this.opened) return;
+    this.widget?.destroy();
+    this.widget = null;
+    this.contentEl.empty();
+    this.widget = new StreamsWidget(this.app, this.repository, {
+      containerEl: this.contentEl.createDiv(),
+      component: this,
+      collectScope: () => this.collectScope(),
+      sourcePath: () => this.notePath,
+      stateKey: projectStreamViewId(this.projectName),
+      store: this.store,
+      projectSelector: "none",
+      compact: true,
+      rootClasses: ["is-sidebar"],
+      // Outside a Markdown view Obsidian's Markdown styles are not in the cascade,
+      // so rendered log bodies have to bring the class themselves.
+      markdownHostClass: "markdown-rendered",
+      hints: {
+        unscoped: `Проект «${this.projectName}» не найден.`,
+      },
+    });
+    this.widget.mount();
+  }
+
+  /**
+   * The tab's scope: the rows of its one project, or `rows: null` when that project
+   * is gone from the vault (renamed or deleted while the tab stayed open).
+   *
+   * @throws {RootFolderMissingError} when the root folder is unset/missing — the
+   * widget catches it and renders the hint.
+   */
+  private collectScope(): StreamsScope {
+    const { projects } = this.repository.buildTree();
+    const project = projects.find((candidate) => candidate.name === this.projectName);
+    if (!project) {
+      this.notePath = "";
+      return { rows: null };
+    }
+    this.notePath = project.path;
+    return { rows: project.streams.map((stream) => streamToRow(stream, project.kinds)) };
+  }
+}
+
+/**
+ * Opens `project`'s streams tab in the left sidebar, or reveals the one already
+ * open for it — so the projects menu never spawns a second tab for the same
+ * project. The tab is a sidebar leaf on purpose: the streams list sits next to the
+ * notes the user opens from it, instead of taking over the editor area.
+ */
+export async function openProjectStreamsTab(workspace: Workspace, project: string): Promise<void> {
+  const existing = workspace
+    .getLeavesOfType(PROJECT_STREAMS_VIEW_TYPE)
+    .find((leaf) => (leaf.view as ProjectStreamsView).project === project);
+  if (existing) {
+    await workspace.revealLeaf(existing);
+    return;
+  }
+  const leaf = workspace.getLeftLeaf(false);
+  if (!leaf) return;
+  await leaf.setViewState({
+    type: PROJECT_STREAMS_VIEW_TYPE,
+    active: true,
+    state: { project } satisfies ProjectStreamsViewState,
+  });
+  await workspace.revealLeaf(leaf);
+}

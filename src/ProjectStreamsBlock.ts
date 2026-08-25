@@ -67,7 +67,7 @@ export function parseStreamsBlockConfig(source: string): StreamsBlockConfig {
  * Extends `MarkdownRenderChild` so its lifecycle is tied to the rendered block:
  * Obsidian unloads it when the block scrolls out, is edited, or the note closes,
  * which is when the plugin drops it from its refresh registry. The same widget also
- * backs the left-sidebar panel (`ProjectsPanelView`); everything block-specific —
+ * backs the project streams tab (`ProjectStreamsView`); everything block-specific —
  * the config parsing and the `id:` stamping below — stays here.
  */
 export class ProjectStreamsBlock extends MarkdownRenderChild implements StreamsRefreshTarget {
@@ -122,9 +122,9 @@ export class ProjectStreamsBlock extends MarkdownRenderChild implements StreamsR
    * live — this instance stays ephemeral. Aborts quietly when the block's location is
    * unknown (e.g. an embed/export) or the fence no longer matches.
    *
-   * Block-only by nature: it needs the block's location in the note's source. The
-   * sidebar panel has no source to stamp, so it uses a reserved key instead
-   * (`PANEL_STREAM_VIEW_ID`).
+   * Block-only by nature: it needs the block's location in the note's source. A
+   * project streams tab has no source to stamp, so it derives its key from the
+   * project name instead (`projectStreamViewId`).
    */
   private async ensurePersistentId(): Promise<void> {
     if (this.config.id) return;

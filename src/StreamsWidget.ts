@@ -1,4 +1,13 @@
-import { App, Component, MarkdownRenderer, Notice, setIcon, setTooltip, TFile } from "obsidian";
+import {
+  App,
+  Component,
+  MarkdownRenderer,
+  Notice,
+  SearchComponent,
+  setIcon,
+  setTooltip,
+  TFile,
+} from "obsidian";
 import { ProjectsRepository, RootFolderMissingError } from "@/repository";
 import { openStreamsFilterPopup } from "@/StreamsFilterPopup";
 import { highlightActiveStreamRow, renderStreamsTable } from "@/StreamsTableView";
@@ -35,23 +44,18 @@ export interface StreamsRefreshTarget {
  * - `"filter"` — the code block's optional narrowing dropdown: shown only when the
  *   scope spans several projects, with an "Все проекты" entry, and `null` (all) is a
  *   valid selection.
- * - `"picker"` — the sidebar panel's project chooser: always shown, no "all" entry,
- *   exactly one project selected (the last used one, or the first).
+ * - `"none"` — the project streams tab: its scope is one project already, so the
+ *   toolbar shows no project control at all.
  */
-export type ProjectSelectorMode = "filter" | "picker";
+export type ProjectSelectorMode = "filter" | "none";
 
-/** What one render sees: the rows in scope and, for the picker, the project list. */
+/** What one render sees: the rows in scope. */
 export interface StreamsScope {
   /**
    * Rows in scope, or `null` when the scope cannot be resolved — the host explains
    * how to fix that via `hints.unscoped`.
    */
   rows: StreamRow[] | null;
-  /**
-   * Picker mode only: every project the dropdown offers, in display order. Kept
-   * separate from `rows` so a project with no streams still appears in the list.
-   */
-  projects?: string[];
 }
 
 /** Host-supplied wiring — everything that differs between the block and the panel. */
@@ -77,7 +81,7 @@ export interface StreamsWidgetOptions {
   store: StreamsViewStore;
   projectSelector: ProjectSelectorMode;
   /**
-   * Compact toolbar for narrow hosts (the sidebar panel): the view switcher drops its
+   * Compact toolbar for narrow hosts (the sidebar tab): the view switcher drops its
    * labels and keeps only tooltipped icons, so the row fits a ~280px leaf.
    */
   compact?: boolean;
@@ -92,8 +96,6 @@ export interface StreamsWidgetOptions {
   hints?: {
     /** Shown when {@link collectScope} returns `rows: null`. */
     unscoped?: string;
-    /** Picker mode: shown when the vault holds no projects at all. */
-    noProjects?: string;
     /** Shown when the selected scope holds no streams. */
     noStreams?: string;
   };
@@ -107,7 +109,7 @@ export interface StreamsWidgetOptions {
  *
  * Host-agnostic on purpose — {@link StreamsWidgetOptions} carries everything that
  * differs between its two adapters: `ProjectStreamsBlock` (an `axonite-projects-streams`
- * code block inside a note) and `ProjectsPanelView` (the left-sidebar panel).
+ * code block inside a note) and `ProjectStreamsView` (a project's streams tab).
  */
 export class StreamsWidget implements StreamsRefreshTarget {
   private readonly state: StreamsViewState = createDefaultStreamsViewState();
@@ -194,13 +196,9 @@ export class StreamsWidget implements StreamsRefreshTarget {
       return;
     }
 
-    const picker = this.options.projectSelector === "picker";
-    const projects = picker ? (scope.projects ?? []) : distinctProjects(scope.rows ?? []);
-
-    if (picker && projects.length === 0) {
-      this.renderHint(this.options.hints?.noProjects ?? "Проектов пока нет.");
-      return;
-    }
+    const projects = distinctProjects(scope.rows ?? []);
+    // A single-project host has no project axis: drop any value a stale state carries.
+    if (this.options.projectSelector === "none") this.state.projectFilter = null;
 
     if (scope.rows === null) {
       this.renderHint(
@@ -209,30 +207,15 @@ export class StreamsWidget implements StreamsRefreshTarget {
       return;
     }
 
-    // Picker mode keeps the toolbar (and therefore the picker) on screen even with no
-    // rows, so a stream-less project can be left again; the content area explains itself.
-    if (!picker && scope.rows.length === 0) {
+    if (scope.rows.length === 0) {
       this.renderHint(this.options.hints?.noStreams ?? "Стримов пока нет.");
       return;
     }
 
     this.scoped = scope.rows;
-    if (picker) this.resolveProjectSelection(projects);
     this.renderToolbar(el, projects);
     this.contentEl = el.createDiv({ cls: "axonite-projects-streams-content" });
     this.renderContent();
-  }
-
-  /**
-   * Picker mode: pins the selection to a project that actually exists — the persisted
-   * one when it is still there, else the first offered (the default on a first open,
-   * and the fallback after a project is renamed or deleted).
-   */
-  private resolveProjectSelection(projects: string[]): void {
-    const current = this.state.projectFilter;
-    if (current !== null && projects.includes(current)) return;
-    this.state.projectFilter = projects[0];
-    this.persist();
   }
 
   /**
@@ -264,7 +247,7 @@ export class StreamsWidget implements StreamsRefreshTarget {
         this.renderNoMatches(content);
         return;
       }
-      renderStreamsTable(content, filtered, this.state, {
+      renderStreamsTable(content, filtered, {
         onOpenStream: (path) => this.openStream(path),
       });
       this.highlightActiveStream();
@@ -283,7 +266,7 @@ export class StreamsWidget implements StreamsRefreshTarget {
 
   /**
    * The empty-content placeholder: "no streams at all" when the selected project has
-   * none (only reachable in picker mode), else "nothing matches the filter".
+   * none, else "nothing matches the filter".
    */
   private renderNoMatches(content: HTMLElement): void {
     content.createDiv({
@@ -324,13 +307,14 @@ export class StreamsWidget implements StreamsRefreshTarget {
       renderStreamsTable(
         content,
         visible.map((group) => group.row),
-        this.state,
-        { onOpenStream: (path) => this.openStream(path) },
+        {
+          onOpenStream: (path) => this.openStream(path),
+        },
       );
       this.highlightActiveStream();
       return;
     }
-    renderStreamsLogs(content, visible, this.state, {
+    renderStreamsLogs(content, visible, {
       onOpenStream: (path) => this.openStream(path),
       renderMarkdown: (el, markdown) => {
         const { markdownHostClass } = this.options;
@@ -366,8 +350,7 @@ export class StreamsWidget implements StreamsRefreshTarget {
    * Renders the common toolbar. Layout, left to right: view switcher, the project
    * filter (filter mode only), then — pushed to the far right via the action
    * cluster's `margin-left: auto` (so the gap sits in the middle) — the group and
-   * filter buttons, the search field, and, in picker mode, the project picker in
-   * the right corner.
+   * filter buttons and the search field.
    */
   private renderToolbar(el: HTMLElement, projects: string[]): void {
     const toolbar = el.createDiv({ cls: "axonite-projects-streams-toolbar" });
@@ -397,10 +380,8 @@ export class StreamsWidget implements StreamsRefreshTarget {
     // `margin-left: auto` pushes to the right; the search field trails it.
     const actions = toolbar.createDiv({ cls: "axonite-projects-streams-actions" });
     if (this.state.view === "logs") this.renderCopyButton(actions);
-    this.renderGroupToggle(actions);
     this.renderFilterButton(actions);
     this.renderSearch(toolbar);
-    if (this.options.projectSelector === "picker") this.renderProjectPicker(toolbar, projects);
   }
 
   /**
@@ -418,7 +399,7 @@ export class StreamsWidget implements StreamsRefreshTarget {
     button.setAttribute("aria-label", "Скопировать логи");
     button.addEventListener("click", async () => {
       try {
-        await navigator.clipboard.writeText(streamLogsToMarkdown(this.logGroups, this.state));
+        await navigator.clipboard.writeText(streamLogsToMarkdown(this.logGroups));
         new Notice("Логи скопированы в буфер обмена");
         setIcon(icon, "check");
         window.setTimeout(() => setIcon(icon, "clipboard-copy"), 1500);
@@ -426,25 +407,6 @@ export class StreamsWidget implements StreamsRefreshTarget {
         console.error("Axonite Projects: не удалось скопировать логи", error);
         new Notice("Не удалось скопировать логи");
       }
-    });
-  }
-
-  /**
-   * Toggle for {@link StreamsViewState.groupByPriority}: when active, rows are grouped
-   * by priority (critical → none) and the column sort orders within each band.
-   */
-  private renderGroupToggle(toolbar: HTMLElement): void {
-    const button = toolbar.createEl("button", { cls: "axonite-projects-streams-group-btn" });
-    button.type = "button";
-    setIcon(button.createSpan(), "layers");
-    setTooltip(button, "Группировать по приоритету");
-    button.setAttribute("aria-label", "Группировать по приоритету");
-    button.toggleClass("is-active", this.state.groupByPriority);
-    button.addEventListener("click", () => {
-      this.state.groupByPriority = !this.state.groupByPriority;
-      button.toggleClass("is-active", this.state.groupByPriority);
-      this.persist();
-      this.renderContent();
     });
   }
 
@@ -472,36 +434,18 @@ export class StreamsWidget implements StreamsRefreshTarget {
     });
   }
 
-  /**
-   * The panel's project chooser: every project in the vault, exactly one selected
-   * (see {@link resolveProjectSelection}) and no "all projects" entry. Switching
-   * projects only redraws the content — the scope already holds every project's rows.
-   */
-  private renderProjectPicker(toolbar: HTMLElement, projects: string[]): void {
-    const select = toolbar.createEl("select", { cls: "dropdown axonite-projects-streams-project" });
-    for (const project of projects) {
-      select.createEl("option", { text: project, value: project });
-    }
-    select.value = this.state.projectFilter ?? "";
-    setTooltip(select, "Проект");
-    select.setAttribute("aria-label", "Проект");
-    select.addEventListener("change", () => {
-      this.state.projectFilter = select.value;
-      this.persist();
-      this.renderContent();
-    });
-  }
-
   /** Toolbar search field: filters by title substring live, as the user types. */
   private renderSearch(toolbar: HTMLElement): void {
-    const search = toolbar.createDiv({ cls: "axonite-projects-streams-search" });
-    const input = search.createEl("input", { cls: "axonite-projects-streams-search-input" });
-    input.type = "text";
-    input.placeholder = "Поиск";
-    input.value = this.state.search;
-    setIcon(search.createSpan({ cls: "axonite-projects-streams-search-icon" }), "search");
-    input.addEventListener("input", () => {
-      this.state.search = input.value;
+    // Obsidian's own search control: `search-input-container` + the clear button,
+    // styled (pill, magnifier, hover, focus ring, «×») by the app and the user's
+    // theme, so the field looks exactly like the search fields of the core panes.
+    const search = new SearchComponent(toolbar);
+    search.inputEl.parentElement?.addClass("axonite-projects-streams-search");
+
+    search.setPlaceholder("Поиск");
+    search.setValue(this.state.search);
+    search.onChange((value) => {
+      this.state.search = value;
       this.persist();
       this.renderContent();
     });

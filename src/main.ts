@@ -13,7 +13,14 @@ import {
   RootFolderMissingError,
 } from "@/repository";
 import { projectFolderOf, toRootRelative } from "@/layout";
-import { KindDef, LogEntry, parseStreamFrontmatter, Project, StreamRef, streamRefOf } from "@/model";
+import {
+  KindDef,
+  LogEntry,
+  parseStreamFrontmatter,
+  Project,
+  StreamRef,
+  streamRefOf,
+} from "@/model";
 import { AxoniteProjectsEvents } from "@/events";
 import { CreateProjectModal } from "@/CreateProjectModal";
 import { CreateStreamModal } from "@/CreateStreamModal";
@@ -30,7 +37,13 @@ import {
   STREAMS_BLOCK_LANGUAGE,
 } from "@/ProjectStreamsBlock";
 import { StreamsRefreshTarget } from "@/StreamsWidget";
-import { PROJECTS_PANEL_VIEW_TYPE, ProjectsPanelView } from "@/ProjectsPanelView";
+import {
+  openProjectStreamsTab,
+  PROJECT_STREAMS_ICON,
+  PROJECT_STREAMS_VIEW_TYPE,
+  ProjectStreamsView,
+} from "@/ProjectStreamsView";
+import { openProjectsMenuPopup } from "@/ProjectsMenuPopup";
 import { cloneStreamsViewState, StreamsViewState } from "@/streamsView";
 import { sanitizeStoredStreamViews, StreamsViewStore } from "@/streamViewStore";
 import { migrateAviasalesStreams } from "@/MigrateAviasalesStreams";
@@ -45,12 +58,17 @@ interface PersistedData {
   streamViews: Record<string, StreamsViewState>;
 }
 
+/** Ribbon tooltip and header of the projects menu. */
+const PROJECTS_MENU_TITLE = "Проекты";
+
 export default class AxoniteProjectsPlugin extends Plugin {
   settings: AxoniteProjectsSettings = { ...DEFAULT_SETTINGS };
   repository!: ProjectsRepository;
   /** Public event bus — other plugins subscribe here (see `docs/log-events-api.md`). */
   readonly events = new AxoniteProjectsEvents();
   private statusWatcher!: StreamStatusWatcher;
+  /** Closes the open projects menu, or `null` when none is open. */
+  private closeProjectsMenu: (() => void) | null = null;
   /** Persisted streams-view state per block id; loaded from / saved to `data.json`. */
   private streamViews: Record<string, StreamsViewState> = {};
   /** Coalesces the rapid saves of live filtering into one `data.json` write. */
@@ -195,19 +213,18 @@ export default class AxoniteProjectsPlugin extends Plugin {
     });
 
     this.registerView(
-      PROJECTS_PANEL_VIEW_TYPE,
-      (leaf) => new ProjectsPanelView(leaf, this.repository, this.streamViewStore, registerHost),
+      PROJECT_STREAMS_VIEW_TYPE,
+      (leaf) => new ProjectStreamsView(leaf, this.repository, this.streamViewStore, registerHost),
     );
-    // The panel has no ribbon button: its only permanent entry point is the tab
-    // icon in the left sidebar, and that icon exists only while the leaf does. So
-    // the leaf is created once the layout is up (silently — no reveal, no focus,
-    // and the sidebar stays as the user left it), and re-created after a manual
-    // close only on the next reload; the command below opens it in between.
-    this.app.workspace.onLayoutReady(() => void this.ensureProjectsPanel());
+    // The ribbon button is the only entry point of the projects menu; the command
+    // opens the very same popup, anchored to that button.
+    const ribbon = this.addRibbonIcon(PROJECT_STREAMS_ICON, PROJECTS_MENU_TITLE, () =>
+      this.toggleProjectsMenu(ribbon),
+    );
     this.addCommand({
-      id: "open-projects-panel",
-      name: "Открыть панель проектов",
-      callback: () => void this.activateProjectsPanel(),
+      id: "open-projects-menu",
+      name: "Открыть меню проектов",
+      callback: () => this.toggleProjectsMenu(ribbon),
     });
 
     this.registerEvent(
@@ -223,36 +240,23 @@ export default class AxoniteProjectsPlugin extends Plugin {
   }
 
   /**
-   * Creates the projects-panel leaf in the left sidebar when none exists, without
-   * revealing or focusing it — so the sidebar's tab bar always carries the panel's
-   * icon, whatever the user's current layout is.
+   * Opens the projects menu next to the ribbon button, or closes the one already
+   * open (a second click on the button dismisses it). Picking a project opens its
+   * streams tab — or reveals the tab it already has.
    */
-  private async ensureProjectsPanel(): Promise<void> {
-    const { workspace } = this.app;
-    if (workspace.getLeavesOfType(PROJECTS_PANEL_VIEW_TYPE).length > 0) return;
-    const leaf = workspace.getLeftLeaf(false);
-    if (!leaf) return;
-    await leaf.setViewState({ type: PROJECTS_PANEL_VIEW_TYPE, active: false });
-  }
-
-  /**
-   * Reveals the projects panel in the left sidebar, creating its leaf on first use.
-   * Idempotent: an existing panel (wherever the user moved it) is only brought to
-   * the front, so re-running the command never spawns a second one.
-   *
-   * `onunload` deliberately does not detach the leaf — Obsidian tears down the views
-   * of an unloading plugin itself, and detaching would rearrange the user's layout.
-   */
-  private async activateProjectsPanel(): Promise<void> {
-    const { workspace } = this.app;
-    const [existing] = workspace.getLeavesOfType(PROJECTS_PANEL_VIEW_TYPE);
-    const leaf = existing ?? workspace.getLeftLeaf(false);
-    if (!leaf) return;
-    if (!existing) await leaf.setViewState({ type: PROJECTS_PANEL_VIEW_TYPE, active: true });
-    await workspace.revealLeaf(leaf);
+  private toggleProjectsMenu(anchor: HTMLElement): void {
+    if (this.closeProjectsMenu) {
+      this.closeProjectsMenu();
+      return;
+    }
+    this.closeProjectsMenu = openProjectsMenuPopup(anchor, this.repository, {
+      onPick: (project) => void openProjectStreamsTab(this.app.workspace, project),
+      onClose: () => (this.closeProjectsMenu = null),
+    });
   }
 
   async onunload(): Promise<void> {
+    this.closeProjectsMenu?.();
     this.statusWatcher?.dispose();
   }
 

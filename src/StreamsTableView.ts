@@ -7,7 +7,7 @@ import {
   STREAM_STATUS_ICONS,
   STREAM_STATUS_LABELS,
 } from "@/settings";
-import { sortStreamRows, StreamRow, StreamsViewState } from "@/streamsView";
+import { sortStreamRows, StreamRow } from "@/streamsView";
 
 /** Interactions the table delegates back to its host (the streams widget). */
 export interface StreamsTableHandlers {
@@ -27,8 +27,8 @@ export function highlightActiveStreamRow(container: HTMLElement, activePath: str
 /**
  * Renders the **table** representation of the streams into `container` (which the
  * caller has emptied). One column — the stream name, led by its priority and status
- * icons — so there is no header row to click: the order comes from `state`
- * (`sortStreamRows`, priority grouping included) and the project filter is applied
+ * icons — so there is no header row to click: the order is fixed
+ * ({@link sortStreamRows}, priority tier first) and the project filter is applied
  * by the host before the rows reach this function. Row activation is delegated
  * through `handlers` — this layer holds no state of its own, so the host can
  * re-render it on every change.
@@ -36,10 +36,9 @@ export function highlightActiveStreamRow(container: HTMLElement, activePath: str
 export function renderStreamsTable(
   container: HTMLElement,
   rows: StreamRow[],
-  state: StreamsViewState,
   handlers: StreamsTableHandlers,
 ): void {
-  const sorted = sortStreamRows(rows, state.groupByPriority);
+  const sorted = sortStreamRows(rows);
 
   const table = container.createEl("table", { cls: "axonite-projects-streams-table" });
 

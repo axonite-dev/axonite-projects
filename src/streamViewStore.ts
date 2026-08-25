@@ -8,13 +8,18 @@ import { sanitizeStreamsViewState, StreamsViewState } from "@/streamsView";
 export const STREAM_VIEW_ID_PREFIX = "axp-";
 
 /**
- * Reserved {@link StreamsViewStore} key for the left-sidebar projects panel. Unlike a
- * code block, the panel has no source text to stamp an id into, so it uses a fixed
- * key; the suffix is shorter than the 8 characters {@link generateStreamViewId}
- * always produces, so it can never collide with a block's id. A future "prune ids of
- * blocks that no longer exist" routine must keep this one.
+ * Prefix of the persisted view-state key of a project's streams tab. Unlike a code
+ * block, a tab has no source text to stamp an id into, so its key is derived from
+ * the project name; the `:` separator can never appear in the 8 base36 characters
+ * {@link generateStreamViewId} produces, so tab keys and block ids cannot collide.
+ * A future "prune ids of blocks that no longer exist" routine must keep these.
  */
-export const PANEL_STREAM_VIEW_ID = "axp-panel";
+export const PROJECT_VIEW_ID_PREFIX = `${STREAM_VIEW_ID_PREFIX}view:`;
+
+/** The {@link StreamsViewStore} key holding `project`'s streams-tab view state. */
+export function projectStreamViewId(project: string): string {
+  return PROJECT_VIEW_ID_PREFIX + project;
+}
 
 /**
  * Generates a stable id for a streams block — `{@link STREAM_VIEW_ID_PREFIX}` + 8

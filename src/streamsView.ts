@@ -95,12 +95,6 @@ export function cloneStreamsFilter(filter: StreamsFilter): StreamsFilter {
 /** View-agnostic widget state: which view, how it is sorted and filtered. */
 export interface StreamsViewState {
   view: StreamsViewKind;
-  /**
-   * When true, rows are grouped by priority (critical → none) first and the fixed
-   * status/title order applies *within* each priority band; when false, priority is
-   * only the last tie-break. Toolbar toggle, on by default.
-   */
-  groupByPriority: boolean;
   /** Selected project, or `null` for all projects in scope. */
   projectFilter: string | null;
   /** Live toolbar search on the title (case-insensitive substring). */
@@ -109,11 +103,10 @@ export interface StreamsViewState {
   filter: StreamsFilter;
 }
 
-/** A fresh default state: table, priority-grouped, nothing filtered. */
+/** A fresh default state: table, nothing filtered. */
 export function createDefaultStreamsViewState(): StreamsViewState {
   return {
     view: "table",
-    groupByPriority: true,
     projectFilter: null,
     search: "",
     filter: cloneStreamsFilter(EMPTY_STREAMS_FILTER),
@@ -124,7 +117,6 @@ export function createDefaultStreamsViewState(): StreamsViewState {
 export function cloneStreamsViewState(state: StreamsViewState): StreamsViewState {
   return {
     view: state.view,
-    groupByPriority: state.groupByPriority,
     projectFilter: state.projectFilter,
     search: state.search,
     filter: cloneStreamsFilter(state.filter),
@@ -176,7 +168,6 @@ export function sanitizeStreamsViewState(raw: unknown): StreamsViewState {
   if (r.view === "table" || r.view === "logs") state.view = r.view;
   // `sortBy`/`sortDir` were dropped together with the date column: whatever an older
   // version stored is ignored here and disappears on the next write.
-  if (typeof r.groupByPriority === "boolean") state.groupByPriority = r.groupByPriority;
   if (typeof r.projectFilter === "string") state.projectFilter = r.projectFilter;
   else if (r.projectFilter === null) state.projectFilter = null;
   if (typeof r.search === "string") state.search = r.search;
@@ -218,25 +209,30 @@ function priorityRank(priority: StreamPriority): number {
   return STREAM_PRIORITIES.indexOf(priority);
 }
 
+/** Streams in work come first, whatever their priority — 0 sorts above 1. */
+function activeRank(status: StreamStatus): number {
+  return status === "active" ? 0 : 1;
+}
+
 /**
  * Returns a new array of `rows` in display order. The order is fixed — the table
  * shows a single column, so there is nothing to sort by interactively:
  *
- * - `groupByPriority` (default): priority tier first (critical → none), then the
- *   workflow status, then the title.
- * - otherwise: status, then title, with the priority tier as the final tie-break.
+ * 1. everything «В работе», so a paused stream never outranks work in progress
+ *    however important it is;
+ * 2. then the priority tier (critical → none);
+ * 3. then the workflow status (so «На паузе» trails «Новый» within a tier);
+ * 4. then the title.
  */
-export function sortStreamRows(rows: StreamRow[], groupByPriority: boolean): StreamRow[] {
+export function sortStreamRows(rows: StreamRow[]): StreamRow[] {
   return [...rows].sort((a, b) => {
-    if (groupByPriority) {
-      const byPriority = priorityRank(a.priority) - priorityRank(b.priority);
-      if (byPriority !== 0) return byPriority;
-    }
+    const byActive = activeRank(a.status) - activeRank(b.status);
+    if (byActive !== 0) return byActive;
+    const byPriority = priorityRank(a.priority) - priorityRank(b.priority);
+    if (byPriority !== 0) return byPriority;
     const byStatus = statusRank(a.status) - statusRank(b.status);
     if (byStatus !== 0) return byStatus;
-    const byTitle = a.title.localeCompare(b.title);
-    if (byTitle !== 0) return byTitle;
-    return groupByPriority ? 0 : priorityRank(a.priority) - priorityRank(b.priority);
+    return a.title.localeCompare(b.title);
   });
 }
 

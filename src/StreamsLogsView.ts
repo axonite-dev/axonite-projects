@@ -8,7 +8,7 @@ import {
   STREAM_STATUS_ICONS,
   STREAM_STATUS_LABELS,
 } from "@/settings";
-import { sortStreamRows, StreamRow, StreamsViewState } from "@/streamsView";
+import { sortStreamRows, StreamRow } from "@/streamsView";
 
 /** A stream paired with its change-log entries, in file (chronological) order. */
 export interface StreamLogGroup {
@@ -29,16 +29,13 @@ export interface StreamsLogsHandlers {
 }
 
 /**
- * Orders `groups` to match the table: rows are sorted by {@link sortStreamRows}
- * (so the group toggle applies identically), then the groups are
- * reordered to that ranking. {@link sortStreamRows} preserves row references, so
- * keying the rank map by reference is safe.
+ * Orders `groups` to match the table: the rows are put through
+ * {@link sortStreamRows}, then the groups are reordered to that ranking.
+ * {@link sortStreamRows} preserves row references, so keying the rank map by
+ * reference is safe.
  */
-function sortLogGroups(groups: StreamLogGroup[], state: StreamsViewState): StreamLogGroup[] {
-  const ranked = sortStreamRows(
-    groups.map((group) => group.row),
-    state.groupByPriority,
-  );
+function sortLogGroups(groups: StreamLogGroup[]): StreamLogGroup[] {
+  const ranked = sortStreamRows(groups.map((group) => group.row));
   const rank = new Map(ranked.map((row, index) => [row, index]));
   return [...groups].sort((a, b) => (rank.get(a.row) ?? 0) - (rank.get(b.row) ?? 0));
 }
@@ -48,16 +45,15 @@ function sortLogGroups(groups: StreamLogGroup[], state: StreamsViewState): Strea
  * caller has emptied): each stream is an `h2` heading (the `##` of the
  * Markdown form) followed by its change-log entries. Streams with no log entries
  * are omitted entirely — only streams that actually have logs appear. Ordering
- * and the priority grouping mirror the table via {@link sortLogGroups}; heading
+ * mirrors the table via {@link sortLogGroups}; heading
  * clicks open the stream through `handlers`.
  */
 export function renderStreamsLogs(
   container: HTMLElement,
   groups: StreamLogGroup[],
-  state: StreamsViewState,
   handlers: StreamsLogsHandlers,
 ): void {
-  const withLogs = sortLogGroups(groups, state).filter((group) => group.entries.length > 0);
+  const withLogs = sortLogGroups(groups).filter((group) => group.entries.length > 0);
   if (withLogs.length === 0) {
     container.createDiv({
       cls: "axonite-projects-streams-hint",
@@ -109,8 +105,8 @@ export function renderStreamsLogs(
  * shows, including the priority grouping/sort order and the omission of streams
  * with no log entries, so a copy matches the on-screen list.
  */
-export function streamLogsToMarkdown(groups: StreamLogGroup[], state: StreamsViewState): string {
-  return sortLogGroups(groups, state)
+export function streamLogsToMarkdown(groups: StreamLogGroup[]): string {
+  return sortLogGroups(groups)
     .filter((group) => group.entries.length > 0)
     .map((group) => {
       const body = group.entries

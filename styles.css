@@ -496,38 +496,13 @@
   height: var(--icon-s);
 }
 
-/* Toolbar search field (Task 10): text input with a trailing search icon. */
-.axonite-projects-streams-search {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-
 /*
- * Scoped under the container so the two-class selector (0,2,0) outranks Obsidian's
- * core `input[type='text']` rule (0,1,1) — otherwise core's `--input-padding` wins
- * and the icon's reserved slot below is ignored.
+ * Toolbar search field: это стандартный `SearchComponent` Obsidian — «пилюля»,
+ * лупа, фокус и кнопка очистки берутся из темы; здесь только поведение в тулбаре.
  */
-.axonite-projects-streams-search .axonite-projects-streams-search-input {
-  padding: var(--size-4-1) var(--size-4-2);
-  /* Reserve the icon's slot on the left: left gutter + icon width + a clear gap. */
-  padding-left: calc(var(--size-4-2) + var(--icon-s) + var(--size-4-2));
-  font-size: var(--font-ui-small);
-  line-height: 1.2;
-}
-
-.axonite-projects-streams-search-icon {
-  position: absolute;
-  left: var(--size-4-2);
-  display: inline-flex;
-  align-items: center;
-  color: var(--text-muted);
-  pointer-events: none;
-}
-
-.axonite-projects-streams-search-icon .svg-icon {
-  width: var(--icon-s);
-  height: var(--icon-s);
+.axonite-projects-streams-search {
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 /*
@@ -541,9 +516,8 @@
   margin-left: auto;
 }
 
-/* Toolbar icon buttons: the copy, priority-group, and filter buttons share one look. */
+/* Toolbar icon buttons: the copy and filter buttons share one look. */
 .axonite-projects-streams-copy-btn,
-.axonite-projects-streams-group-btn,
 .axonite-projects-streams-filter-btn {
   position: relative;
   display: inline-flex;
@@ -559,20 +533,17 @@
 }
 
 .axonite-projects-streams-copy-btn:hover,
-.axonite-projects-streams-group-btn:hover,
 .axonite-projects-streams-filter-btn:hover {
   background-color: var(--interactive-hover);
   color: var(--text-normal);
 }
 
-.axonite-projects-streams-group-btn.is-active,
 .axonite-projects-streams-filter-btn.is-active {
   background-color: var(--interactive-accent);
   color: var(--text-on-accent);
 }
 
 .axonite-projects-streams-copy-btn .svg-icon,
-.axonite-projects-streams-group-btn .svg-icon,
 .axonite-projects-streams-filter-btn .svg-icon {
   width: var(--icon-s);
   height: var(--icon-s);
@@ -724,7 +695,10 @@
   background-color: var(--nav-item-background-active, var(--background-modifier-hover));
 }
 
-.axonite-projects-streams-table tbody tr.axonite-projects-streams-row.is-active .axonite-projects-streams-title-text {
+.axonite-projects-streams-table
+  tbody
+  tr.axonite-projects-streams-row.is-active
+  .axonite-projects-streams-title-text {
   color: var(--nav-item-color-active, var(--text-normal));
   font-weight: var(--nav-item-weight-active, var(--font-medium));
 }
@@ -784,7 +758,6 @@
 .axonite-projects-streams-title {
   color: var(--text-normal);
 }
-
 
 /* Logs view: a `## stream` heading per stream, its change-log entries beneath. */
 .axonite-projects-streams-logs {
@@ -873,11 +846,11 @@
 }
 
 /*
- * Панель «Проекты» в боковой панели: тот же виджет стримов, что и на странице
- * проекта, в листе шириной ~280px. Obsidian ставит на лист `data-type` из
+ * Вкладка стримов проекта: тот же виджет, что и на странице проекта, но в листе
+ * левой боковой панели шириной ~280px. Obsidian ставит на лист `data-type` из
  * `getViewType()`, поэтому отступы и скролл задаются по нему.
  */
-.workspace-leaf-content[data-type="axonite-projects-panel"] .view-content {
+.workspace-leaf-content[data-type="axonite-project-streams"] .view-content {
   padding: 0;
   overflow-y: auto;
 }
@@ -893,9 +866,8 @@
 }
 
 /*
- * Тулбар панели зафиксирован вверху: при прокрутке списка кнопки, поиск и
- * селектор проекта остаются на месте. Фон непрозрачный — иначе строки
- * просвечивали бы сквозь него.
+ * Тулбар зафиксирован вверху: при прокрутке списка кнопки и поиск остаются на
+ * месте. Фон непрозрачный — иначе строки просвечивали бы сквозь него.
  */
 .axonite-projects-streams.is-sidebar .axonite-projects-streams-toolbar {
   position: sticky;
@@ -908,8 +880,8 @@
 
 /*
  * Компактный тулбар: переключатель вида — только иконки (подпись ушла в тултип),
- * поиск сжимается первым, селектор проекта прижат к правому краю. `flex-wrap` —
- * страховка: на совсем узкой панели строка переносится, а не расползается.
+ * поиск сжимается первым. `flex-wrap` — страховка: на совсем узкой панели строка
+ * переносится, а не расползается.
  */
 .axonite-projects-streams.is-compact .axonite-projects-streams-toolbar {
   flex-wrap: wrap;
@@ -923,8 +895,7 @@
 /*
  * Авто-отступ кластера действий здесь отменён: он забирает свободное место
  * раньше, чем срабатывает `flex-grow`, и поиск остался бы шириной в `flex-basis`
- * с пустой дырой посередине. Всё упаковано слева, а к правому краю прижимается
- * селектор проекта — последний элемент строки.
+ * с пустой дырой посередине — всё упаковано слева.
  */
 .axonite-projects-streams.is-compact .axonite-projects-streams-actions {
   margin-left: 0;
@@ -935,18 +906,78 @@
   min-width: 60px;
 }
 
-.axonite-projects-streams.is-compact .axonite-projects-streams-search .axonite-projects-streams-search-input {
+.axonite-projects-streams.is-compact .axonite-projects-streams-search input {
   width: 100%;
   min-width: 0;
 }
 
-/* Селектор проекта — последний элемент тулбара, с обрезкой длинных имён. */
-.axonite-projects-streams-project {
-  flex: 0 1 auto;
-  min-width: 4em;
-  max-width: 45%;
+/* Меню проектов: всплывает справа от кнопки на ленте, добавляется в <body>. */
+.axonite-projects-menu {
+  position: fixed;
+  z-index: var(--layer-menu);
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-1);
+  min-width: 200px;
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  padding: var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background-color: var(--background-primary);
+  box-shadow: var(--shadow-s);
   font-size: var(--font-ui-small);
-  text-overflow: ellipsis;
 }
 
+.axonite-projects-menu-title {
+  padding: 0 var(--size-4-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-medium);
+}
 
+.axonite-projects-menu-list {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.axonite-projects-menu-hint {
+  padding: var(--size-4-1) var(--size-4-2);
+  color: var(--text-muted);
+}
+
+/* Пункт меню — строка во всю ширину без фона, по левому краю (как строка в
+   поповере типов стримов); подсветка только по наведению. */
+.axonite-projects-menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  padding: var(--size-4-1) var(--size-4-2);
+  border-radius: var(--radius-s);
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  cursor: pointer;
+  user-select: none;
+}
+
+.axonite-projects-menu-item:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+.axonite-projects-menu-item-icon {
+  display: flex;
+  color: var(--text-muted);
+}
+
+.axonite-projects-menu-item-icon .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
+.axonite-projects-menu-item-name {
+  flex: 1 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
