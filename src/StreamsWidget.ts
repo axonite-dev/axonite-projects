@@ -68,6 +68,20 @@ export interface StreamsWidgetOptions {
   compact?: boolean;
   /** Extra classes on the widget root (state modifiers such as `is-sidebar`). */
   rootClasses?: string[];
+  /**
+   * Element (outside the widget's own container) hosting the toolbar's icon buttons —
+   * the project tab's header row. When given, the search and filter buttons are drawn
+   * there instead of in the toolbar, and the search field becomes a row the search
+   * button folds out below the header. The widget empties this element on every
+   * render, so it must belong to the widget alone.
+   */
+  controlsEl?: HTMLElement;
+  /**
+   * Creates a new stream in the widget's scope, when the host can — the "Добавить"
+   * link of the "no streams yet" hint calls it. Hosts spanning several projects
+   * (the code block) leave it out: there would be no single project to create in.
+   */
+  onCreateStream?: () => void;
   /** Host-specific wording of the empty states. */
   hints?: {
     /** Shown when {@link collectScope} returns `rows: null`. */
@@ -94,6 +108,12 @@ export class StreamsWidget implements StreamsRefreshTarget {
   private inProjectCount = 0;
   /** The content container (table or "no matches" hint), redrawn on search/filter. */
   private contentEl: HTMLElement | null = null;
+  /** The toolbar row of the last render — folded/unfolded by the search toggle. */
+  private toolbarEl: HTMLElement | null = null;
+  /** The search toggle button, when the host hosts one (see `controlsEl`). */
+  private searchButtonEl: HTMLElement | null = null;
+  /** The search field of the last render — focused when the row folds out. */
+  private searchInputEl: HTMLInputElement | null = null;
   /** Closes the open filter popup, or `null` when none is open. */
   private closePopup: (() => void) | null = null;
 
@@ -141,6 +161,12 @@ export class StreamsWidget implements StreamsRefreshTarget {
     const el = this.options.containerEl;
     this.closeFilterPopup();
     this.contentEl = null;
+    this.toolbarEl = null;
+    this.searchButtonEl = null;
+    this.searchInputEl = null;
+    // The header's button strip is ours to redraw: the hint paths below return
+    // without a toolbar, and then it correctly stays empty.
+    this.options.controlsEl?.empty();
     el.empty();
     el.addClass("axonite-projects-streams");
     if (this.options.compact) el.addClass("is-compact");
@@ -171,7 +197,7 @@ export class StreamsWidget implements StreamsRefreshTarget {
     }
 
     if (scope.rows.length === 0) {
-      this.renderHint(this.options.hints?.noStreams ?? "Стримов пока нет.");
+      this.renderNoStreamsHint(el);
       return;
     }
 
@@ -221,26 +247,66 @@ export class StreamsWidget implements StreamsRefreshTarget {
    * none, else "nothing matches the filter".
    */
   private renderNoMatches(content: HTMLElement): void {
+    if (this.inProjectCount === 0) {
+      this.renderNoStreamsHint(content);
+      return;
+    }
     content.createDiv({
       cls: "axonite-projects-streams-hint",
-      text:
-        this.inProjectCount === 0
-          ? (this.options.hints?.noStreams ?? "Стримов пока нет.")
-          : "Нет стримов, удовлетворяющих условиям.",
+      text: "Нет стримов, удовлетворяющих условиям.",
     });
   }
 
   /**
-   * Renders the common toolbar. Layout, left to right: the project filter (filter mode
-   * only), then — pushed to the far right by the search field's `margin-left: auto`
-   * (so the gap sits in the middle) — the search field and the filter button.
+   * The "no streams at all" hint. When the host can create one ({@link
+   * StreamsWidgetOptions.onCreateStream}) the text ends with a "Добавить" link — the
+   * empty list is exactly where the action is wanted, and the panel's "⋯" menu is
+   * not an obvious place to look for it.
+   */
+  private renderNoStreamsHint(parent: HTMLElement): void {
+    const hint = parent.createDiv({ cls: "axonite-projects-streams-hint" });
+    hint.createSpan({ text: this.options.hints?.noStreams ?? "Стримов пока нет." });
+    const create = this.options.onCreateStream;
+    if (!create) return;
+    hint.appendText(" ");
+    const link = hint.createEl("a", {
+      cls: "axonite-projects-streams-hint-action",
+      text: "Добавить",
+      href: "#",
+    });
+    link.addEventListener("click", (event) => {
+      event.preventDefault();
+      create();
+    });
+  }
+
+  /**
+   * Renders the common toolbar. Without a host `controlsEl` the row carries
+   * everything, left to right: the project filter (filter mode only), then — pushed
+   * to the far right by the search field's `margin-left: auto` (so the gap sits in the
+   * middle) — the search field and the filter button.
+   *
+   * With a `controlsEl` (the project streams tab) the search and filter buttons move
+   * up into the host's header and the toolbar becomes a fold-out row holding just the
+   * search field: `is-collapsible` collapses it to nothing, `is-open` unfolds it, and
+   * the CSS transition between the two is the slide-down.
    */
   private renderToolbar(el: HTMLElement, projects: string[]): void {
     const toolbar = el.createDiv({ cls: "axonite-projects-streams-toolbar" });
+    this.toolbarEl = toolbar;
 
     if (this.options.projectSelector === "filter") this.renderProjectFilter(toolbar, projects);
     this.renderSearch(toolbar);
-    this.renderFilterButton(toolbar);
+
+    const controls = this.options.controlsEl;
+    if (!controls) {
+      this.renderFilterButton(toolbar);
+      return;
+    }
+    toolbar.addClass("is-collapsible");
+    toolbar.toggleClass("is-open", this.state.searchOpen);
+    this.renderSearchButton(controls);
+    this.renderFilterButton(controls);
   }
 
   /** Multi-project scope only: a dropdown to narrow the table to one project. */
@@ -274,25 +340,70 @@ export class StreamsWidget implements StreamsRefreshTarget {
     // theme, so the field looks exactly like the search fields of the core panes.
     const search = new SearchComponent(toolbar);
     search.inputEl.parentElement?.addClass("axonite-projects-streams-search");
+    this.searchInputEl = search.inputEl;
 
     search.setPlaceholder("Поиск");
     search.setValue(this.state.search);
     search.onChange((value) => {
       this.state.search = value;
       this.persist();
+      // A non-empty query keeps the toggle marked even when the row is folded away,
+      // so a filtered list is never silently narrowed by an invisible field.
+      this.updateSearchButton();
       this.renderContent();
     });
   }
 
   /**
-   * Filter button, rightmost in the toolbar: toggles the popup. Obsidian's flat
+   * Search toggle, left of the filter button in the host header: folds the search row
+   * out and back. Like the filter button it is a flat `clickable-icon` marked with the
+   * corner dot (`is-filtered`) — here while the row is open or a query is set.
+   */
+  private renderSearchButton(controls: HTMLElement): void {
+    const button = controls.createEl("button", {
+      cls: "clickable-icon axonite-projects-streams-filter-btn",
+    });
+    button.type = "button";
+    setIcon(button, "search");
+    this.searchButtonEl = button;
+    this.updateSearchButton();
+    button.addEventListener("click", () => this.toggleSearch());
+  }
+
+  /** Re-applies the toggle's marker and label from the current search state. */
+  private updateSearchButton(): void {
+    const button = this.searchButtonEl;
+    if (!button) return;
+    const marked = this.state.searchOpen || this.state.search.length > 0;
+    button.toggleClass("is-filtered", marked);
+    const label = this.state.searchOpen ? "Скрыть поиск" : "Поиск";
+    setTooltip(button, label);
+    button.setAttribute("aria-label", label);
+    button.setAttribute("aria-expanded", String(this.state.searchOpen));
+  }
+
+  /**
+   * Folds the search row out or away. Only classes change — the field itself stays
+   * mounted, so its value survives the fold and the animation has something to run on.
+   */
+  private toggleSearch(): void {
+    this.state.searchOpen = !this.state.searchOpen;
+    this.persist();
+    this.toolbarEl?.toggleClass("is-open", this.state.searchOpen);
+    this.updateSearchButton();
+    if (this.state.searchOpen) this.searchInputEl?.focus();
+  }
+
+  /**
+   * Filter button — rightmost in the toolbar, or in the host header just left of its
+   * "⋯" menu: toggles the popup. Obsidian's flat
    * `clickable-icon` — no frame until hover, so the toolbar stays quiet. A set filter
    * is marked by a dot in the corner (the `is-filtered` rule in `styles.css`); the
    * state class is deliberately **not** `is-active`, which themes style as a filled
    * toggle. The dot is purely visual, so the state is spelled out in the label too.
    */
-  private renderFilterButton(toolbar: HTMLElement): void {
-    const button = toolbar.createEl("button", {
+  private renderFilterButton(parent: HTMLElement): void {
+    const button = parent.createEl("button", {
       cls: "clickable-icon axonite-projects-streams-filter-btn",
     });
     button.type = "button";

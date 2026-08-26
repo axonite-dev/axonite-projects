@@ -1,4 +1,4 @@
-import { setIcon, setTooltip } from "obsidian";
+import { setIcon } from "obsidian";
 import {
   STREAM_PRIORITY_COLORS,
   STREAM_PRIORITY_ICONS,
@@ -51,23 +51,19 @@ export function renderStreamsTable(
     tr.addEventListener("click", () => handlers.onOpenStream(row.path));
 
     // Title cell leads with the colored priority and status icons inline before the
-    // name; their Russian labels are kept as tooltips / aria-labels so the meaning
-    // stays accessible (the icons' own tooltips win over the cell's). A colored left stripe (the kind axis) is drawn as an inset
+    // name; their Russian labels are kept as aria-labels only — the rows carry no
+    // hover tooltips, which turned the list into a cloud of popups while scanning it.
+    // A colored left stripe (the kind axis) is drawn as an inset
     // box-shadow on this cell — grey when the stream has no/unknown kind.
     const titleTd = tr.createEl("td", { cls: "axonite-projects-streams-title" });
     titleTd.style.boxShadow = `inset 5px 0 0 0 ${row.kindColor}`;
-    // The name is truncated with an ellipsis when it does not fit, so the tooltip
-    // spells it out in full; the kind stays readable as the stripe's color.
-    setTooltip(titleTd, row.title);
     const priorityIcon = titleTd.createSpan({ cls: "axonite-projects-streams-priority-icon" });
     setIcon(priorityIcon, STREAM_PRIORITY_ICONS[row.priority]);
     priorityIcon.style.color = STREAM_PRIORITY_COLORS[row.priority];
-    setTooltip(priorityIcon, `Приоритет: ${STREAM_PRIORITY_LABELS[row.priority]}`);
     priorityIcon.setAttribute("aria-label", `Приоритет: ${STREAM_PRIORITY_LABELS[row.priority]}`);
     const icon = titleTd.createSpan({ cls: "axonite-projects-streams-status-icon" });
     setIcon(icon, STREAM_STATUS_ICONS[row.status]);
     icon.style.color = STREAM_STATUS_COLORS[row.status];
-    setTooltip(icon, STREAM_STATUS_LABELS[row.status]);
     icon.setAttribute("aria-label", STREAM_STATUS_LABELS[row.status]);
     titleTd.createSpan({ cls: "axonite-projects-streams-title-text", text: row.title });
   }

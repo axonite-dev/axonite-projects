@@ -59,6 +59,8 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
     private readonly store: StreamsViewStore,
     /** Joins the plugin's refresh registry; returns the un-registration. */
     private readonly registerHost: (host: StreamsRefreshTarget) => () => void,
+    /** Opens the "new stream" prompt for the named project (the plugin owns the modal). */
+    private readonly createStream: (project: string) => void,
   ) {
     super(leaf);
     // A static view, not a navigable file view: no back/forward history entries.
@@ -152,6 +154,12 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
       const newLeaf = event.metaKey || event.ctrlKey;
       void this.app.workspace.openLinkText(this.notePath, "", newLeaf);
     });
+    // Распорка между названием и кнопками: без неё ссылка растягивалась бы на всю
+    // свободную ширину заголовка и ловила клики далеко правее самого текста.
+    title.createSpan({ cls: "axonite-projects-panel-title-spacer" });
+    // Кнопки виджета (поиск и фильтр) живут в заголовке, слева от «⋯» — виджет
+    // рисует их сюда сам (см. `controlsEl` ниже).
+    const controls = title.createDiv({ cls: "axonite-projects-panel-title-controls" });
     // «⋯» справа от названия — меню второстепенных действий панели, как на странице
     // стрима (см. `StreamStatusPanel.openMoreMenu`).
     const more = title.createEl("button", {
@@ -175,6 +183,8 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
       store: this.store,
       projectSelector: "none",
       compact: true,
+      controlsEl: controls,
+      onCreateStream: () => this.createStream(this.projectName),
       rootClasses: ["is-sidebar"],
       hints: {
         unscoped: `Проект «${this.projectName}» не найден.`,
@@ -184,15 +194,22 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
   }
 
   /**
-   * Opens the panel's secondary-actions menu under the "⋯" button. Its one item,
-   * «Отчёты», opens (or reveals) this project's report page — the logs list with its
-   * own period filter and a copy button (see {@link openProjectReportTab}).
+   * Opens the panel's secondary-actions menu under the "⋯" button: «Добавить стрим»
+   * (the same prompt as the project note's button) and «Отчёты», which opens (or
+   * reveals) this project's report page — the logs list with its own period filter
+   * and a copy button (see {@link openProjectReportTab}).
    */
   private openMoreMenu(anchor: HTMLElement): void {
     const menu = new Menu();
     // Force the DOM menu: the native macOS menu can't render custom Lucide icons, so
     // the item's icon would silently not show (same as the stream panel's menus).
     menu.setUseNativeMenu(false);
+    menu.addItem((item) =>
+      item
+        .setTitle("Добавить стрим")
+        .setIcon("plus")
+        .onClick(() => this.createStream(this.projectName)),
+    );
     menu.addItem((item) =>
       item
         .setTitle("Отчёты")

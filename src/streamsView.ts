@@ -85,6 +85,12 @@ export interface StreamsViewState {
   search: string;
   /** Popup filter, committed via "Применить". */
   filter: StreamsFilter;
+  /**
+   * Whether the fold-out search row is unfolded. Only hosts that put the search
+   * toggle in their header (the project streams tab) fold it; the code block's
+   * toolbar always shows the field.
+   */
+  searchOpen: boolean;
 }
 
 /** A fresh default state: nothing narrowed, nothing filtered. */
@@ -93,6 +99,7 @@ export function createDefaultStreamsViewState(): StreamsViewState {
     projectFilter: null,
     search: "",
     filter: cloneStreamsFilter(EMPTY_STREAMS_FILTER),
+    searchOpen: false,
   };
 }
 
@@ -102,6 +109,7 @@ export function cloneStreamsViewState(state: StreamsViewState): StreamsViewState
     projectFilter: state.projectFilter,
     search: state.search,
     filter: cloneStreamsFilter(state.filter),
+    searchOpen: state.searchOpen,
   };
 }
 
@@ -146,6 +154,7 @@ export function sanitizeStreamsViewState(raw: unknown): StreamsViewState {
   if (typeof r.projectFilter === "string") state.projectFilter = r.projectFilter;
   else if (r.projectFilter === null) state.projectFilter = null;
   if (typeof r.search === "string") state.search = r.search;
+  if (typeof r.searchOpen === "boolean") state.searchOpen = r.searchOpen;
   state.filter = sanitizeStreamsFilter(r.filter);
   return state;
 }
@@ -184,25 +193,17 @@ function priorityRank(priority: StreamPriority): number {
   return STREAM_PRIORITIES.indexOf(priority);
 }
 
-/** Streams in work come first, whatever their priority — 0 sorts above 1. */
-function activeRank(status: StreamStatus): number {
-  return status === "active" ? 0 : 1;
-}
-
 /**
  * Returns a new array of `rows` in display order. The order is fixed — the table
  * shows a single column, so there is nothing to sort by interactively:
  *
- * 1. everything «В работе», so a paused stream never outranks work in progress
- *    however important it is;
- * 2. then the priority tier (critical → none);
- * 3. then the workflow status (so «На паузе» trails «Новый» within a tier);
- * 4. then the title.
+ * 1. the priority tier (critical → none), so the most important streams lead
+ *    whatever their status;
+ * 2. then the workflow status (so «На паузе» trails «Новый» within a tier);
+ * 3. then the title.
  */
 export function sortStreamRows(rows: StreamRow[]): StreamRow[] {
   return [...rows].sort((a, b) => {
-    const byActive = activeRank(a.status) - activeRank(b.status);
-    if (byActive !== 0) return byActive;
     const byPriority = priorityRank(a.priority) - priorityRank(b.priority);
     if (byPriority !== 0) return byPriority;
     const byStatus = statusRank(a.status) - statusRank(b.status);

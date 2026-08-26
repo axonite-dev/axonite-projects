@@ -457,6 +457,13 @@
   color: var(--text-muted);
 }
 
+/* «Добавить» в подсказке пустого списка: ссылка без href, поэтому курсор задаём сами;
+   цвет — штатный акцент ссылок темы. */
+.axonite-projects-streams-hint-action {
+  cursor: pointer;
+  color: var(--text-accent);
+}
+
 .axonite-projects-streams-toolbar {
   display: flex;
   align-items: center;
@@ -642,6 +649,12 @@
 
 .axonite-projects-streams-table tbody td {
   border-bottom: 1px solid var(--background-modifier-border-hover);
+}
+
+/* У последней строки разделителя нет: под ней ничего не следует, и линия читалась бы
+   как обрезанная нижняя граница списка. */
+.axonite-projects-streams-table tbody tr:last-child td {
+  border-bottom: none;
 }
 
 .axonite-projects-streams-row {
@@ -834,17 +847,20 @@
  */
 .axonite-projects-streams.is-sidebar {
   margin: 0;
-  padding: 0 var(--size-4-2) var(--size-4-2);
+  /* Отступов по краям нет: строки идут от края до края панели, как в проводнике
+     Obsidian, — подсветка и разделители не обрываются, не доходя до границы, а
+     последняя строка упирается в низ панели. Свои отступы держат только заголовок
+     и строка поиска. */
+  padding: 0;
 }
 
 /*
- * Подсказка вместо списка (стримов нет / корень не настроен) — единственный случай,
- * когда у виджета нет тулбара, а с ним и верхнего отступа: возвращаем его, иначе
- * рамка подсказки липнет к заголовку панели. Только прямой потомок: подсказка
- * «ничего не найдено» лежит внутри контента, под тулбаром, и отступ уже имеет.
+ * Подсказка вместо списка (стримов нет / корень не настроен / ничего не найдено).
+ * Сам виджет в панели отступов не имеет — строки идут от края до края, — поэтому
+ * рамку подсказки от краёв и от заголовка отодвигает её собственный margin.
  */
-.axonite-projects-streams.is-sidebar > .axonite-projects-streams-hint {
-  margin-top: var(--size-4-2);
+.axonite-projects-streams.is-sidebar .axonite-projects-streams-hint {
+  margin: var(--size-4-2);
 }
 
 /*
@@ -865,6 +881,39 @@
 .axonite-projects-streams.is-compact .axonite-projects-streams-toolbar {
   flex-wrap: wrap;
   gap: var(--size-4-1);
+}
+
+/*
+ * Выезжающая строка поиска: тулбар, у которого кнопки переехали в заголовок панели,
+ * по умолчанию свёрнут в ноль (высота, отступы и прозрачность) и разворачивается
+ * классом `is-open` — переход между этими двумя состояниями и есть анимация выезда.
+ * `max-height` берётся с запасом: анимировать `height: auto` нельзя, а поле поиска
+ * заведомо ниже.
+ */
+.axonite-projects-streams .axonite-projects-streams-toolbar.is-collapsible,
+.axonite-projects-streams.is-sidebar .axonite-projects-streams-toolbar.is-collapsible {
+  overflow: hidden;
+  max-height: 0;
+  padding-block: 0;
+  /* Боковые отступы постоянны и не анимируются: строку обрезает `overflow: hidden`,
+     и без них у поля срезало бы рамку с фокусным кольцом по краям панели. Размер —
+     как у заголовка, чтобы поле стояло с ним по одной вертикали. */
+  padding-inline: var(--size-4-2);
+  margin-bottom: 0;
+  opacity: 0;
+  transition:
+    max-height 160ms ease,
+    padding-block 160ms ease,
+    margin-bottom 160ms ease,
+    opacity 160ms ease;
+}
+
+.axonite-projects-streams .axonite-projects-streams-toolbar.is-collapsible.is-open,
+.axonite-projects-streams.is-sidebar .axonite-projects-streams-toolbar.is-collapsible.is-open {
+  max-height: 80px;
+  padding-block: var(--size-4-2);
+  margin-bottom: var(--size-4-1);
+  opacity: 1;
 }
 
 /*
@@ -991,7 +1040,16 @@
   display: flex;
   align-items: center;
   gap: var(--size-4-2);
-  padding: var(--size-4-2) var(--size-4-2) 0;
+  /* Ростом с обычную строку списка, чтобы заголовок читался её продолжением, а не
+     полоской другой высоты над ней: у строки это `--size-4-3` сверху и снизу вокруг
+     строки текста с иконками (`--icon-s`). Содержимое центрируется по вертикали,
+     поэтому собственные отступы меньше — высоту держит `min-height`. */
+  box-sizing: border-box;
+  min-height: calc(var(--size-4-3) * 2 + var(--icon-s) + 4px);
+  padding: var(--size-4-1) var(--size-4-2);
+  /* Линия под заголовком отделяет его от списка — той же толщины и цвета, что
+     разделители строк таблицы, поэтому сама таблица верхней границы не имеет. */
+  border-bottom: 1px solid var(--background-modifier-border-hover);
   font-size: var(--font-ui-medium);
   font-weight: var(--font-semibold);
   color: var(--text-normal);
@@ -1020,7 +1078,9 @@
  * сняты, подчёркивание возвращается на ховере.
  */
 .axonite-projects-panel-title-name {
-  flex: 1 1 auto;
+  /* Ссылка ровно по тексту, а не на всю свободную ширину: щель до кнопок держит
+     распорка (`-spacer`), иначе клик срабатывал бы далеко правее названия. */
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -1033,6 +1093,21 @@
 .axonite-projects-panel-title-name:hover {
   color: var(--text-normal);
   text-decoration: underline;
+}
+
+/* Пустая распорка: забирает всё свободное место между названием и кнопками. */
+.axonite-projects-panel-title-spacer {
+  flex: 1 1 auto;
+  min-width: var(--size-4-2);
+}
+
+/* Кнопки виджета (поиск, фильтр) в заголовке — слева от «⋯», вплотную друг к другу:
+   собственный gap заголовка между иконками одной группы был бы великоват. */
+.axonite-projects-panel-title-controls {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-1);
 }
 
 /*

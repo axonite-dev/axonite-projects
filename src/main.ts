@@ -242,7 +242,14 @@ export default class AxoniteProjectsPlugin extends Plugin {
 
     this.registerView(
       PROJECT_STREAMS_VIEW_TYPE,
-      (leaf) => new ProjectStreamsView(leaf, this.repository, this.streamViewStore, registerHost),
+      (leaf) =>
+        new ProjectStreamsView(
+          leaf,
+          this.repository,
+          this.streamViewStore,
+          registerHost,
+          (project) => this.openCreateStreamForProjectNamed(project),
+        ),
     );
     // Страница отчётов проекта — центральная вкладка, её открывает меню «⋯» в
     // заголовке панели стримов. Список открытых отчётов не храним: центральные листы
@@ -447,9 +454,26 @@ export default class AxoniteProjectsPlugin extends Plugin {
    * unlike {@link openCreateStreamModal} — there is no project picker.
    */
   private openCreateStreamForProject(file: TFile): void {
+    this.promptNewStream((project) => project.path === file.path);
+  }
+
+  /**
+   * The same prompt addressed by project name — what the streams tab has to go on
+   * (its «Добавить стрим» menu item and the empty list's "Добавить" link).
+   */
+  private openCreateStreamForProjectNamed(name: string): void {
+    this.promptNewStream((project) => project.name === name);
+  }
+
+  /**
+   * Resolves the one project `match` picks and opens the title prompt for it. Every
+   * failure on the way (root folder unset, unreadable tree, project gone) is reported
+   * as a notice — the callers have nothing to add to it.
+   */
+  private promptNewStream(match: (project: Project) => boolean): void {
     let project: Project | undefined;
     try {
-      project = this.repository.buildTree().projects.find((p) => p.path === file.path);
+      project = this.repository.buildTree().projects.find(match);
     } catch (error) {
       if (error instanceof RootFolderMissingError) {
         new Notice(`Axonite Projects: ${error.message} Укажите её в настройках.`);
