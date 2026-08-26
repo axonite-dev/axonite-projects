@@ -1,4 +1,9 @@
-import { sanitizeStreamsViewState, StreamsViewState } from "@/streamsView";
+import {
+  LogPeriod,
+  sanitizeLogPeriod,
+  sanitizeStreamsViewState,
+  StreamsViewState,
+} from "@/streamsView";
 
 /**
  * Prefix marking a persisted streams-view id. Kept distinctive so the ids are
@@ -20,6 +25,13 @@ export const PROJECT_VIEW_ID_PREFIX = `${STREAM_VIEW_ID_PREFIX}view:`;
 export function projectStreamViewId(project: string): string {
   return PROJECT_VIEW_ID_PREFIX + project;
 }
+
+/**
+ * Prefix an earlier version used to key a report page's state inside the streams-view
+ * map. The report keeps its period in its own map now (see {@link LogPeriodStore}), so
+ * these entries are dead weight and the plugin drops them on load.
+ */
+export const LEGACY_REPORT_VIEW_ID_PREFIX = `${STREAM_VIEW_ID_PREFIX}report:`;
 
 /**
  * Generates a stable id for a streams block — `{@link STREAM_VIEW_ID_PREFIX}` + 8
@@ -57,6 +69,33 @@ export function sanitizeStoredStreamViews(raw: unknown): Record<string, StreamsV
   if (raw && typeof raw === "object") {
     for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
       out[id] = sanitizeStreamsViewState(value);
+    }
+  }
+  return out;
+}
+
+/**
+ * Persistence port for the report pages' log periods, keyed by project name. Separate
+ * from {@link StreamsViewStore} because a report shares nothing with the streams table
+ * but the project it is about: its only state is the window it reports on.
+ */
+export interface LogPeriodStore {
+  /** Returns the saved period for `project`, or `null` if none is stored. */
+  load(project: string): LogPeriod | null;
+  /** Persists `period` for `project`. The implementation may debounce the actual write. */
+  save(project: string, period: LogPeriod): void;
+}
+
+/**
+ * Coerces the raw `reportPeriods` blob from `data.json` into a map of validated
+ * periods — each entry runs through {@link sanitizeLogPeriod}, so a partial or
+ * hand-edited file loads cleanly instead of throwing.
+ */
+export function sanitizeStoredReportPeriods(raw: unknown): Record<string, LogPeriod> {
+  const out: Record<string, LogPeriod> = {};
+  if (raw && typeof raw === "object") {
+    for (const [project, value] of Object.entries(raw as Record<string, unknown>)) {
+      out[project] = sanitizeLogPeriod(value);
     }
   }
   return out;

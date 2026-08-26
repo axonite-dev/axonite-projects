@@ -1,37 +1,18 @@
-import {
-  App,
-  Component,
-  MarkdownRenderer,
-  Notice,
-  SearchComponent,
-  setIcon,
-  setTooltip,
-  TFile,
-} from "obsidian";
-import { ProjectsRepository, RootFolderMissingError } from "@/repository";
+import { App, Component, SearchComponent, setIcon, setTooltip } from "obsidian";
+import { RootFolderMissingError } from "@/repository";
 import { openStreamsFilterPopup } from "@/StreamsFilterPopup";
 import { highlightActiveStreamRow, renderStreamsTable } from "@/StreamsTableView";
-import { renderStreamsLogs, StreamLogGroup, streamLogsToMarkdown } from "@/StreamsLogsView";
 import {
   applyStreamsFilter,
   createDefaultStreamsViewState,
   distinctProjects,
   filterByProject,
   filterBySearch,
-  filterLogEntriesByPeriod,
-  isLogPeriodActive,
   isStreamsFilterActive,
   StreamRow,
-  StreamsViewKind,
   StreamsViewState,
 } from "@/streamsView";
 import { StreamsViewStore } from "@/streamViewStore";
-
-/** View kinds offered by the toolbar switcher, in display order. */
-const VIEW_OPTIONS: { kind: StreamsViewKind; label: string; icon: string }[] = [
-  { kind: "table", label: "Таблица", icon: "table" },
-  { kind: "logs", label: "Логи", icon: "scroll-text" },
-];
 
 /** A live streams widget the plugin redraws when the vault's streams change. */
 export interface StreamsRefreshTarget {
@@ -62,7 +43,7 @@ export interface StreamsScope {
 export interface StreamsWidgetOptions {
   /** Element the widget owns and redraws (emptied on every render). */
   containerEl: HTMLElement;
-  /** Component owning the async `MarkdownRenderer` children of the logs view. */
+  /** Component the widget hangs its workspace event listeners on. */
   component: Component;
   /**
    * Resolves what this render shows.
@@ -72,8 +53,8 @@ export interface StreamsWidgetOptions {
    */
   collectScope: () => StreamsScope;
   /**
-   * Vault path links and rendered Markdown resolve against, given the currently
-   * selected project (`null` = no single project selected).
+   * Vault path the table's links resolve against, given the currently selected
+   * project (`null` = no single project selected).
    */
   sourcePath: (project: string | null) => string;
   /** Key of the persisted view state in `data.json`, or `null` to skip persistence. */
@@ -81,17 +62,12 @@ export interface StreamsWidgetOptions {
   store: StreamsViewStore;
   projectSelector: ProjectSelectorMode;
   /**
-   * Compact toolbar for narrow hosts (the sidebar tab): the view switcher drops its
-   * labels and keeps only tooltipped icons, so the row fits a ~280px leaf.
+   * Compact toolbar for narrow hosts (the sidebar tab): tighter gaps, and the row
+   * wraps instead of overflowing a ~280px leaf.
    */
   compact?: boolean;
   /** Extra classes on the widget root (state modifiers such as `is-sidebar`). */
   rootClasses?: string[];
-  /**
-   * Class added to each rendered log-entry body. Hosts outside a Markdown view pass
-   * `"markdown-rendered"` so Obsidian's Markdown styles still apply.
-   */
-  markdownHostClass?: string;
   /** Host-specific wording of the empty states. */
   hints?: {
     /** Shown when {@link collectScope} returns `rows: null`. */
@@ -102,10 +78,9 @@ export interface StreamsWidgetOptions {
 }
 
 /**
- * The streams widget: a sortable, filterable table (or change-log list) of streams,
- * with a toolbar carrying the view switcher, the project selector, the priority-group
- * and filter buttons, and a live search. It owns the view state and redraws in place;
- * the host calls {@link refresh} when the vault's streams change.
+ * The streams widget: a filterable table of streams, with a toolbar carrying the
+ * project selector, the filter button and a live search. It owns the view state and
+ * redraws in place; the host calls {@link refresh} when the vault's streams change.
  *
  * Host-agnostic on purpose — {@link StreamsWidgetOptions} carries everything that
  * differs between its two adapters: `ProjectStreamsBlock` (an `axonite-projects-streams`
@@ -117,25 +92,13 @@ export class StreamsWidget implements StreamsRefreshTarget {
   private scoped: StreamRow[] = [];
   /** Rows left after the project narrowing of the last content draw — picks the empty message. */
   private inProjectCount = 0;
-  /** The content container (table or "no matches" hint), redrawn on search/sort. */
+  /** The content container (table or "no matches" hint), redrawn on search/filter. */
   private contentEl: HTMLElement | null = null;
   /** Closes the open filter popup, or `null` when none is open. */
   private closePopup: (() => void) | null = null;
-  /**
-   * Log groups from the last logs-view render (sorted as shown) — the source the
-   * copy button serializes. Empty whenever the logs view is not the active draw.
-   */
-  private logGroups: StreamLogGroup[] = [];
-  /**
-   * Monotonic token discriminating logs renders: a fetch reads each stream's
-   * body asynchronously, so a later render (sort/filter/refresh) bumps this to
-   * make stale fetches discard their result instead of overwriting the view.
-   */
-  private logsRenderToken = 0;
 
   constructor(
     private readonly app: App,
-    private readonly repository: ProjectsRepository,
     private readonly options: StreamsWidgetOptions,
   ) {}
 
@@ -228,9 +191,6 @@ export class StreamsWidget implements StreamsRefreshTarget {
     const content = this.contentEl;
     if (!content) return;
     content.empty();
-    // Any in-flight logs fetch is now stale; bump the token so it discards itself.
-    this.logsRenderToken++;
-    this.logGroups = [];
 
     const inProject = filterByProject(this.scoped, this.state.projectFilter);
     this.inProjectCount = inProject.length;
@@ -239,22 +199,14 @@ export class StreamsWidget implements StreamsRefreshTarget {
       this.state.filter,
     );
 
-    // Table view without a log-period filter renders straight from the metadata
-    // cache — no disk reads. Any other case (logs view, or a log-period filter in
-    // either view) needs each stream's change-log entries, fetched asynchronously.
-    if (this.state.view === "table" && !isLogPeriodActive(this.state.filter)) {
-      if (filtered.length === 0) {
-        this.renderNoMatches(content);
-        return;
-      }
-      renderStreamsTable(content, filtered, {
-        onOpenStream: (path) => this.openStream(path),
-      });
-      this.highlightActiveStream();
+    if (filtered.length === 0) {
+      this.renderNoMatches(content);
       return;
     }
-
-    void this.renderWithLogs(content, filtered);
+    renderStreamsTable(content, filtered, {
+      onOpenStream: (path) => this.openStream(path),
+    });
+    this.highlightActiveStream();
   }
 
   /** Re-applies the active-stream highlight to the currently rendered table, if any. */
@@ -279,135 +231,16 @@ export class StreamsWidget implements StreamsRefreshTarget {
   }
 
   /**
-   * Renders any view that needs change-log entries: reads each filtered stream's
-   * log from disk (entries are not in the metadata cache), keeps only the entries
-   * within the log period, then draws the active view. When the log period is set,
-   * a stream qualifies only if it has a matching entry, so empty groups are dropped
-   * for both the table and the logs list. Guarded by {@link logsRenderToken} so a
-   * redraw started while this fetch is in flight wins — a superseded fetch returns
-   * without touching the DOM or state.
-   */
-  private async renderWithLogs(content: HTMLElement, rows: StreamRow[]): Promise<void> {
-    const token = this.logsRenderToken;
-    const groups = await this.collectLogGroups(rows);
-    if (token !== this.logsRenderToken || this.contentEl !== content) return;
-    // A log-period filter narrows the set to streams that actually logged in the
-    // window; without it, every in-scope stream stays (the logs list omits empty
-    // ones itself, the table shows them regardless).
-    const visible = isLogPeriodActive(this.state.filter)
-      ? groups.filter((group) => group.entries.length > 0)
-      : groups;
-    this.logGroups = visible;
-    content.empty();
-    if (visible.length === 0) {
-      this.renderNoMatches(content);
-      return;
-    }
-    if (this.state.view === "table") {
-      renderStreamsTable(
-        content,
-        visible.map((group) => group.row),
-        {
-          onOpenStream: (path) => this.openStream(path),
-        },
-      );
-      this.highlightActiveStream();
-      return;
-    }
-    renderStreamsLogs(content, visible, {
-      onOpenStream: (path) => this.openStream(path),
-      renderMarkdown: (el, markdown) => {
-        const { markdownHostClass } = this.options;
-        if (markdownHostClass) el.addClass(markdownHostClass);
-        void MarkdownRenderer.render(
-          this.app,
-          markdown,
-          el,
-          this.options.sourcePath(this.state.projectFilter),
-          this.options.component,
-        );
-      },
-    });
-  }
-
-  /**
-   * Pairs each row with its stream note's change-log entries (read from disk),
-   * keeping only the entries inside the filter's log period — the authoritative
-   * "logs made in this window" selection.
-   */
-  private async collectLogGroups(rows: StreamRow[]): Promise<StreamLogGroup[]> {
-    const { logFrom, logTo } = this.state.filter;
-    const groups: StreamLogGroup[] = [];
-    for (const row of rows) {
-      const file = this.app.vault.getAbstractFileByPath(row.path);
-      const entries = file instanceof TFile ? await this.repository.readLogEntries(file) : [];
-      groups.push({ row, entries: filterLogEntriesByPeriod(entries, logFrom, logTo) });
-    }
-    return groups;
-  }
-
-  /**
-   * Renders the common toolbar. Layout, left to right: view switcher, the project
-   * filter (filter mode only), then — pushed to the far right via the action
-   * cluster's `margin-left: auto` (so the gap sits in the middle) — the group and
-   * filter buttons and the search field.
+   * Renders the common toolbar. Layout, left to right: the project filter (filter mode
+   * only), then — pushed to the far right by the search field's `margin-left: auto`
+   * (so the gap sits in the middle) — the search field and the filter button.
    */
   private renderToolbar(el: HTMLElement, projects: string[]): void {
     const toolbar = el.createDiv({ cls: "axonite-projects-streams-toolbar" });
 
-    const views = toolbar.createDiv({ cls: "axonite-projects-streams-views" });
-    for (const option of VIEW_OPTIONS) {
-      const button = views.createEl("button", { cls: "axonite-projects-streams-view-btn" });
-      button.type = "button";
-      if (option.kind === this.state.view) button.addClass("is-active");
-      setIcon(button.createSpan(), option.icon);
-      // Compact hosts keep the icon only — the label moves into the tooltip.
-      if (this.options.compact) {
-        setTooltip(button, option.label);
-        button.setAttribute("aria-label", option.label);
-      } else {
-        button.createSpan({ text: option.label });
-      }
-      button.addEventListener("click", () => {
-        this.state.view = option.kind;
-        this.persist();
-        this.render();
-      });
-    }
-
     if (this.options.projectSelector === "filter") this.renderProjectFilter(toolbar, projects);
-    // Group + filter buttons sit tight together in their own flex cluster, which the
-    // `margin-left: auto` pushes to the right; the search field trails it.
-    const actions = toolbar.createDiv({ cls: "axonite-projects-streams-actions" });
-    if (this.state.view === "logs") this.renderCopyButton(actions);
-    this.renderFilterButton(actions);
     this.renderSearch(toolbar);
-  }
-
-  /**
-   * Copy-to-clipboard button, shown only in the logs view: serializes the current
-   * (filtered, sorted) log groups to Markdown and writes them to the clipboard,
-   * flashing a check icon on success. Logs are fetched asynchronously, so the
-   * button reflects whatever {@link logGroups} held at click time.
-   */
-  private renderCopyButton(toolbar: HTMLElement): void {
-    const button = toolbar.createEl("button", { cls: "axonite-projects-streams-copy-btn" });
-    button.type = "button";
-    const icon = button.createSpan();
-    setIcon(icon, "clipboard-copy");
-    setTooltip(button, "Скопировать логи");
-    button.setAttribute("aria-label", "Скопировать логи");
-    button.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(streamLogsToMarkdown(this.logGroups));
-        new Notice("Логи скопированы в буфер обмена");
-        setIcon(icon, "check");
-        window.setTimeout(() => setIcon(icon, "clipboard-copy"), 1500);
-      } catch (error) {
-        console.error("Axonite Projects: не удалось скопировать логи", error);
-        new Notice("Не удалось скопировать логи");
-      }
-    });
+    this.renderFilterButton(toolbar);
   }
 
   /** Multi-project scope only: a dropdown to narrow the table to one project. */
@@ -451,13 +284,24 @@ export class StreamsWidget implements StreamsRefreshTarget {
     });
   }
 
-  /** Filter button: toggles the popup; lit with the active color when a filter is set. */
+  /**
+   * Filter button, rightmost in the toolbar: toggles the popup. Obsidian's flat
+   * `clickable-icon` — no frame until hover, so the toolbar stays quiet. A set filter
+   * is marked by a dot in the corner (the `is-filtered` rule in `styles.css`); the
+   * state class is deliberately **not** `is-active`, which themes style as a filled
+   * toggle. The dot is purely visual, so the state is spelled out in the label too.
+   */
   private renderFilterButton(toolbar: HTMLElement): void {
-    const button = toolbar.createEl("button", { cls: "axonite-projects-streams-filter-btn" });
+    const button = toolbar.createEl("button", {
+      cls: "clickable-icon axonite-projects-streams-filter-btn",
+    });
     button.type = "button";
-    button.setAttribute("aria-label", "Фильтр");
-    setIcon(button.createSpan(), "filter");
-    button.toggleClass("is-active", isStreamsFilterActive(this.state.filter));
+    const active = isStreamsFilterActive(this.state.filter);
+    const label = active ? "Фильтр (настроен)" : "Фильтр";
+    setTooltip(button, label);
+    button.setAttribute("aria-label", label);
+    setIcon(button, "filter");
+    button.toggleClass("is-filtered", active);
     button.addEventListener("click", () => this.toggleFilterPopup(button));
   }
 

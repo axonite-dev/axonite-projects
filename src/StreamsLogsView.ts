@@ -16,14 +16,15 @@ export interface StreamLogGroup {
   entries: LogEntry[];
 }
 
-/** Interactions the logs view delegates back to its host (the streams block). */
+/** Interactions the logs view delegates back to its host (the project report page). */
 export interface StreamsLogsHandlers {
   /** A stream heading was activated — open the stream note at `path`. */
   onOpenStream: (path: string) => void;
   /**
    * Renders `markdown` (an entry's body) into `el` — the host wires this to
    * Obsidian's `MarkdownRenderer` so links, lists, and formatting display the
-   * same as in the note. Keeps this view free of an `App`/`Component` dependency.
+   * same as in the note. Keeps this view free of an `App`/`Component` dependency
+   * (the disk reads it needs live in `streamLogs.ts` for the same reason).
    */
   renderMarkdown: (el: HTMLElement, markdown: string) => void;
 }
@@ -98,6 +99,16 @@ export function renderStreamsLogs(
   }
 }
 
+/** Tweaks to the clipboard serialization (see {@link streamLogsToMarkdown}). */
+export interface StreamLogsMarkdownOptions {
+  /**
+   * Text of a group's heading line, `row.title` by default. The report page passes
+   * a linker here so a copied report carries links to the stream notes instead of
+   * bare titles; the heading level (`##`) stays either way.
+   */
+  heading?: (row: StreamRow) => string;
+}
+
 /**
  * Renders `groups` as Markdown for the clipboard: each stream as a `## <title>`
  * heading followed by its entries (a timestamp line and its text, blank line
@@ -105,7 +116,11 @@ export function renderStreamsLogs(
  * shows, including the priority grouping/sort order and the omission of streams
  * with no log entries, so a copy matches the on-screen list.
  */
-export function streamLogsToMarkdown(groups: StreamLogGroup[]): string {
+export function streamLogsToMarkdown(
+  groups: StreamLogGroup[],
+  options: StreamLogsMarkdownOptions = {},
+): string {
+  const heading = options.heading ?? ((row: StreamRow) => row.title);
   return sortLogGroups(groups)
     .filter((group) => group.entries.length > 0)
     .map((group) => {
@@ -114,7 +129,7 @@ export function streamLogsToMarkdown(groups: StreamLogGroup[]): string {
           entry.text.length > 0 ? `${entry.timestamp}\n${entry.text}` : entry.timestamp,
         )
         .join("\n\n");
-      return `## ${group.row.title}\n\n${body}`;
+      return `## ${heading(group.row)}\n\n${body}`;
     })
     .join("\n\n");
 }

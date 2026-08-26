@@ -44,9 +44,16 @@ import {
   PROJECT_STREAMS_VIEW_TYPE,
   ProjectStreamsView,
 } from "@/ProjectStreamsView";
+import { PROJECT_REPORT_VIEW_TYPE, ProjectReportView } from "@/ProjectReportView";
 import { openProjectsMenuPopup } from "@/ProjectsMenuPopup";
-import { cloneStreamsViewState, StreamsViewState } from "@/streamsView";
-import { sanitizeStoredStreamViews, StreamsViewStore } from "@/streamViewStore";
+import { cloneStreamsViewState, LogPeriod, StreamsViewState } from "@/streamsView";
+import {
+  LEGACY_REPORT_VIEW_ID_PREFIX,
+  LogPeriodStore,
+  sanitizeStoredReportPeriods,
+  sanitizeStoredStreamViews,
+  StreamsViewStore,
+} from "@/streamViewStore";
 import { migrateAviasalesStreams } from "@/MigrateAviasalesStreams";
 
 /**
@@ -57,6 +64,8 @@ import { migrateAviasalesStreams } from "@/MigrateAviasalesStreams";
 interface PersistedData {
   settings: AxoniteProjectsSettings;
   streamViews: Record<string, StreamsViewState>;
+  /** The window each project's report page covers, keyed by project name. */
+  reportPeriods: Record<string, LogPeriod>;
   /** Projects whose streams tab was open when the workspace was last touched. */
   openProjectTabs: string[];
 }
@@ -84,6 +93,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
   private closeProjectsMenu: (() => void) | null = null;
   /** Persisted streams-view state per block id; loaded from / saved to `data.json`. */
   private streamViews: Record<string, StreamsViewState> = {};
+  /** Persisted report period per project; loaded from / saved to `data.json`. */
+  private reportPeriods: Record<string, LogPeriod> = {};
   /** Projects whose streams tab is open — persisted so a restart re-creates them. */
   private openProjectTabs: string[] = [];
   /** Set in `onunload`: the tab teardown it triggers must not erase the saved list. */
@@ -233,6 +244,13 @@ export default class AxoniteProjectsPlugin extends Plugin {
       PROJECT_STREAMS_VIEW_TYPE,
       (leaf) => new ProjectStreamsView(leaf, this.repository, this.streamViewStore, registerHost),
     );
+    // Страница отчётов проекта — центральная вкладка, её открывает меню «⋯» в
+    // заголовке панели стримов. Список открытых отчётов не храним: центральные листы
+    // Obsidian восстанавливает сам (спецобработка ниже нужна листам сайдбара).
+    this.registerView(
+      PROJECT_REPORT_VIEW_TYPE,
+      (leaf) => new ProjectReportView(leaf, this.repository, this.reportPeriodStore, registerHost),
+    );
     // Вкладки проектов, открытые в прошлой сессии, восстанавливаются сами: Obsidian
     // хранит листы боковой панели в своём `workspace.json`, но вкладки плагина
     // переживают перезапуск не всегда (лист исчезает, если при восстановлении тип
@@ -315,6 +333,12 @@ export default class AxoniteProjectsPlugin extends Plugin {
       const data = raw as unknown as PersistedData;
       this.settings = { ...DEFAULT_SETTINGS, ...data.settings };
       this.streamViews = sanitizeStoredStreamViews(data.streamViews);
+      // Периоды отчётов какое-то время жили в `streamViews` под ключами `axp-report:` —
+      // теперь у них своя карта, а осевшие записи выбрасываем (перезапись ниже).
+      for (const id of Object.keys(this.streamViews)) {
+        if (id.startsWith(LEGACY_REPORT_VIEW_ID_PREFIX)) delete this.streamViews[id];
+      }
+      this.reportPeriods = sanitizeStoredReportPeriods(data.reportPeriods);
       this.openProjectTabs = sanitizeOpenProjectTabs(data.openProjectTabs);
       // Sanitizing drops fields the current schema no longer has (`sortBy`/`sortDir`
       // of the removed date column, say). Rewrite the file when that actually changed
@@ -328,6 +352,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       // it migrates to the nested shape on the next save.
       this.settings = { ...DEFAULT_SETTINGS, ...(raw ?? {}) };
       this.streamViews = {};
+      this.reportPeriods = {};
       this.openProjectTabs = [];
     }
   }
@@ -341,6 +366,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
     const data: PersistedData = {
       settings: this.settings,
       streamViews: this.streamViews,
+      reportPeriods: this.reportPeriods,
       openProjectTabs: this.openProjectTabs,
     };
     await this.saveData(data);
@@ -355,6 +381,20 @@ export default class AxoniteProjectsPlugin extends Plugin {
       },
       save: (id, state) => {
         this.streamViews[id] = cloneStreamsViewState(state);
+        this.persistStreamViews();
+      },
+    };
+  }
+
+  /** Backs the report pages' {@link LogPeriodStore} with the `data.json` map. */
+  private get reportPeriodStore(): LogPeriodStore {
+    return {
+      load: (project) => {
+        const saved = this.reportPeriods[project];
+        return saved ? { ...saved } : null;
+      },
+      save: (project, period) => {
+        this.reportPeriods[project] = { ...period };
         this.persistStreamViews();
       },
     };

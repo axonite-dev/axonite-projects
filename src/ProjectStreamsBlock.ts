@@ -85,7 +85,7 @@ export class ProjectStreamsBlock extends MarkdownRenderChild implements StreamsR
   }
 
   onload(): void {
-    this.widget = new StreamsWidget(this.app, this.repository, {
+    this.widget = new StreamsWidget(this.app, {
       containerEl: this.containerEl,
       component: this,
       collectScope: () => ({ rows: this.collectRows() }),

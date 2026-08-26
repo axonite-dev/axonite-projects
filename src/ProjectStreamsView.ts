@@ -1,4 +1,13 @@
-import { ItemView, ViewStateResult, Workspace, WorkspaceLeaf } from "obsidian";
+import {
+  ItemView,
+  Menu,
+  setIcon,
+  setTooltip,
+  ViewStateResult,
+  Workspace,
+  WorkspaceLeaf,
+} from "obsidian";
+import { openProjectReportTab, PROJECT_REPORT_ICON } from "@/ProjectReportView";
 import { PROJECT_BASE_ICON, projectIconId, renderProjectIcon } from "@/projectIcon";
 import { ProjectsRepository } from "@/repository";
 import { streamToRow } from "@/streamsView";
@@ -143,7 +152,21 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
       const newLeaf = event.metaKey || event.ctrlKey;
       void this.app.workspace.openLinkText(this.notePath, "", newLeaf);
     });
-    this.widget = new StreamsWidget(this.app, this.repository, {
+    // «⋯» справа от названия — меню второстепенных действий панели, как на странице
+    // стрима (см. `StreamStatusPanel.openMoreMenu`).
+    const more = title.createEl("button", {
+      cls: "clickable-icon axonite-projects-panel-title-more",
+    });
+    more.type = "button";
+    setIcon(more, "more-horizontal");
+    setTooltip(more, "Дополнительные действия");
+    more.setAttribute("aria-label", "Дополнительные действия");
+    more.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.openMoreMenu(more);
+    });
+    this.widget = new StreamsWidget(this.app, {
       containerEl: this.contentEl.createDiv(),
       component: this,
       collectScope: () => this.collectScope(),
@@ -153,14 +176,31 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
       projectSelector: "none",
       compact: true,
       rootClasses: ["is-sidebar"],
-      // Outside a Markdown view Obsidian's Markdown styles are not in the cascade,
-      // so rendered log bodies have to bring the class themselves.
-      markdownHostClass: "markdown-rendered",
       hints: {
         unscoped: `Проект «${this.projectName}» не найден.`,
       },
     });
     this.widget.mount();
+  }
+
+  /**
+   * Opens the panel's secondary-actions menu under the "⋯" button. Its one item,
+   * «Отчёты», opens (or reveals) this project's report page — the logs list with its
+   * own period filter and a copy button (see {@link openProjectReportTab}).
+   */
+  private openMoreMenu(anchor: HTMLElement): void {
+    const menu = new Menu();
+    // Force the DOM menu: the native macOS menu can't render custom Lucide icons, so
+    // the item's icon would silently not show (same as the stream panel's menus).
+    menu.setUseNativeMenu(false);
+    menu.addItem((item) =>
+      item
+        .setTitle("Отчёты")
+        .setIcon(PROJECT_REPORT_ICON)
+        .onClick(() => void openProjectReportTab(this.app.workspace, this.projectName)),
+    );
+    const rect = anchor.getBoundingClientRect();
+    menu.showAtPosition({ x: rect.left, y: rect.bottom });
   }
 
   /**

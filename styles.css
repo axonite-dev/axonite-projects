@@ -244,7 +244,9 @@
   flex: 1 1 auto;
 }
 
-/* "More" button, rightmost in the panel: icon-only "⋯" opening secondary actions. */
+/* "More" button, rightmost in the panel: icon-only "⋯" opening secondary actions.
+   Framed like the status/priority buttons it stands among in the stream note's panel;
+   the streams tab's header uses a flat `clickable-icon` instead (see below). */
 .axonite-projects-more-btn {
   display: inline-flex;
   align-items: center;
@@ -462,64 +464,32 @@
   margin-bottom: var(--size-4-2);
 }
 
-.axonite-projects-streams-views {
-  display: inline-flex;
-  gap: var(--size-4-1);
-}
-
-.axonite-projects-streams-view-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--size-4-1);
-  padding: var(--size-4-1) var(--size-4-2);
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-s);
-  background-color: var(--interactive-normal);
-  box-shadow: none;
-  color: var(--text-muted);
-  font-size: var(--font-ui-small);
-  line-height: 1.2;
-  cursor: pointer;
-}
-
-.axonite-projects-streams-view-btn:hover {
-  background-color: var(--interactive-hover);
-}
-
-.axonite-projects-streams-view-btn.is-active {
-  background-color: var(--interactive-accent);
-  color: var(--text-on-accent);
-}
-
-.axonite-projects-streams-view-btn .svg-icon {
-  width: var(--icon-s);
-  height: var(--icon-s);
-}
-
 /*
  * Toolbar search field: это стандартный `SearchComponent` Obsidian — «пилюля»,
  * лупа, фокус и кнопка очистки берутся из темы; здесь только поведение в тулбаре.
+ * `margin-left: auto` уводит поиск и следующую за ним кнопку фильтра к правому краю,
+ * оставляя щель посередине — слева остаётся только выбор проекта.
  */
 .axonite-projects-streams-search {
   flex: 0 1 auto;
   min-width: 0;
-}
-
-/*
- * Right-hand action cluster: the group toggle and filter button sit tight together
- * (the small gap mirrors the view switcher), pushed to the corner by `margin-left: auto`.
- */
-.axonite-projects-streams-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--size-4-1);
   margin-left: auto;
 }
 
-/* Toolbar icon buttons: the copy and filter buttons share one look. */
-.axonite-projects-streams-copy-btn,
+/*
+ * Кнопка фильтра — штатный `clickable-icon` Obsidian: рамки и фона нет, пока на неё
+ * не наведут (так же выглядят кнопки в `.view-actions` и заголовках панелей самого
+ * приложения). Здесь остаётся только то, чего у него нет: размер глифа (как у Obsidian —
+ * через `--icon-size`, а не жёстким width у svg) и `position` для точки-метки ниже.
+ */
 .axonite-projects-streams-filter-btn {
   position: relative;
+  --icon-size: var(--icon-s);
+}
+
+/* Кнопка копирования отчёта, наоборот, остаётся обведённой: это главное действие
+   своей панели, а не иконка в тулбаре. */
+.axonite-projects-report-copy-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -532,19 +502,33 @@
   cursor: pointer;
 }
 
-.axonite-projects-streams-copy-btn:hover,
-.axonite-projects-streams-filter-btn:hover {
+.axonite-projects-report-copy-btn:hover {
   background-color: var(--interactive-hover);
   color: var(--text-normal);
 }
 
-.axonite-projects-streams-filter-btn.is-active {
+/*
+ * Настроенный фильтр помечается «пимпой» в углу кнопки, а не заливкой: залитая
+ * акцентом кнопка читалась как включённый тумблер, хотя фильтр — это состояние
+ * попапа. Ближайший штатный аналог в Obsidian — бейдж `.flair.mod-pop` у секций
+ * тулбара Bases («Filter 2»); считать тут нечего, поэтому от бейджа остаётся точка,
+ * а цвет берём тот же, что и у `.flair.mod-pop`.
+ */
+.axonite-projects-streams-filter-btn.is-filtered::after {
+  content: "";
+  position: absolute;
+  /* Точка висит на правом-верхнем углу кнопки, чуть выходя за него: у плоского
+     `clickable-icon` внутренних отступов (--size-2-2/--size-2-3) на точку не хватает,
+     она легла бы на глиф. Обрезать её нечему — у тулбара свои отступы. */
+  top: -2px;
+  inset-inline-end: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
   background-color: var(--interactive-accent);
-  color: var(--text-on-accent);
 }
 
-.axonite-projects-streams-copy-btn .svg-icon,
-.axonite-projects-streams-filter-btn .svg-icon {
+.axonite-projects-report-copy-btn .svg-icon {
   width: var(--icon-s);
   height: var(--icon-s);
 }
@@ -631,18 +615,6 @@
 
 .axonite-projects-streams-filter-range-sep {
   color: var(--text-muted);
-}
-
-.axonite-projects-streams-filter-quick {
-  align-self: flex-start;
-  font-size: var(--font-smallest);
-  color: var(--text-muted);
-  text-decoration: underline dotted;
-  cursor: pointer;
-}
-
-.axonite-projects-streams-filter-quick:hover {
-  color: var(--text-normal);
 }
 
 .axonite-projects-streams-filter-footer {
@@ -887,31 +859,23 @@
 }
 
 /*
- * Компактный тулбар: переключатель вида — только иконки (подпись ушла в тултип),
- * поиск сжимается первым. `flex-wrap` — страховка: на совсем узкой панели строка
- * переносится, а не расползается.
+ * Компактный тулбар: поиск сжимается первым. `flex-wrap` — страховка: на совсем
+ * узкой панели строка переносится, а не расползается.
  */
 .axonite-projects-streams.is-compact .axonite-projects-streams-toolbar {
   flex-wrap: wrap;
   gap: var(--size-4-1);
 }
 
-.axonite-projects-streams.is-compact .axonite-projects-streams-view-btn {
-  padding: var(--size-4-1);
-}
-
 /*
- * Авто-отступ кластера действий здесь отменён: он забирает свободное место
- * раньше, чем срабатывает `flex-grow`, и поиск остался бы шириной в `flex-basis`
- * с пустой дырой посередине — всё упаковано слева.
+ * Авто-отступ поиска здесь отменён: он забирает свободное место раньше, чем
+ * срабатывает `flex-grow`, и поле осталось бы шириной в `flex-basis` с пустой
+ * дырой слева. В узкой панели поиск, наоборот, растягивается на всё свободное.
  */
-.axonite-projects-streams.is-compact .axonite-projects-streams-actions {
-  margin-left: 0;
-}
-
 .axonite-projects-streams.is-compact .axonite-projects-streams-search {
   flex: 1 1 60px;
   min-width: 60px;
+  margin-left: 0;
 }
 
 .axonite-projects-streams.is-compact .axonite-projects-streams-search input {
@@ -1056,6 +1020,8 @@
  * сняты, подчёркивание возвращается на ховере.
  */
 .axonite-projects-panel-title-name {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1067,6 +1033,18 @@
 .axonite-projects-panel-title-name:hover {
   color: var(--text-normal);
   text-decoration: underline;
+}
+
+/*
+ * «⋯» в заголовке панели — штатный `clickable-icon`: без рамки и фона, фон появляется
+ * на ховере. Заголовок задаёт свой размер шрифта, поэтому размер глифа фиксируем явно
+ * (по-обсидиановски, через `--icon-size`). Свои отступы правим не надо: кнопка фильтра
+ * в тулбаре ниже — такой же `clickable-icon` с тем же отступом от края панели, так что
+ * глифы выстраиваются в одну вертикаль сами.
+ */
+.axonite-projects-panel-title-more {
+  --icon-size: var(--icon-s);
+  flex: 0 0 auto;
 }
 
 /*
@@ -1110,6 +1088,86 @@
 }
 
 .workspace-leaf-content[data-type="axonite-project-streams"] .axonite-projects-streams-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/*
+ * Страница отчётов проекта (вкладка `axonite-project-report`): блок фильтров прижат
+ * к верху, прокручивается только сам отчёт. Как и у вкладки стримов, `min-height: 0`
+ * обязателен на каждом уровне — без него flex-элемент не даёт себя сжать ниже
+ * содержимого и прокрутка появляется у всей вкладки.
+ */
+.workspace-leaf-content[data-type="axonite-project-report"] .view-content {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/*
+ * Блок фильтров: одна строка — подпись, границы периода, быстрые кнопки и кнопка
+ * копирования у правого края. Отчёркнут снизу; на узкой вкладке строка переносится,
+ * а не расползается.
+ */
+.axonite-projects-report-filters {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--size-4-2);
+  padding-bottom: var(--size-4-3);
+  margin-bottom: var(--size-4-3);
+  border-bottom: 1px solid var(--background-modifier-border);
+  font-size: var(--font-ui-small);
+}
+
+.axonite-projects-report-filters-label {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-medium);
+}
+
+/* Границы периода не растягиваются на всю строку — им хватает своей ширины. */
+.axonite-projects-report-filters .axonite-projects-streams-filter-range {
+  flex: 0 0 auto;
+}
+
+.axonite-projects-report-filters .axonite-projects-streams-filter-date {
+  flex: 0 0 auto;
+  width: auto;
+}
+
+/* Быстрые периоды: плоские кнопки-ссылки, тише кнопок-иконок тулбара. */
+.axonite-projects-report-quick {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+}
+
+.axonite-projects-report-quick-btn {
+  padding: var(--size-4-1) var(--size-4-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-s);
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  cursor: pointer;
+}
+
+.axonite-projects-report-quick-btn:hover {
+  background-color: var(--interactive-hover);
+  color: var(--text-normal);
+}
+
+/* Кнопка копирования уходит к правому краю блока фильтров. */
+.axonite-projects-report-copy-btn {
+  margin-left: auto;
+}
+
+.axonite-projects-report-content {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
