@@ -183,25 +183,53 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
 }
 
 /**
+ * The project a streams-tab leaf shows. Reads the live view when it is built, and
+ * falls back to the leaf's persisted state — during a workspace restore the view
+ * may still be deferred, and then only the state blob knows the project.
+ */
+export function projectOfLeaf(leaf: WorkspaceLeaf): string {
+  const view = leaf.view;
+  if (view instanceof ProjectStreamsView && view.project.length > 0) return view.project;
+  return readState(leaf.getViewState().state);
+}
+
+/** Projects that currently have a streams tab, in the order their leaves sit in. */
+export function openProjectStreamsTabs(workspace: Workspace): string[] {
+  return workspace
+    .getLeavesOfType(PROJECT_STREAMS_VIEW_TYPE)
+    .map((leaf) => projectOfLeaf(leaf))
+    .filter((project) => project.length > 0);
+}
+
+/**
  * Opens `project`'s streams tab in the left sidebar, or reveals the one already
  * open for it — so the projects menu never spawns a second tab for the same
  * project. The tab is a sidebar leaf on purpose: the streams list sits next to the
  * notes the user opens from it, instead of taking over the editor area.
+ *
+ * `reveal: false` opens the tab in the background without focusing it or unfolding
+ * the sidebar — how the session restore re-creates the tabs that were open last
+ * time, which must not steal the startup focus.
  */
-export async function openProjectStreamsTab(workspace: Workspace, project: string): Promise<void> {
+export async function openProjectStreamsTab(
+  workspace: Workspace,
+  project: string,
+  options: { reveal?: boolean } = {},
+): Promise<void> {
+  const reveal = options.reveal ?? true;
   const existing = workspace
     .getLeavesOfType(PROJECT_STREAMS_VIEW_TYPE)
-    .find((leaf) => (leaf.view as ProjectStreamsView).project === project);
+    .find((leaf) => projectOfLeaf(leaf) === project);
   if (existing) {
-    await workspace.revealLeaf(existing);
+    if (reveal) await workspace.revealLeaf(existing);
     return;
   }
   const leaf = workspace.getLeftLeaf(false);
   if (!leaf) return;
   await leaf.setViewState({
     type: PROJECT_STREAMS_VIEW_TYPE,
-    active: true,
+    active: reveal,
     state: { project } satisfies ProjectStreamsViewState,
   });
-  await workspace.revealLeaf(leaf);
+  if (reveal) await workspace.revealLeaf(leaf);
 }

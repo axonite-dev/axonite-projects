@@ -39,6 +39,7 @@ import {
 import { StreamsRefreshTarget } from "@/StreamsWidget";
 import {
   openProjectStreamsTab,
+  openProjectStreamsTabs,
   PROJECT_STREAMS_ICON,
   PROJECT_STREAMS_VIEW_TYPE,
   ProjectStreamsView,
@@ -56,6 +57,18 @@ import { migrateAviasalesStreams } from "@/MigrateAviasalesStreams";
 interface PersistedData {
   settings: AxoniteProjectsSettings;
   streamViews: Record<string, StreamsViewState>;
+  /** Projects whose streams tab was open when the workspace was last touched. */
+  openProjectTabs: string[];
+}
+
+/** Coerces the raw `openProjectTabs` blob into a clean, duplicate-free name list. */
+function sanitizeOpenProjectTabs(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  for (const value of raw) {
+    if (typeof value === "string" && value.length > 0) seen.add(value);
+  }
+  return [...seen];
 }
 
 /** Ribbon tooltip and header of the projects menu. */
@@ -71,6 +84,10 @@ export default class AxoniteProjectsPlugin extends Plugin {
   private closeProjectsMenu: (() => void) | null = null;
   /** Persisted streams-view state per block id; loaded from / saved to `data.json`. */
   private streamViews: Record<string, StreamsViewState> = {};
+  /** Projects whose streams tab is open — persisted so a restart re-creates them. */
+  private openProjectTabs: string[] = [];
+  /** Set in `onunload`: the tab teardown it triggers must not erase the saved list. */
+  private unloading = false;
   /** Coalesces the rapid saves of live filtering into one `data.json` write. */
   private readonly persistStreamViews = debounce(() => void this.savePersisted(), 500, true);
 
@@ -216,6 +233,11 @@ export default class AxoniteProjectsPlugin extends Plugin {
       PROJECT_STREAMS_VIEW_TYPE,
       (leaf) => new ProjectStreamsView(leaf, this.repository, this.streamViewStore, registerHost),
     );
+    // Вкладки проектов, открытые в прошлой сессии, восстанавливаются сами: Obsidian
+    // хранит листы боковой панели в своём `workspace.json`, но вкладки плагина
+    // переживают перезапуск не всегда (лист исчезает, если при восстановлении тип
+    // вью ещё не зарегистрирован), поэтому список проектов держим у себя.
+    this.app.workspace.onLayoutReady(() => void this.restoreProjectTabs());
     // The ribbon button is the only entry point of the projects menu; the command
     // opens the very same popup, anchored to that button.
     const ribbon = this.addRibbonIcon(PROJECT_STREAMS_ICON, PROJECTS_MENU_TITLE, () =>
@@ -251,11 +273,38 @@ export default class AxoniteProjectsPlugin extends Plugin {
     }
     this.closeProjectsMenu = openProjectsMenuPopup(anchor, this.repository, {
       onPick: (project) => void openProjectStreamsTab(this.app.workspace, project),
+      onCreate: () => this.openCreateProjectModal(),
       onClose: () => (this.closeProjectsMenu = null),
     });
   }
 
+  /**
+   * Re-opens the streams tabs of the projects saved in `data.json` (skipping any
+   * Obsidian already restored), then starts mirroring the open tabs back into it.
+   *
+   * Tracking starts only here, after the restore: a `layout-change` fired earlier —
+   * while the workspace still had no tabs — would otherwise persist an empty list
+   * and lose exactly what we are restoring.
+   */
+  private async restoreProjectTabs(): Promise<void> {
+    for (const project of this.openProjectTabs) {
+      await openProjectStreamsTab(this.app.workspace, project, { reveal: false });
+    }
+    this.registerEvent(this.app.workspace.on("layout-change", () => this.rememberProjectTabs()));
+    this.rememberProjectTabs();
+  }
+
+  /** Persists the currently open project tabs when that set actually changed. */
+  private rememberProjectTabs(): void {
+    if (this.unloading) return;
+    const open = openProjectStreamsTabs(this.app.workspace);
+    if (open.join("\n") === this.openProjectTabs.join("\n")) return;
+    this.openProjectTabs = open;
+    this.persistStreamViews();
+  }
+
   async onunload(): Promise<void> {
+    this.unloading = true;
     this.closeProjectsMenu?.();
     this.statusWatcher?.dispose();
   }
@@ -266,6 +315,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       const data = raw as unknown as PersistedData;
       this.settings = { ...DEFAULT_SETTINGS, ...data.settings };
       this.streamViews = sanitizeStoredStreamViews(data.streamViews);
+      this.openProjectTabs = sanitizeOpenProjectTabs(data.openProjectTabs);
       // Sanitizing drops fields the current schema no longer has (`sortBy`/`sortDir`
       // of the removed date column, say). Rewrite the file when that actually changed
       // something, so stale keys go away instead of lingering until the next toolbar
@@ -278,6 +328,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       // it migrates to the nested shape on the next save.
       this.settings = { ...DEFAULT_SETTINGS, ...(raw ?? {}) };
       this.streamViews = {};
+      this.openProjectTabs = [];
     }
   }
 
@@ -287,7 +338,11 @@ export default class AxoniteProjectsPlugin extends Plugin {
 
   /** Writes the whole `data.json` blob (settings + persisted view state). */
   private async savePersisted(): Promise<void> {
-    const data: PersistedData = { settings: this.settings, streamViews: this.streamViews };
+    const data: PersistedData = {
+      settings: this.settings,
+      streamViews: this.streamViews,
+      openProjectTabs: this.openProjectTabs,
+    };
     await this.saveData(data);
   }
 

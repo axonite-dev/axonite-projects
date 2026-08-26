@@ -866,6 +866,16 @@
 }
 
 /*
+ * Подсказка вместо списка (стримов нет / корень не настроен) — единственный случай,
+ * когда у виджета нет тулбара, а с ним и верхнего отступа: возвращаем его, иначе
+ * рамка подсказки липнет к заголовку панели. Только прямой потомок: подсказка
+ * «ничего не найдено» лежит внутри контента, под тулбаром, и отступ уже имеет.
+ */
+.axonite-projects-streams.is-sidebar > .axonite-projects-streams-hint {
+  margin-top: var(--size-4-2);
+}
+
+/*
  * Тулбар остаётся вверху: прокручивается только список, кнопки и поиск остаются на
  * месте. Фон непрозрачный — иначе строки просвечивали бы сквозь него.
  */
@@ -979,6 +989,31 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* Футер меню проектов с кнопкой «+» — повторяет футер поповера типов стримов. */
+.axonite-projects-menu-footer {
+  display: flex;
+  gap: var(--size-4-1);
+  margin-top: var(--size-4-1);
+  padding-top: var(--size-4-2);
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+/* Кнопка «+ Создать проект»: иконка с подписью, выровнена по левому краю списка. */
+.axonite-projects-menu-add {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  width: 100%;
+  justify-content: flex-start;
+  padding: var(--size-4-1) var(--size-4-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.axonite-projects-menu-add-icon {
+  display: flex;
 }
 
 /*
