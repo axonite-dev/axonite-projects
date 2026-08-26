@@ -866,13 +866,11 @@
 }
 
 /*
- * Тулбар зафиксирован вверху: при прокрутке списка кнопки и поиск остаются на
+ * Тулбар остаётся вверху: прокручивается только список, кнопки и поиск остаются на
  * месте. Фон непрозрачный — иначе строки просвечивали бы сквозь него.
  */
 .axonite-projects-streams.is-sidebar .axonite-projects-streams-toolbar {
-  position: sticky;
-  top: 0;
-  z-index: 1;
+  flex: 0 0 auto;
   padding: var(--size-4-2) 0;
   margin-bottom: var(--size-4-1);
   background-color: var(--background-secondary);
@@ -970,9 +968,10 @@
   color: var(--text-muted);
 }
 
+/* 18px вместо штатных 16: на 16px инициалы в бейдже почти не читаются. */
 .axonite-projects-menu-item-icon .svg-icon {
-  width: var(--icon-s);
-  height: var(--icon-s);
+  width: 18px;
+  height: 18px;
 }
 
 .axonite-projects-menu-item-name {
@@ -980,4 +979,103 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/*
+ * Заголовок вкладки стримов в боковой панели: имя проекта над виджетом. Отступы
+ * совпадают с `.is-sidebar`, чтобы заголовок стоял по левому краю списка. Стоит
+ * вверху и не прокручивается: скроллится только список стримов (см. правила для
+ * `[data-type="axonite-project-streams"]` ниже).
+ */
+.axonite-projects-panel-title {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  padding: var(--size-4-2) var(--size-4-2) 0;
+  font-size: var(--font-ui-medium);
+  font-weight: var(--font-semibold);
+  color: var(--text-normal);
+  line-height: var(--line-height-tight);
+}
+
+.axonite-projects-panel-title-icon {
+  display: flex;
+  color: var(--text-muted);
+}
+
+/*
+ * Иконка проекта крупнее обычной `--icon-s`: в правом-нижнем углу у неё бейдж с
+ * двумя буквами (см. `src/projectIcon.ts`), и на 16px они уже не читаются.
+ * Подложка бейджа — под цвет боковой панели.
+ */
+.axonite-projects-panel-title-icon .svg-icon {
+  width: 22px;
+  height: 22px;
+  --axonite-project-icon-bg: var(--background-secondary);
+}
+
+/*
+ * Длинное имя проекта обрезается, а не растягивает панель. Это ссылка на заметку
+ * проекта, но выглядит она заголовком: акцентный цвет и подчёркивание `internal-link`
+ * сняты, подчёркивание возвращается на ховере.
+ */
+.axonite-projects-panel-title-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-normal);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.axonite-projects-panel-title-name:hover {
+  color: var(--text-normal);
+  text-decoration: underline;
+}
+
+/*
+ * Иконка проекта в заголовке вкладки. Она регистрируется через `addIcon`
+ * (`projectIconId`), поэтому подложка бейджа тут — под цвет ленты вкладок, а не
+ * панели; у активной вкладки фон свой. Размер чуть больше штатных 16px: на них
+ * две буквы почти не читаются.
+ */
+.workspace-tab-header[data-type="axonite-project-streams"] {
+  --axonite-project-icon-bg: var(--background-secondary);
+}
+
+.workspace-tab-header[data-type="axonite-project-streams"].is-active {
+  --axonite-project-icon-bg: var(--background-secondary-alt);
+}
+
+.workspace-tab-header[data-type="axonite-project-streams"] .svg-icon {
+  width: 18px;
+  height: 18px;
+}
+
+/*
+ * Вкладка стримов проекта: заголовок и тулбар прижаты к верху, прокручивается
+ * только список. Поэтому область вкладки — flex-колонка без своей прокрутки, а
+ * `overflow` уходит на контейнер списка. `min-height: 0` на каждом уровне
+ * обязателен: без него flex-элемент не даёт себя сжать ниже содержимого и
+ * прокрутка появляется у всей панели.
+ */
+.workspace-leaf-content[data-type="axonite-project-streams"] .view-content {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.workspace-leaf-content[data-type="axonite-project-streams"] .axonite-projects-streams {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.workspace-leaf-content[data-type="axonite-project-streams"] .axonite-projects-streams-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }

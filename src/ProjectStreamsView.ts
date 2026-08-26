@@ -1,4 +1,5 @@
 import { ItemView, ViewStateResult, Workspace, WorkspaceLeaf } from "obsidian";
+import { PROJECT_BASE_ICON, projectIconId, renderProjectIcon } from "@/projectIcon";
 import { ProjectsRepository } from "@/repository";
 import { streamToRow } from "@/streamsView";
 import { StreamsRefreshTarget, StreamsScope, StreamsWidget } from "@/StreamsWidget";
@@ -7,8 +8,8 @@ import { projectStreamViewId, StreamsViewStore } from "@/streamViewStore";
 /** View type of a project's streams tab — also the `data-type` its leaf carries. */
 export const PROJECT_STREAMS_VIEW_TYPE = "axonite-project-streams";
 
-/** Tab icon of a project's streams tab (and of the ribbon button that opens them). */
-export const PROJECT_STREAMS_ICON = "folder-kanban";
+/** Icon of the ribbon button that opens the projects menu. */
+export const PROJECT_STREAMS_ICON = PROJECT_BASE_ICON;
 
 /** Persisted leaf state of a project's streams tab. */
 interface ProjectStreamsViewState {
@@ -68,8 +69,12 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
     return this.projectName.length > 0 ? this.projectName : "Стримы";
   }
 
+  /**
+   * Вкладка носит иконку своего проекта — папку с инициалами в углу, ту же, что
+   * стоит в заголовке панели (см. {@link projectIconId}).
+   */
   getIcon(): string {
-    return PROJECT_STREAMS_ICON;
+    return projectIconId(this.projectName);
   }
 
   getState(): Record<string, unknown> {
@@ -81,6 +86,9 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
     if (project !== this.projectName) {
       this.projectName = project;
       this.rebuild();
+      // Заголовок вкладки уже отрисован с прежней иконкой и названием — просим
+      // Obsidian перечитать их (метода нет в публичных типах, но он есть).
+      (this.leaf as unknown as { updateHeader?: () => void }).updateHeader?.();
     }
     await super.setState(state, result);
   }
@@ -113,6 +121,28 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
     this.widget?.destroy();
     this.widget = null;
     this.contentEl.empty();
+    // Название проекта над виджетом: у вкладки в боковой панели заголовок ленты
+    // вкладок не видно, поэтому область подписывает себя сама.
+    const title = this.contentEl.createDiv({ cls: "axonite-projects-panel-title" });
+    renderProjectIcon(
+      title.createSpan({ cls: "axonite-projects-panel-title-icon" }),
+      this.projectName,
+    );
+    // Название — ссылка на заметку проекта: сама заметка в списке стримов не
+    // появляется, а открывать её из панели надо чаще всего.
+    const name = title.createEl("a", {
+      cls: "axonite-projects-panel-title-name internal-link",
+      text: this.getDisplayText(),
+      href: "#",
+    });
+    name.addEventListener("click", (event) => {
+      event.preventDefault();
+      // Путь заполняется при сборе скоупа (ниже) — к моменту клика он уже есть,
+      // а если проекта в хранилище нет, ссылка молча ничего не делает.
+      if (this.notePath.length === 0) return;
+      const newLeaf = event.metaKey || event.ctrlKey;
+      void this.app.workspace.openLinkText(this.notePath, "", newLeaf);
+    });
     this.widget = new StreamsWidget(this.app, this.repository, {
       containerEl: this.contentEl.createDiv(),
       component: this,

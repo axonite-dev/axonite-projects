@@ -1,8 +1,5 @@
-import { setIcon } from "obsidian";
+import { renderProjectIcon } from "@/projectIcon";
 import { ProjectsRepository, RootFolderMissingError } from "@/repository";
-
-/** Icon shown next to every project in the menu (and on the ribbon button). */
-const PROJECT_ICON = "folder-kanban";
 
 /**
  * Opens the ribbon's projects menu: a body-anchored popup listing every project in
@@ -74,7 +71,8 @@ export function openProjectsMenuPopup(
     const item = list.createDiv({ cls: "axonite-projects-menu-item" });
     item.setAttribute("role", "button");
     item.tabIndex = 0;
-    setIcon(item.createSpan({ cls: "axonite-projects-menu-item-icon" }), PROJECT_ICON);
+    // Иконка проекта — папка с его инициалами, та же, что у вкладки и в её заголовке.
+    renderProjectIcon(item.createSpan({ cls: "axonite-projects-menu-item-icon" }), project);
     item.createSpan({ cls: "axonite-projects-menu-item-name", text: project });
     const pick = (): void => {
       close();
