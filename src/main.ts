@@ -31,6 +31,7 @@ import { insertEmptyLogEntryViaCommand, logEntryButtonExtension } from "@/LogEnt
 import { streamStatusPanelExtension } from "@/StreamStatusPanel";
 import { projectToolbarPanelExtension } from "@/ProjectToolbarPanel";
 import { streamLinkIconExtension, streamLinkIconProcessor } from "@/StreamLinkIcon";
+import { streamLogEventIconExtension, streamLogEventIconProcessor } from "@/StreamLogEventIcon";
 import {
   parseStreamsBlockConfig,
   ProjectStreamsBlock,
@@ -198,6 +199,11 @@ export default class AxoniteProjectsPlugin extends Plugin {
     // Either way, editing a line reveals the plain `[[…]]` source.
     this.registerMarkdownPostProcessor(streamLinkIconProcessor(this.app, this.repository));
     this.registerEditorExtension(streamLinkIconExtension(this.app, this.repository));
+
+    // Same two-mode pairing for the event emoji opening a `## Логи` entry: it is
+    // shown as the event's icon (status icon / ToDo checkbox) in both views.
+    this.registerMarkdownPostProcessor(streamLogEventIconProcessor(this.app, this.repository));
+    this.registerEditorExtension(streamLogEventIconExtension(this.repository));
 
     this.registerStreamsWidgets();
   }

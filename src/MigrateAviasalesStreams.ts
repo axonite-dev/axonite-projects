@@ -181,6 +181,8 @@ function resolveStatus(basename: string, label: string): StreamStatus {
     if (basename.includes(emoji)) return status as StreamStatus;
   }
   if (basename.includes("⏸")) return "paused";
+  // Legacy spelling of "active" — the canonical emoji is now ▶️.
+  if (basename.includes("⏳")) return "active";
   for (const [status, statusLabel] of Object.entries(STREAM_STATUS_LABELS)) {
     if (label === statusLabel) return status as StreamStatus;
   }

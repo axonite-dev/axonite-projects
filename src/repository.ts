@@ -2,6 +2,7 @@ import { App, TFile, TFolder } from "obsidian";
 import {
   AxoniteProjectsSettings,
   DEFAULT_STREAM_PRIORITY,
+  STREAM_STATUS_EMOJI,
   STREAM_STATUS_LABELS,
   StreamPriority,
   StreamStatus,
@@ -326,7 +327,8 @@ export class ProjectsRepository {
   /**
    * Reconciles the side effects of a status change on a stream note: bumps
    * `updated` to today and appends a dated change-log entry recording the
-   * transition. Called by the watcher for both command-driven and manual edits.
+   * transition, opening with the emoji of the target status. Called by the
+   * watcher for both command-driven and manual edits.
    * Returns the appended entry and the resulting note content.
    */
   async recordStatusChange(
@@ -337,14 +339,17 @@ export class ProjectsRepository {
     const now = new Date();
     await this.bumpUpdated(file, now);
     const timestamp = formatLogTimestamp(now);
-    const text = `Статус изменён: ${STREAM_STATUS_LABELS[from]} → ${STREAM_STATUS_LABELS[to]}.`;
+    // Prefixed with the target status' emoji, the way a ToDo completion carries
+    // its checkbox — the new state is readable at a glance in the log.
+    const text = `${STREAM_STATUS_EMOJI[to]} Статус изменён: ${STREAM_STATUS_LABELS[from]} → ${STREAM_STATUS_LABELS[to]}.`;
     const content = await this.app.vault.process(file, (c) => appendLogEntry(c, timestamp, text));
     return { entry: { timestamp, text }, content };
   }
 
   /**
    * Appends one dated change-log entry per `messages` item to a stream note's
-   * `## Логи` section (all sharing one timestamp) and bumps `updated` once. Used
+   * `## Логи` section (all sharing one timestamp, each opening with its event
+   * emoji) and bumps `updated` once. Used
    * by the watcher to record `## ToDo` task events. Returns the appended entries
    * and the resulting note content. A no-op (no write) for an empty `messages`.
    */

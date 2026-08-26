@@ -1,5 +1,6 @@
 import { setIcon, setTooltip } from "obsidian";
-import { LogEntry } from "@/model";
+import { formatLogTimestampLine, LogEntry } from "@/model";
+import { createStreamLogEventIcon, parseStreamLogEvent } from "@/StreamLogEventIcon";
 import {
   STREAM_PRIORITY_COLORS,
   STREAM_PRIORITY_ICONS,
@@ -90,10 +91,15 @@ export function renderStreamsLogs(
         timestamp.createSpan({ cls: "axonite-projects-streams-logs-timestamp-icon" }),
         "calendar-clock",
       );
-      timestamp.createSpan({ text: entry.timestamp });
+      timestamp.createSpan({ text: formatLogTimestampLine(entry) });
       if (entry.text.length > 0) {
-        const text = item.createDiv({ cls: "axonite-projects-streams-logs-text" });
-        handlers.renderMarkdown(text, entry.text);
+        // A plugin-written entry starts with its event emoji; swap that marker for
+        // the matching icon (status icon / checkbox) and render the rest as usual.
+        const event = parseStreamLogEvent(entry.text);
+        const body = item.createDiv({ cls: "axonite-projects-streams-logs-body" });
+        if (event) body.appendChild(createStreamLogEventIcon(event.event));
+        const text = body.createDiv({ cls: "axonite-projects-streams-logs-text" });
+        handlers.renderMarkdown(text, event ? event.text : entry.text);
       }
     }
   }
@@ -126,7 +132,9 @@ export function streamLogsToMarkdown(
     .map((group) => {
       const body = group.entries
         .map((entry) =>
-          entry.text.length > 0 ? `${entry.timestamp}\n${entry.text}` : entry.timestamp,
+          entry.text.length > 0
+            ? `${formatLogTimestampLine(entry)}\n${entry.text}`
+            : formatLogTimestampLine(entry),
         )
         .join("\n\n");
       return `## ${heading(group.row)}\n\n${body}`;

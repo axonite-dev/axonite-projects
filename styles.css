@@ -805,7 +805,38 @@
   height: var(--icon-xs);
 }
 
+/* Строка записи: иконка события (если запись сделал плагин) слева от текста. */
+.axonite-projects-streams-logs-body {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--size-2-2);
+}
+
+/* Иконка события: в самой заметке (режим чтения и Live Preview) — инлайн-элемент
+   внутри абзаца, на странице отчёта — колонка флекс-строки записи. Размер задаём
+   в `em`, чтобы иконка масштабировалась вместе с текстом, а высоту бокса — по
+   строке, тогда иконка центрируется по первой строке, а не свисает под неё. */
+.axonite-projects-streams-logs-event-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  /* Ширина ровно как у заменяемого эмодзи — в Live Preview строка не дёргается
+     при переходе в режим редактирования, когда иконка уступает место эмодзи.
+     Бокс чуть уже самой глифы: она рисуется поверх, размер на вид не меняется. */
+  width: 1em;
+  height: calc(var(--line-height-normal, 1.5) * 1em);
+  vertical-align: top;
+}
+
+.axonite-projects-streams-logs-event-icon .svg-icon {
+  width: 1.05em;
+  height: 1.05em;
+}
+
 .axonite-projects-streams-logs-text {
+  flex: 1 1 auto;
+  min-width: 0;
   color: var(--text-normal);
 }
 

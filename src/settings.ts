@@ -30,14 +30,14 @@ export const STREAM_STATUS_LABELS: Record<StreamStatus, string> = {
  */
 export const STREAM_STATUS_EMOJI: Record<StreamStatus, string> = {
   backlog: "📋",
-  active: "⏳",
+  active: "▶️",
   paused: "⏸️",
   blocked: "⛔",
   done: "✅",
   canceled: "🚫",
 };
 
-/** `"⏳ В работе"` — emoji + Russian label, the canonical way to show a status in UI. */
+/** `"▶️ В работе"` — emoji + Russian label, the canonical way to show a status in UI. */
 export function formatStreamStatus(status: StreamStatus): string {
   return `${STREAM_STATUS_EMOJI[status]} ${STREAM_STATUS_LABELS[status]}`;
 }

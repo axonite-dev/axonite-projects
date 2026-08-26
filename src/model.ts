@@ -109,10 +109,16 @@ export interface ProjectsTree {
 
 /** A single change-log entry of a stream note: a timestamp line plus its body text. */
 export interface LogEntry {
-  /** `YYYY-MM-DD HH:mm` local timestamp line. */
+  /** `YYYY-MM-DD HH:mm` local timestamp, without the system marker. */
   timestamp: string;
   /** Entry body — the lines under the timestamp, trimmed (empty for a placeholder). */
   text: string;
+  /**
+   * `true` for an entry carrying the legacy {@link SYSTEM_LOG_MARKER} gear after
+   * its timestamp. Kept for entries written before events gained their own emoji
+   * prefixes; nothing sets it on new entries.
+   */
+  system?: boolean;
 }
 
 /** Self-contained reference to a stream note, carried by log events (Task 8). */
@@ -407,7 +413,21 @@ const TODO_HEADING = /^##\s+ToDo\s*$/;
  * optional — both `2026-05-22` and `2026-05-22 18:58` start an entry. (The line is
  * trimmed before testing, so a trailing space is tolerated.)
  */
-const LOG_TIMESTAMP = /^\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?$/;
+const LOG_TIMESTAMP = /^(\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?)(\s+\u2699\ufe0f?)?$/;
+
+/**
+ * Legacy marker of a plugin-written change-log entry: a gear appended to the
+ * timestamp line (`2026-08-26 22:12 ⚙️`). No longer written — each auto-logged
+ * event now opens its text with its own emoji instead (see
+ * {@link TODO_LOG_MARKERS} and `STREAM_STATUS_EMOJI`) — but still parsed and
+ * rendered, so entries already in the vault keep their marker.
+ */
+export const SYSTEM_LOG_MARKER = "\u2699\ufe0f";
+
+/** Renders the timestamp line of `entry`, appending the system marker when set. */
+export function formatLogTimestampLine(entry: LogEntry): string {
+  return entry.system ? `${entry.timestamp} ${SYSTEM_LOG_MARKER}` : entry.timestamp;
+}
 
 /** Line range of a stream-note section body within the note's split lines. */
 interface Section {
@@ -442,6 +462,17 @@ function locateLogSection(lines: string[]): Section | null {
   return locateSection(lines, LOG_HEADING);
 }
 
+/**
+ * Line range of the `## Логи` section body in `content` — `[start, end)`, 0-based
+ * line indices — or `null` when the section is absent. Lets a renderer tell log
+ * lines apart from the rest of a stream note (the event-emoji decorations only
+ * apply inside the change log).
+ */
+export function logSectionLineRange(content: string): { start: number; end: number } | null {
+  const section = locateLogSection(content.split("\n"));
+  return section ? { start: section.bodyStart, end: section.bodyEnd } : null;
+}
+
 /** A parsed log entry together with the line range it occupies (for in-place edits). */
 interface LogEntrySpan extends LogEntry {
   /** 0-based line index of the timestamp line. */
@@ -474,8 +505,10 @@ function parseLogEntrySpans(lines: string[]): LogEntrySpan[] {
     // Trim the blank separator line(s) before the next entry off this one's body.
     let endLine = blockEnd;
     while (endLine > startLine + 1 && lines[endLine - 1].trim() === "") endLine--;
+    const stamp = LOG_TIMESTAMP.exec(lines[startLine].trim());
     return {
-      timestamp: lines[startLine].trim(),
+      timestamp: stamp ? stamp[1] : lines[startLine].trim(),
+      system: stamp?.[3] !== undefined,
       text: lines
         .slice(startLine + 1, endLine)
         .join("\n")
@@ -488,9 +521,10 @@ function parseLogEntrySpans(lines: string[]): LogEntrySpan[] {
 
 /** Parses the change-log entries of a note body, in file order. */
 export function parseLogEntries(content: string): LogEntry[] {
-  return parseLogEntrySpans(content.split("\n")).map(({ timestamp, text }) => ({
+  return parseLogEntrySpans(content.split("\n")).map(({ timestamp, text, system }) => ({
     timestamp,
     text,
+    system,
   }));
 }
 
@@ -689,13 +723,24 @@ export function diffTodoTasks(previous: TodoTask[], next: TodoTask[]): TodoTaskC
   return changes;
 }
 
+/**
+ * Emoji prefix per ToDo event in the change log — a ticked checkbox for a
+ * completion, a U-turn for a reopen — so the event kind reads at a glance, the
+ * way a status entry carries the emoji of its target status.
+ */
+export const TODO_LOG_MARKERS: Record<TodoTaskChange["op"], string> = {
+  completed: "\u2611\ufe0f",
+  reopened: "\u21a9\ufe0f",
+};
+
 /** Renders the change-log line for a {@link TodoTaskChange}. */
 export function todoChangeMessage(change: TodoTaskChange): string {
+  const marker = TODO_LOG_MARKERS[change.op];
   switch (change.op) {
     case "completed":
-      return `Задача «${change.text}» завершена`;
+      return `${marker} Задача «${change.text}» завершена`;
     case "reopened":
-      return `Задача «${change.text}» снова открыта`;
+      return `${marker} Задача «${change.text}» снова открыта`;
   }
 }
 
