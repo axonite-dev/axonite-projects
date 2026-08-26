@@ -647,24 +647,21 @@ export function parseTodoTasks(content: string): TodoTask[] {
 
 /** A single change between two task lists. */
 export interface TodoTaskChange {
-  op: "created" | "renamed" | "completed" | "reopened" | "deleted";
-  /** The task name after the change (the removed name for `deleted`). */
+  op: "completed" | "reopened";
+  /** The task name after the change. */
   text: string;
-  /** Previous name — present only for `renamed`. */
-  previousText?: string;
 }
 
 /**
- * Diffs two ordered task lists from `previous` to `next`, recognizing creations,
- * renames, completions, reopens, and deletions. Greedy and order-sensitive — like
- * {@link diffLogEntries}, it targets the one-edit-at-a-time case manual editing
- * produces:
+ * Diffs two ordered task lists from `previous` to `next`, recognizing completions
+ * and reopens. Creating, renaming and deleting a task is deliberately *not*
+ * reported: task bookkeeping says nothing about the stream's progress, only
+ * ticking a task off (or reopening it) does.
  *
  * 1. Exact matches (same name and state) are dropped as unchanged.
  * 2. Remaining tasks sharing a name but differing in state are completions
  *    (unticked → ticked) or reopens (ticked → unticked).
- * 3. The still-unmatched leftovers are paired by position: each pair is a rename,
- *    extra leftovers in `next` are creations, extra in `previous` are deletions.
+ * 3. Everything still unmatched is a creation, rename or deletion — ignored.
  */
 export function diffTodoTasks(previous: TodoTask[], next: TodoTask[]): TodoTaskChange[] {
   const changes: TodoTaskChange[] = [];
@@ -678,38 +675,15 @@ export function diffTodoTasks(previous: TodoTask[], next: TodoTask[]): TodoTaskC
     else prevLeft.splice(idx, 1);
   }
 
-  // 2. Same name, different state → completion / reopen.
-  const prevRemaining: TodoTask[] = [];
-  const nextRemaining: TodoTask[] = [];
+  // 2. Same name, different state → completion / reopen. Leftovers (creations,
+  //    renames, deletions) are intentionally dropped.
   const consumedNext = new Set<number>();
   for (const prev of prevLeft) {
     const idx = nextLeft.findIndex((n, i) => !consumedNext.has(i) && n.text === prev.text);
-    if (idx === -1) {
-      prevRemaining.push(prev);
-      continue;
-    }
+    if (idx === -1) continue;
     consumedNext.add(idx);
     const task = nextLeft[idx];
     changes.push({ op: task.done ? "completed" : "reopened", text: task.text });
-  }
-  nextLeft.forEach((task, i) => {
-    if (!consumedNext.has(i)) nextRemaining.push(task);
-  });
-
-  // 3. Pair the rest by position → rename; surplus → creation / deletion.
-  const paired = Math.min(prevRemaining.length, nextRemaining.length);
-  for (let i = 0; i < paired; i++) {
-    changes.push({
-      op: "renamed",
-      text: nextRemaining[i].text,
-      previousText: prevRemaining[i].text,
-    });
-  }
-  for (let i = paired; i < nextRemaining.length; i++) {
-    changes.push({ op: "created", text: nextRemaining[i].text });
-  }
-  for (let i = paired; i < prevRemaining.length; i++) {
-    changes.push({ op: "deleted", text: prevRemaining[i].text });
   }
 
   return changes;
@@ -718,12 +692,6 @@ export function diffTodoTasks(previous: TodoTask[], next: TodoTask[]): TodoTaskC
 /** Renders the change-log line for a {@link TodoTaskChange}. */
 export function todoChangeMessage(change: TodoTaskChange): string {
   switch (change.op) {
-    case "created":
-      return `Задача «${change.text}» создана`;
-    case "renamed":
-      return `Название задачи изменено: «${change.previousText ?? ""}» → «${change.text}»`;
-    case "deleted":
-      return `Задача «${change.text}» удалена`;
     case "completed":
       return `Задача «${change.text}» завершена`;
     case "reopened":

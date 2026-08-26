@@ -23,9 +23,8 @@ function meaningfulEntries(content: string): LogEntry[] {
  * Quiet window (ms) before `## ToDo` changes are reconciled. Each edit resets the
  * timer (see {@link StreamStatusWatcher.scheduleTodoReconcile}), so the reconcile
  * only fires after a full, uninterrupted 5-second pause in editing. A burst of
- * edits — typing a new task's name, then renaming it — thus coalesces into a
- * single, final event (e.g. one "created" with the finished name, not a premature
- * "created" followed by a "renamed"). Status and manual change-log edits stay
+ * edits — ticking a task off, then renaming it — thus reconciles once against the
+ * settled list instead of mid-typing. Status and manual change-log edits stay
  * immediate; only the typing-heavy ToDo list is deferred.
  */
 const TODO_RECONCILE_DELAY_MS = 5000;
@@ -42,8 +41,9 @@ const TODO_RECONCILE_DELAY_MS = 5000;
  *   snapshot and emits the corresponding add/update/delete log events (Task 8).
  * - **ToDo task changes.** When the `## ToDo` checkbox list changes, it diffs the
  *   tasks against the last seen snapshot and appends a change-log entry per task
- *   event (created / renamed / completed / reopened / deleted), emitting an `add`
- *   log event for each (via {@link ProjectsRepository.recordTodoEvents}). This
+ *   completion / reopen, emitting an `add` log event for each (via
+ *   {@link ProjectsRepository.recordTodoEvents}). Creating, renaming and deleting
+ *   a task is not logged — it says nothing about the stream's progress. This
  *   reconciliation is debounced ({@link TODO_RECONCILE_DELAY_MS}) so a burst of
  *   keystrokes collapses to one final event.
  *
