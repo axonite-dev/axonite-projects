@@ -16,7 +16,7 @@ import {
   ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
-import { logSectionLineRange, TODO_LOG_MARKERS } from "@/model";
+import { logSectionLineRange, MANUAL_LOG_MARKER, TODO_LOG_MARKERS } from "@/model";
 import { ProjectsRepository } from "@/repository";
 import {
   STREAM_STATUS_COLORS,
@@ -28,13 +28,15 @@ import {
 } from "@/settings";
 
 /**
- * A change-log entry the plugin wrote by itself, recognized by the emoji its
- * text starts with: a ToDo completion/reopen, or a stream status change (the
- * emoji of the target status).
+ * What a change-log entry is, recognized by the emoji its text starts with: an
+ * event the plugin logged by itself — a ToDo completion/reopen, or a stream
+ * status change (the emoji of the target status) — or an entry the user added by
+ * hand through the "+"/«Добавить лог» buttons (the pencil).
  */
 export type StreamLogEvent =
   | { kind: "todo"; op: keyof typeof TODO_LOG_MARKERS }
-  | { kind: "status"; status: StreamStatus };
+  | { kind: "status"; status: StreamStatus }
+  | { kind: "manual" };
 
 /** Marker class on the prepended icon (also the CSS hook). */
 const ICON_CLASS = "axonite-projects-streams-logs-event-icon";
@@ -59,6 +61,16 @@ const TODO_EVENT_ICONS: Record<
   },
 };
 
+/**
+ * Icon, tint and label of a hand-added entry — the visual half of
+ * `MANUAL_LOG_MARKER`. Tinted the orange-yellow of an ordinary wooden pencil.
+ */
+const MANUAL_EVENT_ICON = {
+  icon: "pencil",
+  color: "var(--color-orange)",
+  label: "Запись добавлена вручную",
+};
+
 /** Markers the plugin no longer writes but still recognizes in existing notes. */
 const LEGACY_MARKERS: { marker: string; event: StreamLogEvent }[] = [
   // "active" was written as ⏳ before ▶️ became its canonical emoji.
@@ -81,15 +93,33 @@ const EVENT_MARKERS: { marker: string; event: StreamLogEvent }[] = [
     marker: STREAM_STATUS_EMOJI[status],
     event: { kind: "status", status } as StreamLogEvent,
   })),
+  { marker: MANUAL_LOG_MARKER, event: { kind: "manual" } as StreamLogEvent },
   ...LEGACY_MARKERS,
 ].sort((a, b) => b.marker.length - a.marker.length);
 
+/** Icon, tint and label for one event kind. */
+function resolveEventIcon(event: StreamLogEvent): { icon: string; color: string; label: string } {
+  switch (event.kind) {
+    case "todo":
+      return TODO_EVENT_ICONS[event.op];
+    case "manual":
+      return MANUAL_EVENT_ICON;
+    case "status":
+      return {
+        icon: STREAM_STATUS_ICONS[event.status],
+        color: STREAM_STATUS_COLORS[event.status],
+        label: `Статус: ${STREAM_STATUS_LABELS[event.status]}`,
+      };
+  }
+}
+
 /**
  * Recognizes the leading event emoji of a change-log entry's text, returning the
- * event together with the text stripped of that marker. `null` for a hand-written
- * entry (no marker, or an emoji the plugin does not emit). The marker must be
- * followed by whitespace or end the text, so a line merely *starting* with the
- * same emoji as part of a word is left alone.
+ * event together with the text stripped of that marker. `null` for an entry with
+ * no marker (typed straight into the note), or one opening with an emoji the
+ * plugin does not emit. The marker must be followed by whitespace or end the
+ * text, so a line merely *starting* with the same emoji as part of a word is
+ * left alone.
  */
 export function parseStreamLogEvent(
   text: string,
@@ -106,18 +136,11 @@ export function parseStreamLogEvent(
 /**
  * Builds the icon shown in place of an entry's event emoji: the canonical status
  * icon in its status color (the same `STREAM_STATUS_ICONS` / `STREAM_STATUS_COLORS`
- * pair the streams table, the status panel and stream links use), or the ToDo
- * checkbox from {@link TODO_EVENT_ICONS}.
+ * pair the streams table, the status panel and stream links use), the ToDo
+ * checkbox from {@link TODO_EVENT_ICONS}, or the pencil of a hand-added entry.
  */
 export function createStreamLogEventIcon(event: StreamLogEvent): HTMLSpanElement {
-  const { icon, color, label } =
-    event.kind === "todo"
-      ? TODO_EVENT_ICONS[event.op]
-      : {
-          icon: STREAM_STATUS_ICONS[event.status],
-          color: STREAM_STATUS_COLORS[event.status],
-          label: `Статус: ${STREAM_STATUS_LABELS[event.status]}`,
-        };
+  const { icon, color, label } = resolveEventIcon(event);
 
   const el = document.createElement("span");
   el.className = ICON_CLASS;

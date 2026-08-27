@@ -16,21 +16,22 @@ import { ProjectsRepository } from "@/repository";
 const LOG_HEADING = /^##\s+Логи\s*$/;
 
 /**
- * Drops a fresh, empty change-log entry (today's timestamp with a blank body
- * line) into `view`'s `## Логи` section and parks the cursor on that blank line,
- * scrolled into view, so the entry is typed inline. Shared by the "+" button and
- * the "Добавить запись" command so both behave identically.
+ * Drops a fresh change-log entry (today's timestamp with a body line holding the
+ * manual-entry pencil) into `view`'s `## Логи` section and parks the cursor
+ * right after that emoji, scrolled into view, so the entry is typed inline.
+ * Shared by the "+" button and the "Добавить запись" command so both behave
+ * identically.
  */
 export function insertEmptyLogEntryIntoView(view: EditorView): void {
   const now = new Date();
-  const { content, cursorLine } = insertEmptyLogEntry(
+  const { content, cursorLine, cursorCh } = insertEmptyLogEntry(
     view.state.doc.toString(),
     formatLogTimestamp(now),
     formatDateTime(now),
   );
   view.dispatch({
     changes: { from: 0, to: view.state.doc.length, insert: content },
-    selection: { anchor: lineStartOffset(content, cursorLine) },
+    selection: { anchor: lineStartOffset(content, cursorLine) + cursorCh },
     scrollIntoView: true,
   });
   view.focus();

@@ -733,6 +733,14 @@ export const TODO_LOG_MARKERS: Record<TodoTaskChange["op"], string> = {
   reopened: "\u21a9\ufe0f",
 };
 
+/**
+ * Emoji prefix of a change-log entry the user adds by hand — the "+" button at
+ * the `## Логи` heading, the «Добавить лог» button of the status panel, the
+ * command. A pencil, so a hand-written entry reads as one at a glance next to
+ * the auto-logged events, whose emoji names the event itself.
+ */
+export const MANUAL_LOG_MARKER = "\u270f\ufe0f";
+
 /** Renders the change-log line for a {@link TodoTaskChange}. */
 export function todoChangeMessage(change: TodoTaskChange): string {
   const marker = TODO_LOG_MARKERS[change.op];
@@ -770,10 +778,11 @@ function setUpdatedFrontmatter(content: string, value: string): string {
 }
 
 /**
- * Prepares a stream note for typing a fresh change-log entry: appends a new,
- * empty entry (a `timestamp` line with a blank body line below it) to the
- * `## Логи` section and bumps `updated`, then reports the line of that blank
- * body line so the caller can place the cursor there. Reuses
+ * Prepares a stream note for typing a fresh change-log entry: appends a new
+ * entry (a `timestamp` line with a body line holding just the manual-entry
+ * pencil, {@link MANUAL_LOG_MARKER}) to the `## Логи` section and bumps
+ * `updated`, then reports the line of that body line and the column right after
+ * the marker, so the caller can park the cursor where the text is typed. Reuses
  * {@link appendLogEntry} for the section handling — the new entry is always the
  * last one, so its timestamp line is located from the section's end.
  */
@@ -781,8 +790,12 @@ export function insertEmptyLogEntry(
   content: string,
   timestamp: string,
   updated: string,
-): { content: string; cursorLine: number } {
-  const next = appendLogEntry(setUpdatedFrontmatter(content, updated), timestamp, "");
+): { content: string; cursorLine: number; cursorCh: number } {
+  const next = appendLogEntry(
+    setUpdatedFrontmatter(content, updated),
+    timestamp,
+    MANUAL_LOG_MARKER,
+  );
   const lines = next.split("\n");
 
   // `appendLogEntry` created the section if it was missing, so it exists here.
@@ -797,7 +810,14 @@ export function insertEmptyLogEntry(
     if (lines[i] === timestamp) timestampLine = i;
   }
 
-  return { content: next, cursorLine: timestampLine + 1 };
+  // `appendLogEntry` trims the body, so the space separating the marker from the
+  // text is put back here — the cursor lands after it and the typed text stays
+  // detached from the emoji (which is how `parseStreamLogEvent` recognizes it).
+  const bodyLine = timestampLine + 1;
+  const body = `${MANUAL_LOG_MARKER} `;
+  if (lines[bodyLine] === MANUAL_LOG_MARKER) lines[bodyLine] = body;
+
+  return { content: lines.join("\n"), cursorLine: bodyLine, cursorCh: body.length };
 }
 
 /** Serializes a stream note from frontmatter plus the empty section skeleton. */
