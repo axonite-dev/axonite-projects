@@ -845,6 +845,57 @@ export function insertEmptyLogEntry(
   return { content: lines.join("\n"), cursorLine: bodyLine, cursorCh: body.length };
 }
 
+/**
+ * Prepares a stream note for typing a fresh ToDo task: appends an empty checkbox
+ * item (`- [ ] `) to the `## ToDo` section and reports the line of that item and
+ * the column right after the checkbox, so the caller can park the cursor where the
+ * task name is typed. The item lands right after the last task of the section
+ * (keeping the list contiguous); when the section holds only prose, a blank line
+ * separates the new list from it; an empty section gets the item right under the
+ * heading. The section is created at its canonical position when it is missing
+ * (see {@link insertStreamSections}). Unlike {@link insertEmptyLogEntry} this does
+ * not bump `updated` — creating a task is not an event of the stream's progress
+ * (only ticking and reopening are logged by the watcher).
+ */
+export function insertEmptyTodoTask(content: string): {
+  content: string;
+  cursorLine: number;
+  cursorCh: number;
+} {
+  const lines = insertStreamSections(content, ["ToDo"]).split("\n");
+  // `insertStreamSections` created the heading if it was missing, so it exists here.
+  const section = locateSection(lines, TODO_HEADING);
+  const bodyStart = section ? section.bodyStart : lines.length;
+  const bodyEnd = section ? section.bodyEnd : lines.length;
+
+  // The last non-empty body line decides where the task goes: after it when it is
+  // a task itself, after it plus a blank line when it is prose, or right under the
+  // heading when the body is empty (any blank lines it had stay below the task).
+  let lastText = -1;
+  for (let i = bodyStart; i < bodyEnd; i++) {
+    if (lines[i].trim() !== "") lastText = i;
+  }
+  const item = "- [ ] ";
+  let cursorLine: number;
+  if (lastText === -1) {
+    lines.splice(bodyStart, 0, item);
+    cursorLine = bodyStart;
+  } else if (TODO_ITEM.test(lines[lastText])) {
+    lines.splice(lastText + 1, 0, item);
+    cursorLine = lastText + 1;
+  } else {
+    lines.splice(lastText + 1, 0, "", item);
+    cursorLine = lastText + 2;
+  }
+
+  const result = lines.join("\n");
+  return {
+    content: result.endsWith("\n") ? result : `${result}\n`,
+    cursorLine,
+    cursorCh: item.length,
+  };
+}
+
 /** Serializes a stream note from frontmatter plus the empty section skeleton. */
 export function serializeStreamNote(fm: StreamFrontmatter): string {
   const front = [

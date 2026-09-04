@@ -27,7 +27,11 @@ import { CreateStreamModal } from "@/CreateStreamModal";
 import { PromptStreamTitleModal } from "@/PromptStreamTitleModal";
 import { ChangeStreamStatusModal } from "@/ChangeStreamStatusModal";
 import { StreamStatusWatcher } from "@/StreamStatusWatcher";
-import { insertEmptyLogEntryViaCommand, logEntryButtonExtension } from "@/LogEntryButton";
+import {
+  insertEmptyLogEntryViaCommand,
+  insertEmptyTodoTaskViaCommand,
+  logEntryButtonExtension,
+} from "@/LogEntryButton";
 import { streamStatusPanelExtension } from "@/StreamStatusPanel";
 import { projectToolbarPanelExtension } from "@/ProjectToolbarPanel";
 import { streamLinkIconExtension, streamLinkIconProcessor } from "@/StreamLinkIcon";
@@ -148,6 +152,12 @@ export default class AxoniteProjectsPlugin extends Plugin {
       editorCallback: (editor) => this.addEmptyLogEntry(editor),
     });
 
+    this.addCommand({
+      id: "add-todo-task",
+      name: "Добавить задачу в ToDo стрима",
+      editorCallback: (editor) => this.addEmptyTodoTask(editor),
+    });
+
     // TEMPORARY (remove after running): copies the legacy Aviasales feature notes
     // into the canonical `aviasales` project layout. Copy-only, never deletes.
     this.addCommand({
@@ -167,8 +177,9 @@ export default class AxoniteProjectsPlugin extends Plugin {
     );
     this.app.workspace.onLayoutReady(() => void this.statusWatcher.seed());
 
-    // In-note widget: a "+" button at the `## Логи` heading of stream notes that
-    // drops a fresh, empty change-log entry for inline typing (see docs/tasks.md).
+    // In-note widget: a "+" button at the `## Логи` / `## ToDo` headings of stream
+    // notes that drops a fresh, empty change-log entry / task for inline typing
+    // (see docs/tasks.md).
     this.registerEditorExtension(logEntryButtonExtension(this.repository));
 
     // In-note widget: a status panel above a stream note's body — a button with
@@ -633,6 +644,22 @@ export default class AxoniteProjectsPlugin extends Plugin {
     }
     if (!insertEmptyLogEntryViaCommand(editor)) {
       new Notice("Axonite Projects: добавление записи доступно только в редакторе.");
+    }
+  }
+
+  /**
+   * Command handler for "Добавить задачу в ToDo стрима": drops an empty `- [ ] `
+   * item into the active stream note's `## ToDo` section and parks the cursor
+   * after the checkbox — the same flow as the "+" button next to the `## ToDo`
+   * heading and the «Добавить ToDo» button of the status panel.
+   */
+  private addEmptyTodoTask(editor: Editor): void {
+    if (!this.activeStream()) {
+      new Notice("Axonite Projects: откройте заметку стрима, чтобы добавить задачу.");
+      return;
+    }
+    if (!insertEmptyTodoTaskViaCommand(editor)) {
+      new Notice("Axonite Projects: добавление задачи доступно только в редакторе.");
     }
   }
 

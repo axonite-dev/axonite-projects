@@ -1,7 +1,7 @@
 import { editorInfoField, Menu, setIcon, setTooltip, TFile } from "obsidian";
 import { EditorState, StateField } from "@codemirror/state";
 import { EditorView, Panel, showPanel } from "@codemirror/view";
-import { insertEmptyLogEntryIntoView } from "@/LogEntryButton";
+import { insertEmptyLogEntryIntoView, insertEmptyTodoTaskIntoView } from "@/LogEntryButton";
 import {
   firstStreamSectionLine,
   insertStreamSections,
@@ -162,8 +162,9 @@ export function streamStatusPanelExtension(
 
 /**
  * The top panel rendered for a stream note: a "back to project" button, the priority
- * picker, the status button (opens the transition dropdown), an "Добавить лог" button,
- * and a "⋯" menu of secondary actions. Implements CodeMirror's {@link Panel} interface.
+ * picker, the status button (opens the transition dropdown), the «Добавить лог» and
+ * «Добавить ToDo» buttons, and a "⋯" menu of secondary actions. Implements
+ * CodeMirror's {@link Panel} interface.
  */
 class StreamStatusPanel implements Panel {
   readonly dom: HTMLElement;
@@ -282,6 +283,23 @@ class StreamStatusPanel implements Panel {
       event.preventDefault();
       event.stopPropagation();
       insertEmptyLogEntryIntoView(this.view);
+    });
+
+    // "Add ToDo" button next to it: drops a fresh, empty task into `## ToDo` and
+    // parks the cursor after the checkbox — the same inline flow as the "+" button
+    // at the `## ToDo` heading (see `insertEmptyTodoTaskIntoView`).
+    const addTodo = panel.createEl("button", { cls: "axonite-projects-add-todo-btn" });
+    addTodo.type = "button";
+    const addTodoIcon = addTodo.createSpan({ cls: "axonite-projects-add-log-icon" });
+    setIcon(addTodoIcon, "plus");
+    addTodo.createSpan({ text: "Добавить ToDo" });
+    setTooltip(addTodo, "Добавить задачу в ToDo");
+    addTodo.setAttribute("aria-label", "Добавить задачу в ToDo");
+    addTodo.addEventListener("mousedown", (event) => event.preventDefault());
+    addTodo.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      insertEmptyTodoTaskIntoView(this.view);
     });
 
     // An empty separator stretches to fill the row, pushing the "more" button to

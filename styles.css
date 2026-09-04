@@ -14,8 +14,8 @@
   font-size: var(--font-ui-smaller);
 }
 
-/* "+" button rendered next to the `## Логи` heading of a stream note (Task 5). */
-.axonite-projects-log-add-btn {
+/* "+" button rendered next to the `## Логи` / `## ToDo` heading of a stream note (Task 5). */
+.axonite-projects-section-add-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -32,12 +32,12 @@
   cursor: pointer;
 }
 
-.axonite-projects-log-add-btn:hover {
+.axonite-projects-section-add-btn:hover {
   background-color: var(--interactive-hover);
   color: var(--text-normal);
 }
 
-.axonite-projects-log-add-btn .svg-icon {
+.axonite-projects-section-add-btn .svg-icon {
   width: 0.85em;
   height: 0.85em;
 }
@@ -208,8 +208,9 @@
   height: var(--icon-s);
 }
 
-/* "Add log" button rendered beside the status button (reuses the Task 5 flow). */
-.axonite-projects-add-log-btn {
+/* "Add log" / "Add ToDo" buttons rendered beside the status button (reuse the Task 5 flow). */
+.axonite-projects-add-log-btn,
+.axonite-projects-add-todo-btn {
   display: inline-flex;
   align-items: center;
   gap: var(--size-4-1);
@@ -224,7 +225,8 @@
   cursor: pointer;
 }
 
-.axonite-projects-add-log-btn:hover {
+.axonite-projects-add-log-btn:hover,
+.axonite-projects-add-todo-btn:hover {
   background-color: var(--interactive-hover);
 }
 
