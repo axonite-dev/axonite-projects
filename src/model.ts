@@ -300,7 +300,9 @@ export function serializeProjectNote(name: string): string {
 }
 
 // Body section headings of a stream note, in the canonical order (see
-// `docs/stream-format.md`). Created empty as a ready-to-fill skeleton.
+// `docs/stream-format.md`). This is the full set the "Добавить пункты" menu of
+// the status panel can add; a new note starts with only
+// {@link STREAM_INITIAL_SECTIONS}.
 export const STREAM_SECTIONS = [
   "Цель",
   "DoD",
@@ -315,6 +317,15 @@ export const STREAM_SECTIONS = [
 
 /** One of the canonical stream body sections ({@link STREAM_SECTIONS}). */
 export type StreamSection = (typeof STREAM_SECTIONS)[number];
+
+/**
+ * The sections a freshly created stream note gets ({@link serializeStreamNote}):
+ * only `## Описание` and `## ToDo`, as empty headings. Everything else in
+ * {@link STREAM_SECTIONS} is added on demand via "Добавить пункты" in the status
+ * panel, and `## Логи` is created by the first log entry (see
+ * {@link appendLogEntry}) if it isn't there yet.
+ */
+export const STREAM_INITIAL_SECTIONS: readonly StreamSection[] = ["Описание", "ToDo"];
 
 /**
  * Default body lines inserted beneath a section's heading when the section is
@@ -896,7 +907,11 @@ export function insertEmptyTodoTask(content: string): {
   };
 }
 
-/** Serializes a stream note from frontmatter plus the empty section skeleton. */
+/**
+ * Serializes a stream note from frontmatter plus the initial section skeleton —
+ * only {@link STREAM_INITIAL_SECTIONS} (`## Описание`, `## ToDo`), as empty
+ * headings in canonical order.
+ */
 export function serializeStreamNote(fm: StreamFrontmatter): string {
   const front = [
     "---",
@@ -909,9 +924,8 @@ export function serializeStreamNote(fm: StreamFrontmatter): string {
     `period:${fm.period ? ` ${yamlScalar(fm.period)}` : ""}`,
     "---",
   ];
-  const body = STREAM_SECTIONS.flatMap((heading) => [
-    `## ${heading}`,
-    ...(STREAM_SECTION_BODIES[heading] ?? []),
-  ]);
+  const body = STREAM_SECTIONS.filter((heading) =>
+    STREAM_INITIAL_SECTIONS.includes(heading),
+  ).flatMap((heading) => [`## ${heading}`, ...(STREAM_SECTION_BODIES[heading] ?? [])]);
   return [...front, ...body, ""].join("\n");
 }
