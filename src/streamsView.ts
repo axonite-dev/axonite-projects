@@ -27,6 +27,10 @@ export interface StreamRow {
   project: string;
   /** Vault path of the stream note (for opening it on click). */
   path: string;
+  /** Planned start day (`YYYY-MM-DD`), or `null` when the stream is not scheduled. */
+  start: string | null;
+  /** Planned end day (`YYYY-MM-DD`, inclusive), or `null` when not scheduled. */
+  end: string | null;
   /**
    * Resolved kind stripe color (CSS) for the table's left stripe — grey when the
    * stream has no kind or one the parent project does not declare.
@@ -119,7 +123,7 @@ export function cloneStreamsViewState(state: StreamsViewState): StreamsViewState
  * are dropped and non-string bounds fall back to empty, so a malformed blob degrades
  * to "no filtering" rather than throwing.
  */
-function sanitizeStreamsFilter(raw: unknown): StreamsFilter {
+export function sanitizeStreamsFilter(raw: unknown): StreamsFilter {
   const filter = cloneStreamsFilter(EMPTY_STREAMS_FILTER);
   if (!raw || typeof raw !== "object") return filter;
   const r = raw as Record<string, unknown>;
@@ -175,6 +179,8 @@ export function streamToRow(stream: Stream, kinds: KindDef[] = []): StreamRow {
     updated: stream.updated,
     project: stream.project,
     path: stream.path,
+    start: stream.start ?? null,
+    end: stream.end ?? null,
     kindColor: resolveKindColor(def?.color),
     kindLabel: def ? def.label || null : (stream.kind ?? null),
   };

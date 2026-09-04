@@ -77,6 +77,14 @@ export interface StreamFrontmatter {
    * Stored as the raw key; the label/color are resolved against the project.
    */
   kind?: string;
+  /**
+   * Planned start date, `YYYY-MM-DD` (a calendar day, no time). Optional; together
+   * with `end` it places the stream on the project's Gantt page. Absent (or
+   * malformed) means "not scheduled" — the Gantt lists the stream without a bar.
+   */
+  start?: string;
+  /** Planned end date, `YYYY-MM-DD`, inclusive. Optional (see `start`). */
+  end?: string;
 }
 
 /** A parsed project together with the streams attached to it. */
@@ -138,6 +146,21 @@ function asTrimmedString(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+/**
+ * Coerces a raw frontmatter date to `YYYY-MM-DD`, or `undefined` when it is not a
+ * usable calendar day. Accepts a string opening with the date (a `YYYY-MM-DDTHH:mm`
+ * value is cut to its day) and a `Date` (in case the YAML layer ever hands one over).
+ */
+function asIsoDate(value: unknown): string | undefined {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    const pad = (n: number): string => n.toString().padStart(2, "0");
+    return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
+  }
+  const text = asTrimmedString(value);
+  const match = text ? /^(\d{4}-\d{2}-\d{2})(?:[T ]|$)/.exec(text) : null;
+  return match ? match[1] : undefined;
 }
 
 function isStreamStatus(value: unknown): value is StreamStatus {
@@ -245,6 +268,8 @@ export function parseStreamFrontmatter(fm: RawFrontmatter | undefined): StreamFr
     updated,
     period: asTrimmedString(fm.period),
     kind: asTrimmedString(fm.kind),
+    start: asIsoDate(fm.start),
+    end: asIsoDate(fm.end),
   };
 }
 

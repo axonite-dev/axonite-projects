@@ -46,6 +46,7 @@ import {
   ProjectStreamsView,
 } from "@/ProjectStreamsView";
 import { PROJECT_REPORT_VIEW_TYPE, ProjectReportView } from "@/ProjectReportView";
+import { PROJECT_GANTT_VIEW_TYPE, ProjectGanttView } from "@/ProjectGanttView";
 import { openProjectsMenuPopup } from "@/ProjectsMenuPopup";
 import { cloneStreamsViewState, LogPeriod, StreamsViewState } from "@/streamsView";
 import {
@@ -56,6 +57,7 @@ import {
   StreamsViewStore,
 } from "@/streamViewStore";
 import { migrateAviasalesStreams } from "@/MigrateAviasalesStreams";
+import { isoOfDayIndex } from "@/gantt";
 
 /**
  * Shape of the plugin's `data.json`: settings plus the persisted per-block streams
@@ -263,6 +265,15 @@ export default class AxoniteProjectsPlugin extends Plugin {
     this.registerView(
       PROJECT_REPORT_VIEW_TYPE,
       (leaf) => new ProjectReportView(leaf, this.repository, this.reportPeriodStore, registerHost),
+    );
+    // Страница Гантта проекта — тоже центральная вкладка из меню «⋯»; перетаскивание
+    // «колбасок» пишет `start`/`end` во frontmatter стрима через плагин.
+    this.registerView(
+      PROJECT_GANTT_VIEW_TYPE,
+      (leaf) =>
+        new ProjectGanttView(leaf, this.repository, registerHost, (path, dates) =>
+          this.changeStreamDates(path, dates),
+        ),
     );
     // Вкладки проектов, открытые в прошлой сессии, восстанавливаются сами: Obsidian
     // хранит листы боковой панели в своём `workspace.json`, но вкладки плагина
@@ -557,6 +568,33 @@ export default class AxoniteProjectsPlugin extends Plugin {
     } catch (error) {
       console.error("Axonite Projects: не удалось изменить тип", error);
       new Notice("Axonite Projects: не удалось изменить тип. Подробности в консоли.");
+      return false;
+    }
+  }
+
+  /**
+   * Writes a stream's planned `start`/`end` (day indices → `YYYY-MM-DD`) to its
+   * frontmatter, or clears both when `dates` is `null`. Like priority and kind, no
+   * log entry and no `updated` bump. Addressed by path — what the Gantt page has.
+   */
+  private async changeStreamDates(
+    path: string,
+    dates: { start: number; end: number } | null,
+  ): Promise<boolean> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) {
+      new Notice("Axonite Projects: заметка стрима не найдена.");
+      return false;
+    }
+    try {
+      await this.repository.setStreamDates(
+        file,
+        dates ? { start: isoOfDayIndex(dates.start), end: isoOfDayIndex(dates.end) } : null,
+      );
+      return true;
+    } catch (error) {
+      console.error("Axonite Projects: не удалось изменить сроки", error);
+      new Notice("Axonite Projects: не удалось изменить сроки. Подробности в консоли.");
       return false;
     }
   }

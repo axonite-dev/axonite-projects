@@ -1,6 +1,6 @@
 import { App, Component, SearchComponent, setIcon, setTooltip } from "obsidian";
 import { RootFolderMissingError } from "@/repository";
-import { openStreamsFilterPopup } from "@/StreamsFilterPopup";
+import { StreamsFilterButton } from "@/StreamsFilterButton";
 import { highlightActiveStreamRow, renderStreamsTable } from "@/StreamsTableView";
 import {
   applyStreamsFilter,
@@ -8,7 +8,6 @@ import {
   distinctProjects,
   filterByProject,
   filterBySearch,
-  isStreamsFilterActive,
   StreamRow,
   StreamsViewState,
 } from "@/streamsView";
@@ -114,8 +113,15 @@ export class StreamsWidget implements StreamsRefreshTarget {
   private searchButtonEl: HTMLElement | null = null;
   /** The search field of the last render — focused when the row folds out. */
   private searchInputEl: HTMLInputElement | null = null;
-  /** Closes the open filter popup, or `null` when none is open. */
-  private closePopup: (() => void) | null = null;
+  /** The filter button with its popup — shared with the Gantt page (see {@link StreamsFilterButton}). */
+  private readonly filterButton = new StreamsFilterButton({
+    getFilter: () => this.state.filter,
+    onApply: (filter) => {
+      this.state.filter = filter;
+      this.persist();
+      this.render();
+    },
+  });
 
   constructor(
     private readonly app: App,
@@ -140,7 +146,7 @@ export class StreamsWidget implements StreamsRefreshTarget {
 
   /** Releases what outlives the container (the body-anchored popup). Idempotent. */
   destroy(): void {
-    this.closeFilterPopup();
+    this.filterButton.close();
   }
 
   /** Adopts the saved view state for this host's key, if any (no-op without one). */
@@ -159,7 +165,7 @@ export class StreamsWidget implements StreamsRefreshTarget {
 
   private render(): void {
     const el = this.options.containerEl;
-    this.closeFilterPopup();
+    this.filterButton.close();
     this.contentEl = null;
     this.toolbarEl = null;
     this.searchButtonEl = null;
@@ -396,47 +402,11 @@ export class StreamsWidget implements StreamsRefreshTarget {
 
   /**
    * Filter button — rightmost in the toolbar, or in the host header just left of its
-   * "⋯" menu: toggles the popup. Obsidian's flat
-   * `clickable-icon` — no frame until hover, so the toolbar stays quiet. A set filter
-   * is marked by a dot in the corner (the `is-filtered` rule in `styles.css`); the
-   * state class is deliberately **not** `is-active`, which themes style as a filled
-   * toggle. The dot is purely visual, so the state is spelled out in the label too.
+   * "⋯" menu. The button and its popup are the shared {@link StreamsFilterButton};
+   * applying a filter stores it in the view state, persists, and redraws.
    */
   private renderFilterButton(parent: HTMLElement): void {
-    const button = parent.createEl("button", {
-      cls: "clickable-icon axonite-projects-streams-filter-btn",
-    });
-    button.type = "button";
-    const active = isStreamsFilterActive(this.state.filter);
-    const label = active ? "Фильтр (настроен)" : "Фильтр";
-    setTooltip(button, label);
-    button.setAttribute("aria-label", label);
-    setIcon(button, "filter");
-    button.toggleClass("is-filtered", active);
-    button.addEventListener("click", () => this.toggleFilterPopup(button));
-  }
-
-  /** Opens the filter popup anchored to `anchor`, or closes it if already open. */
-  private toggleFilterPopup(anchor: HTMLElement): void {
-    if (this.closePopup) {
-      this.closeFilterPopup();
-      return;
-    }
-    this.closePopup = openStreamsFilterPopup(anchor, this.state.filter, {
-      onApply: (filter) => {
-        this.state.filter = filter;
-        this.persist();
-        this.render();
-      },
-      onClose: () => {
-        this.closePopup = null;
-      },
-    });
-  }
-
-  /** Closes the filter popup if open (idempotent). */
-  private closeFilterPopup(): void {
-    this.closePopup?.();
+    this.filterButton.render(parent);
   }
 
   private openStream(path: string): void {

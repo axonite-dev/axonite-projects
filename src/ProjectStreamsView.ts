@@ -8,6 +8,7 @@ import {
   WorkspaceLeaf,
 } from "obsidian";
 import { openProjectReportTab, PROJECT_REPORT_ICON } from "@/ProjectReportView";
+import { openProjectGanttTab, projectGanttIcon } from "@/ProjectGanttView";
 import { PROJECT_BASE_ICON, projectIconId, renderProjectIcon } from "@/projectIcon";
 import { ProjectsRepository } from "@/repository";
 import { streamToRow } from "@/streamsView";
@@ -195,9 +196,10 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
 
   /**
    * Opens the panel's secondary-actions menu under the "⋯" button: «Добавить стрим»
-   * (the same prompt as the project note's button) and «Отчёты», which opens (or
+   * (the same prompt as the project note's button), «Отчёты», which opens (or
    * reveals) this project's report page — the logs list with its own period filter
-   * and a copy button (see {@link openProjectReportTab}).
+   * and a copy button (see {@link openProjectReportTab}) — and «Гантт», the timeline
+   * of the project's streams (see {@link openProjectGanttTab}).
    */
   private openMoreMenu(anchor: HTMLElement): void {
     const menu = new Menu();
@@ -215,6 +217,12 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
         .setTitle("Отчёты")
         .setIcon(PROJECT_REPORT_ICON)
         .onClick(() => void openProjectReportTab(this.app.workspace, this.projectName)),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("Гантт")
+        .setIcon(projectGanttIcon())
+        .onClick(() => void openProjectGanttTab(this.app.workspace, this.projectName)),
     );
     const rect = anchor.getBoundingClientRect();
     menu.showAtPosition({ x: rect.left, y: rect.bottom });

@@ -316,6 +316,24 @@ export class ProjectsRepository {
     });
   }
 
+  /**
+   * Writes a stream's planned `start`/`end` (`YYYY-MM-DD`) to its frontmatter, or
+   * removes both fields when `dates` is `null` (back to "not scheduled"). Like
+   * priority and kind, scheduling is a plain frontmatter write with no change-log
+   * entry or `updated` bump — moving a bar on the Gantt is planning, not progress.
+   */
+  async setStreamDates(file: TFile, dates: { start: string; end: string } | null): Promise<void> {
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      if (dates === null) {
+        delete fm.start;
+        delete fm.end;
+        return;
+      }
+      fm.start = dates.start;
+      fm.end = dates.end;
+    });
+  }
+
   /** The kinds declared by the parent project of a stream `file`, or `[]` if none. */
   projectKindsForStream(file: TFile): KindDef[] {
     const note = this.projectNoteForStream(file);

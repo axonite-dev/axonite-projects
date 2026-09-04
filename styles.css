@@ -1278,3 +1278,366 @@
   min-height: 0;
   overflow-y: auto;
 }
+
+/*
+ * Страница Гантта проекта (вкладка `axonite-project-gantt`): шапка с масштабом прижата
+ * к верху, ниже — единый скролл-контейнер по обеим осям. Внутри него грид из двух
+ * колонок: липкая колонка названий и лента времени шириной «дни × ширина дня». Липкие
+ * элементы (угол, шапка ленты, названия) прилипают к краям именно этого контейнера,
+ * поэтому у самой вкладки прокрутки нет (`min-height: 0` — см. отчёты выше).
+ */
+.workspace-leaf-content[data-type="axonite-project-gantt"] .view-content {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Переключатель масштаба: те же плоские кнопки, что быстрые периоды отчёта, но
+   выбранная подсвечена как включённый сегмент. */
+.axonite-projects-gantt-scale {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-1);
+}
+
+.axonite-projects-gantt-scale-btn.is-selected {
+  border-color: var(--background-modifier-border);
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+/* Кнопка фильтра (общая с виджетом стримов) уходит к правому краю шапки. */
+.axonite-projects-gantt-filter {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+}
+
+/* Панель масштаба стыкуется с шапкой ленты без зазора: её линия и есть верх таблицы,
+   в который упираются вертикальные разделители месяцев. */
+.axonite-projects-gantt-toolbar {
+  margin-bottom: 0;
+}
+
+.axonite-projects-gantt-scroll {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.axonite-projects-gantt-hint {
+  margin: var(--size-4-3);
+}
+
+/* Ширина дня, колонки названий и высота строки приходят из JS CSS-переменными. */
+.axonite-projects-gantt {
+  position: relative;
+  display: grid;
+  grid-auto-rows: minmax(var(--axonite-gantt-row), auto);
+  width: max-content;
+  min-width: 100%;
+  font-size: var(--font-ui-small);
+  user-select: none;
+}
+
+/*
+ * Подложка ленты: выходные, линии единиц (дни или недели), линии месяцев и колонка
+ * сегодняшнего дня — одним абсолютным слоем за строками, а не фоном каждой строки.
+ * Абсолютный элемент грида ячейку не занимает, поэтому на раскладку не влияет.
+ */
+.axonite-projects-gantt-grid {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--axonite-gantt-label);
+  z-index: 0;
+  pointer-events: none;
+}
+
+.axonite-projects-gantt-weekend {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background-color: color-mix(in srgb, var(--text-muted) 7%, transparent);
+}
+
+.axonite-projects-gantt-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background-color: color-mix(in srgb, var(--background-modifier-border) 60%, transparent);
+}
+
+.axonite-projects-gantt-line.is-month {
+  background-color: var(--background-modifier-border-hover);
+}
+
+/* Колонка сегодняшнего дня: заметная заливка без обводки — линия слева спорила с
+   сеткой и читалась как ещё одна граница. */
+.axonite-projects-gantt-today {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background-color: color-mix(in srgb, var(--interactive-accent) 22%, transparent);
+}
+
+/* Угол над колонкой названий: липкий по обеим осям, поверх шапки и названий. */
+.axonite-projects-gantt-corner {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 4;
+  background-color: var(--background-primary);
+  border-right: 1px solid var(--background-modifier-border);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+/* Шапка ленты: две строки — месяцы и единицы (дни или недели). */
+.axonite-projects-gantt-header {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background-color: var(--background-primary);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.axonite-projects-gantt-header-row {
+  position: relative;
+  height: 22px;
+}
+
+.axonite-projects-gantt-header-cell {
+  position: absolute;
+  top: 0;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 100%;
+  padding: 0 var(--size-4-1);
+  border-left: 1px solid var(--background-modifier-border);
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  white-space: nowrap;
+}
+
+.axonite-projects-gantt-header-cell span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.axonite-projects-gantt-header-row.is-months .axonite-projects-gantt-header-cell {
+  color: var(--text-normal);
+  font-weight: var(--font-medium);
+}
+
+/* Строка месяцев отчёркнута от строки дней/недель. */
+.axonite-projects-gantt-header-row.is-months {
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+/* Подпись месяца центрируется по видимой части ячейки — `left` считает JS на скролле
+   (`layoutMonthLabels`), CSS лишь ставит точку привязки в середину подписи. */
+.axonite-projects-gantt-header-row.is-months .axonite-projects-gantt-header-cell {
+  padding: 0;
+}
+
+/* Блок с фиксированной высотой строки (не flex): иначе `text-overflow` не сработает —
+   при нехватке места JS зажимает `max-width`, и подпись сокращается многоточием. */
+.axonite-projects-gantt-header-row.is-months .axonite-projects-gantt-header-cell span {
+  position: absolute;
+  top: 0;
+  display: block;
+  box-sizing: border-box;
+  height: 100%;
+  padding: 0 var(--size-4-1);
+  line-height: 22px;
+  transform: translateX(-50%);
+}
+
+/* `display: block` выше перебивает браузерное `[hidden]` — возвращаем скрытие подписи
+   месяца, от которого не осталось места даже на многоточие. */
+.axonite-projects-gantt-header-row.is-months .axonite-projects-gantt-header-cell span[hidden] {
+  display: none;
+}
+
+/* «Сегодня» на недельных масштабах: метка с датой над своей колонкой (ячейка недели
+   слишком широка, чтобы подсвечивать её целиком). */
+.axonite-projects-gantt-header-today {
+  position: absolute;
+  top: 2px;
+  z-index: 1;
+  height: 18px;
+  padding: 0 var(--size-4-2);
+  border-radius: var(--radius-s);
+  background-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-medium);
+  line-height: 18px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.axonite-projects-gantt-header-row.is-units .axonite-projects-gantt-header-cell {
+  justify-content: center;
+  padding: 0;
+}
+
+.axonite-projects-gantt-header-cell.is-weekend {
+  color: var(--text-faint);
+}
+
+.axonite-projects-gantt-header-cell.is-today span {
+  padding: 0 var(--size-4-1);
+  border-radius: var(--radius-s);
+  background-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-weight: var(--font-medium);
+}
+
+/*
+ * Колонка названий: липкая по горизонтали, поверх подложки и дорожек. Строка выглядит
+ * как строка таблицы стримов — полоска вида слева (inset box-shadow из JS), иконки
+ * приоритета и статуса, обрезаемое название; клик открывает заметку.
+ */
+.axonite-projects-gantt-label {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 0 var(--size-4-2) 0 var(--size-4-3);
+  background-color: var(--background-primary);
+  border-right: 1px solid var(--background-modifier-border);
+  border-bottom: 1px solid var(--background-modifier-border-hover);
+  color: var(--text-normal);
+  font-size: var(--font-ui-medium);
+}
+
+.axonite-projects-gantt-label.is-unscheduled .axonite-projects-streams-title-text {
+  color: var(--text-muted);
+}
+
+/* Дорожка строки: на ней лежит «колбаска»; у стрима без сроков — подсказка и курсор
+   создания, клик или протяжка по дорожке задаёт сроки. */
+.axonite-projects-gantt-track {
+  position: relative;
+  z-index: 1;
+  border-bottom: 1px solid var(--background-modifier-border-hover);
+  touch-action: none;
+}
+
+.axonite-projects-gantt-track.is-unscheduled {
+  cursor: copy;
+}
+
+.axonite-projects-gantt-prompt {
+  position: sticky;
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  padding-left: var(--size-4-3);
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  white-space: nowrap;
+  pointer-events: none;
+  /* Видна только под курсором: у проекта, где сроки ещё никому не заданы, фраза в
+     каждой строке превращала страницу в стену текста. */
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+.axonite-projects-gantt-track.is-unscheduled:hover .axonite-projects-gantt-prompt {
+  opacity: 1;
+}
+
+/*
+ * «Колбаска» стрима: цвет — цвет статуса (`--axonite-gantt-bar-color` из JS), тело
+ * полупрозрачное, левый край — плотная полоса. Тело тянется за курсором целиком,
+ * ручки по краям меняют одну границу. `container-type` нужен, чтобы спрятать подпись
+ * с датами на узкой колбаске (см. `@container` ниже).
+ */
+.axonite-projects-gantt-bar {
+  position: absolute;
+  top: calc((var(--axonite-gantt-row) - 22px) / 2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 22px;
+  border: 1px solid color-mix(in srgb, var(--axonite-gantt-bar-color) 55%, transparent);
+  border-left: 3px solid var(--axonite-gantt-bar-color);
+  border-radius: var(--radius-s);
+  background-color: color-mix(
+    in srgb,
+    var(--axonite-gantt-bar-color) 26%,
+    var(--background-primary)
+  );
+  overflow: hidden;
+  cursor: grab;
+  container-type: inline-size;
+  touch-action: none;
+}
+
+.axonite-projects-gantt-bar:hover {
+  background-color: color-mix(
+    in srgb,
+    var(--axonite-gantt-bar-color) 36%,
+    var(--background-primary)
+  );
+}
+
+.axonite-projects-gantt-bar.is-dragging {
+  z-index: 5;
+  box-shadow: var(--shadow-s);
+  cursor: grabbing;
+}
+
+/* Призрак создаваемой колбаски: акцентный цвет, пунктир, сквозь него проходят события
+   дорожки, которая и ведёт протяжку. */
+.axonite-projects-gantt-bar.is-ghost {
+  --axonite-gantt-bar-color: var(--interactive-accent);
+  border-style: dashed;
+  border-left-style: solid;
+  cursor: default;
+  pointer-events: none;
+}
+
+.axonite-projects-gantt-bar-dates {
+  padding: 0 var(--size-4-1);
+  overflow: hidden;
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+@container (max-width: 72px) {
+  .axonite-projects-gantt-bar-dates {
+    display: none;
+  }
+}
+
+.axonite-projects-gantt-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: ew-resize;
+}
+
+.axonite-projects-gantt-handle.is-start {
+  left: 0;
+}
+
+.axonite-projects-gantt-handle.is-end {
+  right: 0;
+}
