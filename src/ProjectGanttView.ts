@@ -1,5 +1,4 @@
 import {
-  getIconIds,
   ItemView,
   Menu,
   setIcon,
@@ -30,6 +29,7 @@ import {
   todayDayIndex,
   weekSegments,
 } from "@/gantt";
+import { projectGanttIcon } from "@/ganttIcon";
 import { ProjectsRepository, RootFolderMissingError } from "@/repository";
 import {
   STREAM_PRIORITY_COLORS,
@@ -52,16 +52,7 @@ import {
 /** View type of a project's Gantt page — also the `data-type` its leaf carries. */
 export const PROJECT_GANTT_VIEW_TYPE = "axonite-project-gantt";
 
-/**
- * Icon of the Gantt page. Lucide renamed `gantt-chart` to `chart-gantt` in 2024 and
- * Obsidian ships whichever its bundled Lucide has, so the first name the runtime knows
- * wins; the calendar is the fallback for a build with neither.
- */
-export function projectGanttIcon(): string {
-  const ids = new Set(getIconIds());
-  const candidates = ["chart-gantt", "gantt-chart", "calendar-range"];
-  return candidates.find((id) => ids.has(id) || ids.has(`lucide-${id}`)) ?? "calendar-range";
-}
+export { projectGanttIcon };
 
 /**
  * Persisted leaf state of a project's Gantt page. Only the project lives here; the

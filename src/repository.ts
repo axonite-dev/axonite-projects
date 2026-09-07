@@ -18,6 +18,7 @@ import {
 } from "@/layout";
 import {
   appendLogEntry,
+  asIsoDate,
   KindDef,
   LogEntry,
   parseLogEntries,
@@ -28,9 +29,11 @@ import {
   projectWikilink,
   removeLogEntryAt,
   replaceLogEntryAt,
+  scheduleChangeMessage,
   serializeProjectNote,
   serializeStreamNote,
   Stream,
+  StreamDates,
 } from "@/model";
 
 /** Thrown when the configured root folder does not exist in the vault. */
@@ -318,12 +321,22 @@ export class ProjectsRepository {
 
   /**
    * Writes a stream's planned `start`/`end` (`YYYY-MM-DD`) to its frontmatter, or
-   * removes both fields when `dates` is `null` (back to "not scheduled"). Like
-   * priority and kind, scheduling is a plain frontmatter write with no change-log
-   * entry or `updated` bump — moving a bar on the Gantt is planning, not progress.
+   * removes both fields when `dates` is `null` (back to "not scheduled"). Unlike
+   * priority and kind, a real change is recorded: a dated change-log entry opening
+   * with `SCHEDULE_LOG_MARKER` (dates set / moved / cleared) is appended and
+   * `updated` is bumped. Returns the appended entry and the resulting note content,
+   * or `null` when the dates did not change (then only the frontmatter is
+   * rewritten and no entry is added).
    */
-  async setStreamDates(file: TFile, dates: { start: string; end: string } | null): Promise<void> {
+  async setStreamDates(
+    file: TFile,
+    dates: StreamDates | null,
+  ): Promise<{ entry: LogEntry; content: string } | null> {
+    let previous: StreamDates | null = null;
     await this.app.fileManager.processFrontMatter(file, (fm) => {
+      const start = asIsoDate(fm.start);
+      const end = asIsoDate(fm.end);
+      previous = start && end ? { start, end } : null;
       if (dates === null) {
         delete fm.start;
         delete fm.end;
@@ -332,6 +345,13 @@ export class ProjectsRepository {
       fm.start = dates.start;
       fm.end = dates.end;
     });
+    const text = scheduleChangeMessage(previous, dates);
+    if (text === null) return null;
+    const now = new Date();
+    await this.bumpUpdated(file, now);
+    const timestamp = formatLogTimestamp(now);
+    const content = await this.app.vault.process(file, (c) => appendLogEntry(c, timestamp, text));
+    return { entry: { timestamp, text }, content };
   }
 
   /** The kinds declared by the parent project of a stream `file`, or `[]` if none. */

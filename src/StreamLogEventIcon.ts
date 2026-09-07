@@ -16,7 +16,13 @@ import {
   ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
-import { logSectionLineRange, MANUAL_LOG_MARKER, TODO_LOG_MARKERS } from "@/model";
+import { projectGanttIcon } from "@/ganttIcon";
+import {
+  logSectionLineRange,
+  MANUAL_LOG_MARKER,
+  SCHEDULE_LOG_MARKER,
+  TODO_LOG_MARKERS,
+} from "@/model";
 import { ProjectsRepository } from "@/repository";
 import {
   STREAM_STATUS_COLORS,
@@ -30,12 +36,14 @@ import {
 /**
  * What a change-log entry is, recognized by the emoji its text starts with: an
  * event the plugin logged by itself — a ToDo completion/reopen, or a stream
- * status change (the emoji of the target status) — or an entry the user added by
- * hand through the "+"/«Добавить лог» buttons (the pencil).
+ * status change (the emoji of the target status), a change of the planned dates
+ * made on the Gantt page (the calendar) — or an entry the user added by hand
+ * through the "+"/«Добавить лог» buttons (the pencil).
  */
 export type StreamLogEvent =
   | { kind: "todo"; op: keyof typeof TODO_LOG_MARKERS }
   | { kind: "status"; status: StreamStatus }
+  | { kind: "schedule" }
   | { kind: "manual" };
 
 /** Marker class on the prepended icon (also the CSS hook). */
@@ -71,6 +79,19 @@ const MANUAL_EVENT_ICON = {
   label: "Запись добавлена вручную",
 };
 
+/**
+ * Icon, tint and label of a planned-dates entry — the visual half of
+ * `SCHEDULE_LOG_MARKER`. The Gantt page's own icon (resolved lazily: icon ids are
+ * only known once Obsidian is up), in the accent color the page draws its bars in.
+ */
+function scheduleEventIcon(): { icon: string; color: string; label: string } {
+  return {
+    icon: projectGanttIcon(),
+    color: "var(--interactive-accent)",
+    label: "Сроки изменены на Гантте",
+  };
+}
+
 /** Markers the plugin no longer writes but still recognizes in existing notes. */
 const LEGACY_MARKERS: { marker: string; event: StreamLogEvent }[] = [
   // "active" was written as ⏳ before ▶️ became its canonical emoji.
@@ -93,6 +114,7 @@ const EVENT_MARKERS: { marker: string; event: StreamLogEvent }[] = [
     marker: STREAM_STATUS_EMOJI[status],
     event: { kind: "status", status } as StreamLogEvent,
   })),
+  { marker: SCHEDULE_LOG_MARKER, event: { kind: "schedule" } as StreamLogEvent },
   { marker: MANUAL_LOG_MARKER, event: { kind: "manual" } as StreamLogEvent },
   ...LEGACY_MARKERS,
 ].sort((a, b) => b.marker.length - a.marker.length);
@@ -104,6 +126,8 @@ function resolveEventIcon(event: StreamLogEvent): { icon: string; color: string;
       return TODO_EVENT_ICONS[event.op];
     case "manual":
       return MANUAL_EVENT_ICON;
+    case "schedule":
+      return scheduleEventIcon();
     case "status":
       return {
         icon: STREAM_STATUS_ICONS[event.status],
@@ -137,7 +161,8 @@ export function parseStreamLogEvent(
  * Builds the icon shown in place of an entry's event emoji: the canonical status
  * icon in its status color (the same `STREAM_STATUS_ICONS` / `STREAM_STATUS_COLORS`
  * pair the streams table, the status panel and stream links use), the ToDo
- * checkbox from {@link TODO_EVENT_ICONS}, or the pencil of a hand-added entry.
+ * checkbox from {@link TODO_EVENT_ICONS}, the Gantt icon of a planned-dates change,
+ * or the pencil of a hand-added entry.
  */
 export function createStreamLogEventIcon(event: StreamLogEvent): HTMLSpanElement {
   const { icon, color, label } = resolveEventIcon(event);

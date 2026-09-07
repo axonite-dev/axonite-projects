@@ -153,7 +153,12 @@ function asTrimmedString(value: unknown): string | undefined {
  * usable calendar day. Accepts a string opening with the date (a `YYYY-MM-DDTHH:mm`
  * value is cut to its day) and a `Date` (in case the YAML layer ever hands one over).
  */
-function asIsoDate(value: unknown): string | undefined {
+/**
+ * Normalizes a frontmatter date value to `YYYY-MM-DD`: a `Date` (YAML parsers may
+ * turn an unquoted date into one) or a string opening with the date. `undefined`
+ * for anything else.
+ */
+export function asIsoDate(value: unknown): string | undefined {
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
     const pad = (n: number): string => n.toString().padStart(2, "0");
     return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
@@ -776,6 +781,48 @@ export const TODO_LOG_MARKERS: Record<TodoTaskChange["op"], string> = {
  * the auto-logged events, whose emoji names the event itself.
  */
 export const MANUAL_LOG_MARKER = "\u270f\ufe0f";
+
+/**
+ * Emoji opening a change-log entry about the stream's planned dates (`start` /
+ * `end` set, moved or cleared on the project's Gantt page) — the calendar, the
+ * closest emoji to the Gantt page's own icon. Rendered as that icon by
+ * `StreamLogEventIcon`.
+ */
+export const SCHEDULE_LOG_MARKER = "\ud83d\udcc5";
+
+/** Planned dates of a stream as stored in frontmatter (`YYYY-MM-DD`, inclusive). */
+export interface StreamDates {
+  start: string;
+  end: string;
+}
+
+/** `2026-09-01 — 2026-09-05`, or the single day when the range is one day long. */
+export function formatStreamDates(dates: StreamDates): string {
+  return dates.start === dates.end ? dates.start : `${dates.start} \u2014 ${dates.end}`;
+}
+
+/**
+ * Renders the change-log line for a change of a stream's planned dates, opening
+ * with {@link SCHEDULE_LOG_MARKER}: dates set for the first time, moved, or cleared.
+ * `null` when nothing changed (the caller then writes no entry).
+ */
+export function scheduleChangeMessage(
+  previous: StreamDates | null,
+  next: StreamDates | null,
+): string | null {
+  if (previous === null && next === null) return null;
+  if (previous === null && next !== null) {
+    return `${SCHEDULE_LOG_MARKER} Сроки установлены: ${formatStreamDates(next)}.`;
+  }
+  if (previous !== null && next === null) {
+    return `${SCHEDULE_LOG_MARKER} Сроки убраны (были ${formatStreamDates(previous)}).`;
+  }
+  if (previous !== null && next !== null) {
+    if (previous.start === next.start && previous.end === next.end) return null;
+    return `${SCHEDULE_LOG_MARKER} Сроки изменены: ${formatStreamDates(previous)} → ${formatStreamDates(next)}.`;
+  }
+  return null;
+}
 
 /** Renders the change-log line for a {@link TodoTaskChange}. */
 export function todoChangeMessage(change: TodoTaskChange): string {
