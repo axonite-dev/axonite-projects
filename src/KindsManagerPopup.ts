@@ -208,9 +208,11 @@ export function openKindsManagerPopup(
       persist();
       handlers.onResetStreams(keys);
       render();
-    }).onDismiss(() => {
-      suppressClose = false;
-    }).open();
+    })
+      .onDismiss(() => {
+        suppressClose = false;
+      })
+      .open();
   }
 
   /** Opens the palette grid anchored to `swatch`; a click applies and closes it. */

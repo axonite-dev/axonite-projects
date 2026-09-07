@@ -14,6 +14,7 @@ import {
   computeGanttRange,
   dayOfMonth,
   daySegments,
+  DEFAULT_LABEL_WIDTH,
   formatShortDay,
   GANTT_SCALE_DEFS,
   GANTT_SCALES,
@@ -24,7 +25,7 @@ import {
   isoOfDayIndex,
   isWeekend,
   monthSegments,
-  sanitizeGanttScale,
+  sanitizeLabelWidth,
   sortGanttRows,
   todayDayIndex,
   weekSegments,
@@ -39,16 +40,14 @@ import {
   STREAM_STATUS_LABELS,
 } from "@/settings";
 import { StreamsFilterButton } from "@/StreamsFilterButton";
-import {
-  applyStreamsFilter,
-  cloneStreamsFilter,
-  EMPTY_STREAMS_FILTER,
-  sanitizeStreamsFilter,
-  StreamRow,
-  StreamsFilter,
-  streamToRow,
-} from "@/streamsView";
+import { applyStreamsFilter, StreamRow, streamToRow } from "@/streamsView";
 import { StreamsRefreshTarget } from "@/StreamsWidget";
+import {
+  cloneGanttViewState,
+  emptyGanttViewState,
+  GanttStateStore,
+  GanttViewState,
+} from "@/streamViewStore";
 
 /** View type of a project's Gantt page — also the `data-type` its leaf carries. */
 export const PROJECT_GANTT_VIEW_TYPE = "axonite-project-gantt";
@@ -64,39 +63,21 @@ export function projectGanttIcon(): string {
   return candidates.find((id) => ids.has(id) || ids.has(`lucide-${id}`)) ?? "calendar-range";
 }
 
-/** Persisted leaf state of a project's Gantt page. */
+/**
+ * Persisted leaf state of a project's Gantt page. Only the project lives here; the
+ * zoom, the filter and the names-column width are kept per project in `data.json`
+ * (see {@link GanttStateStore}), so they survive closing the tab.
+ */
 interface ProjectGanttViewState {
   project: string;
-  /** Zoom level; absent in the state {@link openProjectGanttTab} passes → the default. */
-  scale?: GanttScale;
-  /** The streams filter (the same popup as the streams widget); absent = nothing filtered. */
-  filter?: StreamsFilter;
-  /** Width of the stream-names column, px; absent → {@link DEFAULT_LABEL_WIDTH}. */
-  labelWidth?: number;
 }
 
-/** Reads a leaf state blob back into a {@link ProjectGanttViewState} (defaults filled in). */
-function readState(raw: unknown): Required<ProjectGanttViewState> {
+/** Reads the project name out of a leaf state blob. */
+function readProject(raw: unknown): string {
   const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  return {
-    project: typeof r.project === "string" ? r.project : "",
-    scale: sanitizeGanttScale(r.scale),
-    filter: sanitizeStreamsFilter(r.filter),
-    labelWidth: sanitizeLabelWidth(r.labelWidth),
-  };
+  return typeof r.project === "string" ? r.project : "";
 }
 
-/** Default width of the sticky column carrying the stream names, in pixels. */
-const DEFAULT_LABEL_WIDTH = 260;
-/** Bounds the names column can be dragged to, in pixels. */
-const MIN_LABEL_WIDTH = 120;
-const MAX_LABEL_WIDTH = 720;
-
-/** Clamps a stored column width to its bounds; anything non-numeric → the default. */
-function sanitizeLabelWidth(raw: unknown): number {
-  if (typeof raw !== "number" || !Number.isFinite(raw)) return DEFAULT_LABEL_WIDTH;
-  return Math.round(Math.min(MAX_LABEL_WIDTH, Math.max(MIN_LABEL_WIDTH, raw)));
-}
 /** Height of one stream row, in pixels (the bar is centered inside it). */
 const ROW_HEIGHT = 36;
 /** Days a bar gets when it is created with a plain click (no drag) — one week. */
@@ -118,26 +99,24 @@ type Bar = { start: number; end: number };
  * `ProjectsRepository.setStreamDates`), and the vault change then redraws the page.
  *
  * Like {@link ProjectReportView} this is a **main-area** leaf, one per project (see
- * {@link openProjectGanttTab}). The zoom level and the "show closed" toggle live in the
- * leaf state, so Obsidian persists them with the workspace.
+ * {@link openProjectGanttTab}). The zoom, the streams filter and the names-column
+ * width are persisted per project (see {@link GanttStateStore}), so they come back
+ * both after a restart and after the tab was closed and opened again.
  */
 export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   /** Project this page charts; `""` until the first {@link setState}. */
   private projectName = "";
   /** Project note's path, refreshed on every render (link resolution root). */
   private notePath = "";
-  private scale: GanttScale = sanitizeGanttScale(undefined);
-  /** The streams filter in force — the widget's popup, kept in the leaf state. */
-  private filter: StreamsFilter = cloneStreamsFilter(EMPTY_STREAMS_FILTER);
-  /** Width of the names column, px — dragged by its right edge, kept in the leaf state. */
-  private labelWidth = DEFAULT_LABEL_WIDTH;
+  /** Zoom, filter and names-column width — restored from (and written to) the store. */
+  private state: GanttViewState = emptyGanttViewState();
   /** The drag handle on the names column's right edge (repositioned on horizontal scroll). */
   private resizerEl: HTMLElement | null = null;
   /** The filter button with its popup, shared with the streams widget. */
   private readonly filterButton = new StreamsFilterButton({
-    getFilter: () => this.filter,
+    getFilter: () => this.state.filter,
     onApply: (filter) => {
-      this.filter = filter;
+      this.state.filter = filter;
       this.saveViewState();
       this.rebuild();
     },
@@ -161,6 +140,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   constructor(
     leaf: WorkspaceLeaf,
     private readonly repository: ProjectsRepository,
+    /** Remembers the zoom / filter / column width per project across openings. */
+    private readonly store: GanttStateStore,
     /** Joins the plugin's refresh registry; returns the un-registration. */
     private readonly registerHost: (host: StreamsRefreshTarget) => () => void,
     /** Writes a stream's planned dates (or clears them); the plugin owns the vault write. */
@@ -189,28 +170,15 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 
   getState(): Record<string, unknown> {
-    return {
-      project: this.projectName,
-      scale: this.scale,
-      filter: cloneStreamsFilter(this.filter),
-      labelWidth: this.labelWidth,
-    } satisfies ProjectGanttViewState;
+    return { project: this.projectName } satisfies ProjectGanttViewState;
   }
 
   async setState(state: unknown, result: ViewStateResult): Promise<void> {
-    const next = readState(state);
-    const changed =
-      next.project !== this.projectName ||
-      next.scale !== this.scale ||
-      next.labelWidth !== this.labelWidth ||
-      JSON.stringify(next.filter) !== JSON.stringify(this.filter);
-    if (changed) {
-      const projectChanged = next.project !== this.projectName;
-      this.projectName = next.project;
-      this.scale = next.scale;
-      this.filter = next.filter;
-      this.labelWidth = next.labelWidth;
-      if (projectChanged) this.lastView = null;
+    const project = readProject(state);
+    if (project !== this.projectName) {
+      this.projectName = project;
+      this.lastView = null;
+      this.restoreState();
       this.rebuild();
       // Заголовок вкладки уже отрисован с прежним названием — просим Obsidian
       // перечитать его (метода нет в публичных типах, но он есть).
@@ -245,9 +213,15 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.renderChart();
   }
 
-  /** Persists the header's settings (scale, filter) into the workspace layout. */
+  /** Adopts the saved state (zoom, filter, column width) of this project, if any. */
+  private restoreState(): void {
+    this.state = this.store.load(this.projectName) ?? emptyGanttViewState();
+  }
+
+  /** Persists the header's settings (zoom, filter, column width) for this project. */
   private saveViewState(): void {
-    this.app.workspace.requestSaveLayout();
+    if (this.projectName.length === 0) return;
+    this.store.save(this.projectName, cloneGanttViewState(this.state));
   }
 
   /**
@@ -292,8 +266,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         text: GANTT_SCALE_DEFS[scale].label,
       });
       button.type = "button";
-      button.toggleClass("is-selected", scale === this.scale);
-      button.setAttribute("aria-pressed", String(scale === this.scale));
+      button.toggleClass("is-selected", scale === this.state.scale);
+      button.setAttribute("aria-pressed", String(scale === this.state.scale));
       button.addEventListener("click", () => this.setScale(scale));
     }
 
@@ -311,8 +285,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
 
   /** Switches the zoom, keeping the day at the left edge where it was. */
   private setScale(scale: GanttScale): void {
-    if (scale === this.scale) return;
-    this.scale = scale;
+    if (scale === this.state.scale) return;
+    this.state.scale = scale;
     this.saveViewState();
     this.rebuild();
   }
@@ -355,7 +329,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       this.renderHint(scroll, "Стримов пока нет.");
       return;
     }
-    const visible = applyStreamsFilter(rows, this.filter);
+    const visible = applyStreamsFilter(rows, this.state.filter);
     if (visible.length === 0) {
       this.renderHint(scroll, "Нет стримов, удовлетворяющих условиям.");
       return;
@@ -363,7 +337,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
 
     const today = todayDayIndex();
     const range = computeGanttRange(visible, today);
-    const { dayWidth, unit } = GANTT_SCALE_DEFS[this.scale];
+    const { dayWidth, unit } = GANTT_SCALE_DEFS[this.state.scale];
     const timelineWidth = (range.end - range.start) * dayWidth;
     const sorted = sortGanttRows(visible);
 
@@ -398,7 +372,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const { range, dayWidth } = this.lastView;
     // The label column is sticky, so the timeline's visible width is what is left of
     // the viewport; a not-yet-laid-out leaf (opened in the background) reports 0.
-    const viewport = Math.max(scroll.clientWidth - this.labelWidth, 240);
+    const viewport = Math.max(scroll.clientWidth - this.state.labelWidth, 240);
     const left = (todayDayIndex() - range.start) * dayWidth - viewport / 4;
     scroll.scrollTo({ left: Math.max(0, left), behavior: smooth ? "smooth" : "auto" });
   }
@@ -417,7 +391,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   ): void {
     const overlay = chart.createDiv({ cls: "axonite-projects-gantt-grid" });
     overlay.style.width = `${timelineWidth}px`;
-    const dayWidth = GANTT_SCALE_DEFS[this.scale].dayWidth;
+    const dayWidth = GANTT_SCALE_DEFS[this.state.scale].dayWidth;
     const x = (day: number): string => `${(day - range.start) * dayWidth}px`;
 
     // Weekends first, so the lines draw over them.
@@ -459,7 +433,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     chart.createDiv({ cls: "axonite-projects-gantt-corner" });
     const header = chart.createDiv({ cls: "axonite-projects-gantt-header" });
     const months = header.createDiv({ cls: "axonite-projects-gantt-header-row is-months" });
-    const dayWidth = GANTT_SCALE_DEFS[this.scale].dayWidth;
+    const dayWidth = GANTT_SCALE_DEFS[this.state.scale].dayWidth;
     this.monthLabels = monthSegments(range).map((segment) => ({
       el: this.renderHeaderCell(months, segment).querySelector("span") as HTMLElement,
       left: segment.offset * dayWidth,
@@ -497,7 +471,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const scroll = this.scrollEl;
     if (!scroll || this.monthLabels.length === 0) return;
     const windowLeft = scroll.scrollLeft;
-    const windowRight = windowLeft + Math.max(scroll.clientWidth - this.labelWidth, 0);
+    const windowRight = windowLeft + Math.max(scroll.clientWidth - this.state.labelWidth, 0);
     for (const label of this.monthLabels) {
       const { el, left, width } = label;
       const visibleLeft = Math.max(left, windowLeft);
@@ -529,9 +503,9 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
 
   /**
    * One stream: the sticky label cell (kind stripe, priority and status icons, title)
-   * and its track. Neither opens the note on click — the streams tab beside the chart
-   * is for that; the bar's context menu keeps «Открыть стрим» for the odd case.
-   * A scheduled row draws its bar; an
+   * and its track. A click on the label opens the stream note — the same gesture as a
+   * row of the streams table; the track itself does not (there a click sets dates), so
+   * the bar's context menu keeps «Открыть стрим». A scheduled row draws its bar; an
    * unscheduled one draws a faint prompt and lets a click or a press-drag on the track
    * create the bar.
    */
@@ -552,6 +526,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     label.addEventListener("pointerenter", () => {
       setTooltip(title, title.scrollWidth > title.clientWidth ? row.title : "");
     });
+    label.addEventListener("click", () => this.openStream(row.path));
 
     const track = chart.createDiv({ cls: "axonite-projects-gantt-track" });
     const bar = barOfRow(row);
@@ -580,13 +555,13 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const scroll = this.scrollEl;
     const handle = this.resizerEl;
     if (!scroll || !handle || !handle.isConnected) return;
-    handle.style.left = `${scroll.scrollLeft + this.labelWidth - 4}px`;
+    handle.style.left = `${scroll.scrollLeft + this.state.labelWidth - 4}px`;
   }
 
   /** Writes the names column width into the chart's grid (also live, mid-drag). */
   private applyLabelWidth(chart: HTMLElement): void {
-    chart.style.setProperty("--axonite-gantt-label", `${this.labelWidth}px`);
-    chart.style.gridTemplateColumns = `${this.labelWidth}px var(--axonite-gantt-timeline)`;
+    chart.style.setProperty("--axonite-gantt-label", `${this.state.labelWidth}px`);
+    chart.style.gridTemplateColumns = `${this.state.labelWidth}px var(--axonite-gantt-timeline)`;
     this.layoutResizer();
   }
 
@@ -604,7 +579,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     setTooltip(handle, "Потяните, чтобы изменить ширину колонки; двойной клик — сбросить");
 
     handle.addEventListener("dblclick", () => {
-      this.labelWidth = DEFAULT_LABEL_WIDTH;
+      this.state.labelWidth = DEFAULT_LABEL_WIDTH;
       this.applyLabelWidth(chart);
       this.layoutMonthLabels();
       this.saveViewState();
@@ -614,12 +589,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       if (event.button !== 0) return;
       event.preventDefault();
       const startX = event.clientX;
-      const startWidth = this.labelWidth;
+      const startWidth = this.state.labelWidth;
       handle.addClass("is-dragging");
       handle.setPointerCapture(event.pointerId);
 
       const onMove = (move: PointerEvent) => {
-        this.labelWidth = sanitizeLabelWidth(startWidth + move.clientX - startX);
+        this.state.labelWidth = sanitizeLabelWidth(startWidth + move.clientX - startX);
         this.applyLabelWidth(chart);
         this.layoutMonthLabels();
       };
@@ -628,7 +603,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         handle.removeEventListener("pointerup", onUp);
         handle.removeEventListener("pointercancel", onUp);
         handle.removeClass("is-dragging");
-        if (this.labelWidth !== startWidth) this.saveViewState();
+        if (this.state.labelWidth !== startWidth) this.saveViewState();
       };
       handle.addEventListener("pointermove", onMove);
       handle.addEventListener("pointerup", onUp);
@@ -868,9 +843,9 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
 
 /**
  * Opens `project`'s Gantt page in the main tab area, or reveals the one already open
- * for it — the panel's menu never spawns a second tab for the same project. The
- * scale and the closed toggle are not passed here: a re-created tab starts from the
- * defaults, a restored one keeps what Obsidian persisted in its leaf state.
+ * for it — the panel's menu never spawns a second tab for the same project. Only the
+ * project is passed: the view restores the zoom, the filter and the column width for
+ * it from the store.
  */
 export async function openProjectGanttTab(workspace: Workspace, project: string): Promise<void> {
   const existing = workspace
@@ -897,5 +872,5 @@ export async function openProjectGanttTab(workspace: Workspace, project: string)
 function ganttProjectOfLeaf(leaf: WorkspaceLeaf): string {
   const view = leaf.view;
   if (view instanceof ProjectGanttView && view.project.length > 0) return view.project;
-  return readState(leaf.getViewState().state).project;
+  return readProject(leaf.getViewState().state);
 }

@@ -64,7 +64,9 @@ function resolveStreamStatus(
   if (!linkpath) return null;
   const target = app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath);
   if (!target || !repository.isStreamNote(target)) return null;
-  return parseStreamFrontmatter(app.metadataCache.getFileCache(target)?.frontmatter)?.status ?? null;
+  return (
+    parseStreamFrontmatter(app.metadataCache.getFileCache(target)?.frontmatter)?.status ?? null
+  );
 }
 
 /**

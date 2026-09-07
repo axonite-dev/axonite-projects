@@ -158,6 +158,17 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
     // Распорка между названием и кнопками: без неё ссылка растягивалась бы на всю
     // свободную ширину заголовка и ловила клики далеко правее самого текста.
     title.createSpan({ cls: "axonite-projects-panel-title-spacer" });
+    // Кнопки страниц проекта — «Отчёты» и «Гантт» — продублированы из меню «⋯»
+    // слева от поиска: это две самые частые точки входа, и лезть за ними в меню
+    // каждый раз неудобно. Своя группа, а не `controls`: тот элемент виджет
+    // очищает на каждой перерисовке.
+    const pages = title.createDiv({ cls: "axonite-projects-panel-title-controls" });
+    this.renderPageButton(pages, PROJECT_REPORT_ICON, "Отчёты", () =>
+      openProjectReportTab(this.app.workspace, this.projectName),
+    );
+    this.renderPageButton(pages, projectGanttIcon(), "Гантт", () =>
+      openProjectGanttTab(this.app.workspace, this.projectName),
+    );
     // Кнопки виджета (поиск и фильтр) живут в заголовке, слева от «⋯» — виджет
     // рисует их сюда сам (см. `controlsEl` ниже).
     const controls = title.createDiv({ cls: "axonite-projects-panel-title-controls" });
@@ -192,6 +203,31 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
       },
     });
     this.widget.mount();
+  }
+
+  /**
+   * One of the header's page buttons («Отчёты», «Гантт»): a flat `clickable-icon`
+   * opening (or revealing) that page of the current project — the same action as the
+   * "⋯" menu item of the same name.
+   */
+  private renderPageButton(
+    parent: HTMLElement,
+    icon: string,
+    label: string,
+    open: () => Promise<void>,
+  ): void {
+    const button = parent.createEl("button", {
+      cls: "clickable-icon axonite-projects-panel-title-page-btn",
+    });
+    button.type = "button";
+    setIcon(button, icon);
+    setTooltip(button, label);
+    button.setAttribute("aria-label", label);
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void open();
+    });
   }
 
   /**

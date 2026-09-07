@@ -1,7 +1,18 @@
 import {
+  DEFAULT_LABEL_WIDTH,
+  DEFAULT_GANTT_SCALE,
+  GanttScale,
+  sanitizeGanttScale,
+  sanitizeLabelWidth,
+} from "@/gantt";
+import {
+  cloneStreamsFilter,
+  EMPTY_STREAMS_FILTER,
   LogPeriod,
   sanitizeLogPeriod,
+  sanitizeStreamsFilter,
   sanitizeStreamsViewState,
+  StreamsFilter,
   StreamsViewState,
 } from "@/streamsView";
 
@@ -96,6 +107,72 @@ export function sanitizeStoredReportPeriods(raw: unknown): Record<string, LogPer
   if (raw && typeof raw === "object") {
     for (const [project, value] of Object.entries(raw as Record<string, unknown>)) {
       out[project] = sanitizeLogPeriod(value);
+    }
+  }
+  return out;
+}
+
+/**
+ * What a project's Gantt page remembers between openings: the zoom, the streams
+ * filter and the width of the names column. Kept in `data.json` rather than in the
+ * leaf state, so closing the tab (or opening it fresh from the «⋯» menu) does not
+ * throw the settings away.
+ */
+export interface GanttViewState {
+  scale: GanttScale;
+  filter: StreamsFilter;
+  labelWidth: number;
+}
+
+/** The state a Gantt page opens with when nothing is stored for its project. */
+export function emptyGanttViewState(): GanttViewState {
+  return {
+    scale: DEFAULT_GANTT_SCALE,
+    filter: cloneStreamsFilter(EMPTY_STREAMS_FILTER),
+    labelWidth: DEFAULT_LABEL_WIDTH,
+  };
+}
+
+/** Deep copy — the view mutates its own state in place, the store keeps its own. */
+export function cloneGanttViewState(state: GanttViewState): GanttViewState {
+  return {
+    scale: state.scale,
+    filter: cloneStreamsFilter(state.filter),
+    labelWidth: state.labelWidth,
+  };
+}
+
+/** Coerces an untrusted blob (a hand-edited `data.json`) into a {@link GanttViewState}. */
+export function sanitizeGanttViewState(raw: unknown): GanttViewState {
+  const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  return {
+    scale: sanitizeGanttScale(r.scale),
+    filter: sanitizeStreamsFilter(r.filter),
+    labelWidth: sanitizeLabelWidth(r.labelWidth),
+  };
+}
+
+/**
+ * Persistence port for the Gantt pages' view state, keyed by project name — the
+ * Gantt counterpart of {@link LogPeriodStore}.
+ */
+export interface GanttStateStore {
+  /** Returns a fresh copy of the saved state for `project`, or `null` if none is stored. */
+  load(project: string): GanttViewState | null;
+  /** Persists `state` for `project`. The implementation may debounce the actual write. */
+  save(project: string, state: GanttViewState): void;
+}
+
+/**
+ * Coerces the raw `ganttViews` blob from `data.json` into a map of validated states —
+ * each entry runs through {@link sanitizeGanttViewState}, so a partial or hand-edited
+ * file loads cleanly instead of throwing.
+ */
+export function sanitizeStoredGanttViews(raw: unknown): Record<string, GanttViewState> {
+  const out: Record<string, GanttViewState> = {};
+  if (raw && typeof raw === "object") {
+    for (const [project, value] of Object.entries(raw as Record<string, unknown>)) {
+      out[project] = sanitizeGanttViewState(value);
     }
   }
   return out;

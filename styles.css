@@ -1143,6 +1143,14 @@
   gap: var(--size-2-1);
 }
 
+/* Кнопки страниц проекта («Отчёты», «Гантт») в заголовке — такие же плоские
+   `clickable-icon`, что и поиск с фильтром рядом: размер глифа фиксируем явно,
+   потому что заголовок задаёт свой размер шрифта. */
+.axonite-projects-panel-title-page-btn {
+  --icon-size: var(--icon-s);
+  flex: 0 0 auto;
+}
+
 /*
  * «⋯» в заголовке панели — штатный `clickable-icon`: без рамки и фона, фон появляется
  * на ховере. Заголовок задаёт свой размер шрифта, поэтому размер глифа фиксируем явно
@@ -1521,6 +1529,21 @@
   border-bottom: 1px solid var(--background-modifier-border-hover);
   color: var(--text-normal);
   font-size: var(--font-ui-medium);
+  cursor: pointer;
+}
+
+/*
+ * Клик по названию открывает заметку стрима — подсветка при наведении, как у строк
+ * таблицы стримов. Подсветка кладётся слоем поверх непрозрачного фона колонки, а не
+ * заменяет его: `--background-modifier-hover` полупрозрачный, и при прокрутке ленты
+ * сквозь него просвечивала бы подложка (выходные, линии сетки), над которой стоит
+ * липкая колонка названий.
+ */
+.axonite-projects-gantt-label:hover {
+  background-image: linear-gradient(
+    var(--background-modifier-hover),
+    var(--background-modifier-hover)
+  );
 }
 
 .axonite-projects-gantt-label.is-unscheduled .axonite-projects-streams-title-text {

@@ -100,6 +100,18 @@ export function sanitizeGanttScale(raw: unknown): GanttScale {
     : DEFAULT_GANTT_SCALE;
 }
 
+/** Default width of the sticky column carrying the stream names, in pixels. */
+export const DEFAULT_LABEL_WIDTH = 260;
+/** Bounds the names column can be dragged to, in pixels. */
+export const MIN_LABEL_WIDTH = 120;
+export const MAX_LABEL_WIDTH = 720;
+
+/** Clamps a stored column width to its bounds; anything non-numeric → the default. */
+export function sanitizeLabelWidth(raw: unknown): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return DEFAULT_LABEL_WIDTH;
+  return Math.round(Math.min(MAX_LABEL_WIDTH, Math.max(MIN_LABEL_WIDTH, raw)));
+}
+
 /** The days the Gantt draws: `[start, end)` in day indices. */
 export interface GanttRange {
   start: number;

@@ -54,8 +54,12 @@ import { PROJECT_GANTT_VIEW_TYPE, ProjectGanttView } from "@/ProjectGanttView";
 import { openProjectsMenuPopup } from "@/ProjectsMenuPopup";
 import { cloneStreamsViewState, LogPeriod, StreamsViewState } from "@/streamsView";
 import {
+  cloneGanttViewState,
+  GanttStateStore,
+  GanttViewState,
   LEGACY_REPORT_VIEW_ID_PREFIX,
   LogPeriodStore,
+  sanitizeStoredGanttViews,
   sanitizeStoredReportPeriods,
   sanitizeStoredStreamViews,
   StreamsViewStore,
@@ -73,6 +77,8 @@ interface PersistedData {
   streamViews: Record<string, StreamsViewState>;
   /** The window each project's report page covers, keyed by project name. */
   reportPeriods: Record<string, LogPeriod>;
+  /** Zoom, filter and column width of each project's Gantt page, keyed by project name. */
+  ganttViews: Record<string, GanttViewState>;
   /** Projects whose streams tab was open when the workspace was last touched. */
   openProjectTabs: string[];
 }
@@ -102,6 +108,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
   private streamViews: Record<string, StreamsViewState> = {};
   /** Persisted report period per project; loaded from / saved to `data.json`. */
   private reportPeriods: Record<string, LogPeriod> = {};
+  /** Persisted Gantt view state per project; loaded from / saved to `data.json`. */
+  private ganttViews: Record<string, GanttViewState> = {};
   /** Projects whose streams tab is open — persisted so a restart re-creates them. */
   private openProjectTabs: string[] = [];
   /** Set in `onunload`: the tab teardown it triggers must not erase the saved list. */
@@ -282,8 +290,12 @@ export default class AxoniteProjectsPlugin extends Plugin {
     this.registerView(
       PROJECT_GANTT_VIEW_TYPE,
       (leaf) =>
-        new ProjectGanttView(leaf, this.repository, registerHost, (path, dates) =>
-          this.changeStreamDates(path, dates),
+        new ProjectGanttView(
+          leaf,
+          this.repository,
+          this.ganttStateStore,
+          registerHost,
+          (path, dates) => this.changeStreamDates(path, dates),
         ),
     );
     // Вкладки проектов, открытые в прошлой сессии, восстанавливаются сами: Obsidian
@@ -374,6 +386,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
         if (id.startsWith(LEGACY_REPORT_VIEW_ID_PREFIX)) delete this.streamViews[id];
       }
       this.reportPeriods = sanitizeStoredReportPeriods(data.reportPeriods);
+      this.ganttViews = sanitizeStoredGanttViews(data.ganttViews);
       this.openProjectTabs = sanitizeOpenProjectTabs(data.openProjectTabs);
       // Sanitizing drops fields the current schema no longer has (`sortBy`/`sortDir`
       // of the removed date column, say). Rewrite the file when that actually changed
@@ -388,6 +401,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       this.settings = { ...DEFAULT_SETTINGS, ...(raw ?? {}) };
       this.streamViews = {};
       this.reportPeriods = {};
+      this.ganttViews = {};
       this.openProjectTabs = [];
     }
   }
@@ -402,6 +416,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       settings: this.settings,
       streamViews: this.streamViews,
       reportPeriods: this.reportPeriods,
+      ganttViews: this.ganttViews,
       openProjectTabs: this.openProjectTabs,
     };
     await this.saveData(data);
@@ -430,6 +445,20 @@ export default class AxoniteProjectsPlugin extends Plugin {
       },
       save: (project, period) => {
         this.reportPeriods[project] = { ...period };
+        this.persistStreamViews();
+      },
+    };
+  }
+
+  /** Backs the Gantt pages' {@link GanttStateStore} with the `data.json` map. */
+  private get ganttStateStore(): GanttStateStore {
+    return {
+      load: (project) => {
+        const saved = this.ganttViews[project];
+        return saved ? cloneGanttViewState(saved) : null;
+      },
+      save: (project, state) => {
+        this.ganttViews[project] = cloneGanttViewState(state);
         this.persistStreamViews();
       },
     };
