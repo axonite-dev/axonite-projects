@@ -71,6 +71,8 @@ interface ProjectGanttViewState {
   scale?: GanttScale;
   /** The streams filter (the same popup as the streams widget); absent = nothing filtered. */
   filter?: StreamsFilter;
+  /** Width of the stream-names column, px; absent → {@link DEFAULT_LABEL_WIDTH}. */
+  labelWidth?: number;
 }
 
 /** Reads a leaf state blob back into a {@link ProjectGanttViewState} (defaults filled in). */
@@ -80,11 +82,21 @@ function readState(raw: unknown): Required<ProjectGanttViewState> {
     project: typeof r.project === "string" ? r.project : "",
     scale: sanitizeGanttScale(r.scale),
     filter: sanitizeStreamsFilter(r.filter),
+    labelWidth: sanitizeLabelWidth(r.labelWidth),
   };
 }
 
-/** Width of the sticky column carrying the stream names, in pixels. */
-const LABEL_WIDTH = 260;
+/** Default width of the sticky column carrying the stream names, in pixels. */
+const DEFAULT_LABEL_WIDTH = 260;
+/** Bounds the names column can be dragged to, in pixels. */
+const MIN_LABEL_WIDTH = 120;
+const MAX_LABEL_WIDTH = 720;
+
+/** Clamps a stored column width to its bounds; anything non-numeric → the default. */
+function sanitizeLabelWidth(raw: unknown): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return DEFAULT_LABEL_WIDTH;
+  return Math.round(Math.min(MAX_LABEL_WIDTH, Math.max(MIN_LABEL_WIDTH, raw)));
+}
 /** Height of one stream row, in pixels (the bar is centered inside it). */
 const ROW_HEIGHT = 36;
 /** Days a bar gets when it is created with a plain click (no drag) — one week. */
@@ -117,6 +129,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   private scale: GanttScale = sanitizeGanttScale(undefined);
   /** The streams filter in force — the widget's popup, kept in the leaf state. */
   private filter: StreamsFilter = cloneStreamsFilter(EMPTY_STREAMS_FILTER);
+  /** Width of the names column, px — dragged by its right edge, kept in the leaf state. */
+  private labelWidth = DEFAULT_LABEL_WIDTH;
+  /** The drag handle on the names column's right edge (repositioned on horizontal scroll). */
+  private resizerEl: HTMLElement | null = null;
   /** The filter button with its popup, shared with the streams widget. */
   private readonly filterButton = new StreamsFilterButton({
     getFilter: () => this.filter,
@@ -177,6 +193,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       project: this.projectName,
       scale: this.scale,
       filter: cloneStreamsFilter(this.filter),
+      labelWidth: this.labelWidth,
     } satisfies ProjectGanttViewState;
   }
 
@@ -185,12 +202,14 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const changed =
       next.project !== this.projectName ||
       next.scale !== this.scale ||
+      next.labelWidth !== this.labelWidth ||
       JSON.stringify(next.filter) !== JSON.stringify(this.filter);
     if (changed) {
       const projectChanged = next.project !== this.projectName;
       this.projectName = next.project;
       this.scale = next.scale;
       this.filter = next.filter;
+      this.labelWidth = next.labelWidth;
       if (projectChanged) this.lastView = null;
       this.rebuild();
       // Заголовок вкладки уже отрисован с прежним названием — просим Obsidian
@@ -245,7 +264,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.contentEl.empty();
     this.renderHeader(this.contentEl);
     this.scrollEl = this.contentEl.createDiv({ cls: "axonite-projects-gantt-scroll" });
-    this.registerDomEvent(this.scrollEl, "scroll", () => this.layoutMonthLabels());
+    this.registerDomEvent(this.scrollEl, "scroll", () => {
+      this.layoutMonthLabels();
+      this.layoutResizer();
+    });
     this.renderChart(leftEdgeDay);
   }
 
@@ -347,17 +369,19 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
 
     const chart = scroll.createDiv({ cls: "axonite-projects-gantt" });
     chart.style.setProperty("--axonite-gantt-day", `${dayWidth}px`);
-    chart.style.setProperty("--axonite-gantt-label", `${LABEL_WIDTH}px`);
     chart.style.setProperty("--axonite-gantt-row", `${ROW_HEIGHT}px`);
-    chart.style.gridTemplateColumns = `${LABEL_WIDTH}px ${timelineWidth}px`;
+    chart.style.setProperty("--axonite-gantt-timeline", `${timelineWidth}px`);
+    this.applyLabelWidth(chart);
 
     this.renderGridOverlay(chart, range, unit, today, timelineWidth);
     this.renderTimelineHeader(chart, range, unit, today);
     for (const row of sorted) this.renderRow(chart, row, range, dayWidth);
+    this.renderLabelResizer(chart);
 
     this.lastView = { range, dayWidth };
     if (leftEdgeDay === null) this.scrollToToday(false);
     else scroll.scrollLeft = (leftEdgeDay - range.start) * dayWidth;
+    this.layoutResizer();
   }
 
   /** The (fractional) day index at the timeline's left edge, or `null` before the first draw. */
@@ -374,7 +398,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const { range, dayWidth } = this.lastView;
     // The label column is sticky, so the timeline's visible width is what is left of
     // the viewport; a not-yet-laid-out leaf (opened in the background) reports 0.
-    const viewport = Math.max(scroll.clientWidth - LABEL_WIDTH, 240);
+    const viewport = Math.max(scroll.clientWidth - this.labelWidth, 240);
     const left = (todayDayIndex() - range.start) * dayWidth - viewport / 4;
     scroll.scrollTo({ left: Math.max(0, left), behavior: smooth ? "smooth" : "auto" });
   }
@@ -473,7 +497,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const scroll = this.scrollEl;
     if (!scroll || this.monthLabels.length === 0) return;
     const windowLeft = scroll.scrollLeft;
-    const windowRight = windowLeft + Math.max(scroll.clientWidth - LABEL_WIDTH, 0);
+    const windowRight = windowLeft + Math.max(scroll.clientWidth - this.labelWidth, 0);
     for (const label of this.monthLabels) {
       const { el, left, width } = label;
       const visibleLeft = Math.max(left, windowLeft);
@@ -523,7 +547,11 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     setIcon(statusIcon, STREAM_STATUS_ICONS[row.status]);
     statusIcon.style.color = STREAM_STATUS_COLORS[row.status];
     statusIcon.setAttribute("aria-label", STREAM_STATUS_LABELS[row.status]);
-    label.createSpan({ cls: "axonite-projects-streams-title-text", text: row.title });
+    const title = label.createSpan({ cls: "axonite-projects-streams-title-text", text: row.title });
+    // Full title on hover, but only while the column is too narrow to show it whole.
+    label.addEventListener("pointerenter", () => {
+      setTooltip(title, title.scrollWidth > title.clientWidth ? row.title : "");
+    });
 
     const track = chart.createDiv({ cls: "axonite-projects-gantt-track" });
     const bar = barOfRow(row);
@@ -543,6 +571,69 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     track.addEventListener("pointerdown", (event) =>
       this.beginCreateDrag(event, track, row, range, dayWidth),
     );
+  }
+
+  // --- Names column width ---------------------------------------------------------
+
+  /** Keeps the drag handle on the sticky column's edge as the chart scrolls sideways. */
+  private layoutResizer(): void {
+    const scroll = this.scrollEl;
+    const handle = this.resizerEl;
+    if (!scroll || !handle || !handle.isConnected) return;
+    handle.style.left = `${scroll.scrollLeft + this.labelWidth - 4}px`;
+  }
+
+  /** Writes the names column width into the chart's grid (also live, mid-drag). */
+  private applyLabelWidth(chart: HTMLElement): void {
+    chart.style.setProperty("--axonite-gantt-label", `${this.labelWidth}px`);
+    chart.style.gridTemplateColumns = `${this.labelWidth}px var(--axonite-gantt-timeline)`;
+    this.layoutResizer();
+  }
+
+  /**
+   * The drag handle on the right edge of the names column: a thin strip over the whole
+   * chart height. It is absolutely positioned (an absolute grid child takes no cell, so
+   * the rows keep their layout) and follows the horizontal scroll via
+   * {@link layoutResizer}, which keeps it on the sticky column's edge. Dragging resizes
+   * the column in place; a double click restores the default width. The width is
+   * persisted in the leaf state on release.
+   */
+  private renderLabelResizer(chart: HTMLElement): void {
+    const handle = chart.createDiv({ cls: "axonite-projects-gantt-resizer" });
+    this.resizerEl = handle;
+    setTooltip(handle, "Потяните, чтобы изменить ширину колонки; двойной клик — сбросить");
+
+    handle.addEventListener("dblclick", () => {
+      this.labelWidth = DEFAULT_LABEL_WIDTH;
+      this.applyLabelWidth(chart);
+      this.layoutMonthLabels();
+      this.saveViewState();
+    });
+
+    handle.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const startX = event.clientX;
+      const startWidth = this.labelWidth;
+      handle.addClass("is-dragging");
+      handle.setPointerCapture(event.pointerId);
+
+      const onMove = (move: PointerEvent) => {
+        this.labelWidth = sanitizeLabelWidth(startWidth + move.clientX - startX);
+        this.applyLabelWidth(chart);
+        this.layoutMonthLabels();
+      };
+      const onUp = () => {
+        handle.removeEventListener("pointermove", onMove);
+        handle.removeEventListener("pointerup", onUp);
+        handle.removeEventListener("pointercancel", onUp);
+        handle.removeClass("is-dragging");
+        if (this.labelWidth !== startWidth) this.saveViewState();
+      };
+      handle.addEventListener("pointermove", onMove);
+      handle.addEventListener("pointerup", onUp);
+      handle.addEventListener("pointercancel", onUp);
+    });
   }
 
   /** The bar of a scheduled row, with its resize handles, date label and context menu. */

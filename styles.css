@@ -1527,6 +1527,38 @@
   color: var(--text-muted);
 }
 
+/*
+ * Ручка ширины колонки названий: узкая полоска на правой границе колонки во всю
+ * высоту грида. Абсолютная (ячейку грида не занимает), `left` выставляет JS при
+ * прокрутке, чтобы она держалась на границе липкой колонки. Подсвечивается при наведении и во время
+ * перетаскивания; двойной клик возвращает ширину по умолчанию.
+ */
+.axonite-projects-gantt-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 5;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.axonite-projects-gantt-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background-color: transparent;
+  transition: background-color 120ms ease-in;
+}
+
+.axonite-projects-gantt-resizer:hover::after,
+.axonite-projects-gantt-resizer.is-dragging::after {
+  background-color: var(--interactive-accent);
+}
+
 /* Дорожка строки: на ней лежит «колбаска»; у стрима без сроков — подсказка и курсор
    создания, клик или протяжка по дорожке задаёт сроки. */
 .axonite-projects-gantt-track {
