@@ -83,24 +83,17 @@ export function cloneStreamsFilter(filter: StreamsFilter): StreamsFilter {
 
 /** Widget state: how the table is narrowed and filtered. */
 export interface StreamsViewState {
-  /** Selected project, or `null` for all projects in scope. */
-  projectFilter: string | null;
   /** Live toolbar search on the title (case-insensitive substring). */
   search: string;
   /** Popup filter, committed via "Применить". */
   filter: StreamsFilter;
-  /**
-   * Whether the fold-out search row is unfolded. Only hosts that put the search
-   * toggle in their header (the project streams tab) fold it; the code block's
-   * toolbar always shows the field.
-   */
+  /** Whether the fold-out search row below the tab header is unfolded. */
   searchOpen: boolean;
 }
 
 /** A fresh default state: nothing narrowed, nothing filtered. */
 export function createDefaultStreamsViewState(): StreamsViewState {
   return {
-    projectFilter: null,
     search: "",
     filter: cloneStreamsFilter(EMPTY_STREAMS_FILTER),
     searchOpen: false,
@@ -110,7 +103,6 @@ export function createDefaultStreamsViewState(): StreamsViewState {
 /** A deep copy of a view state (clones the nested filter) — used when persisting/restoring. */
 export function cloneStreamsViewState(state: StreamsViewState): StreamsViewState {
   return {
-    projectFilter: state.projectFilter,
     search: state.search,
     filter: cloneStreamsFilter(state.filter),
     searchOpen: state.searchOpen,
@@ -153,10 +145,8 @@ export function sanitizeStreamsViewState(raw: unknown): StreamsViewState {
   if (!raw || typeof raw !== "object") return state;
   const r = raw as Record<string, unknown>;
   // Fields older versions stored — `sortBy`/`sortDir` of the removed date column, the
-  // `view` switch of the removed logs view — are ignored here and disappear on the
-  // next write.
-  if (typeof r.projectFilter === "string") state.projectFilter = r.projectFilter;
-  else if (r.projectFilter === null) state.projectFilter = null;
+  // `view` switch of the removed logs view, `projectFilter` of the removed multi-project
+  // code block — are ignored here and disappear on the next write.
   if (typeof r.search === "string") state.search = r.search;
   if (typeof r.searchOpen === "boolean") state.searchOpen = r.searchOpen;
   state.filter = sanitizeStreamsFilter(r.filter);
@@ -216,16 +206,6 @@ export function sortStreamRows(rows: StreamRow[]): StreamRow[] {
     if (byStatus !== 0) return byStatus;
     return a.title.localeCompare(b.title);
   });
-}
-
-/** Distinct project names present in `rows`, alphabetically. */
-export function distinctProjects(rows: StreamRow[]): string[] {
-  return [...new Set(rows.map((row) => row.project))].sort((a, b) => a.localeCompare(b));
-}
-
-/** Rows of `project`, or all rows when `project` is `null`. */
-export function filterByProject(rows: StreamRow[], project: string | null): StreamRow[] {
-  return project === null ? rows : rows.filter((row) => row.project === project);
 }
 
 /**

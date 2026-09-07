@@ -16,19 +16,13 @@ import {
   StreamsViewState,
 } from "@/streamsView";
 
-/**
- * Prefix marking a persisted streams-view id. Kept distinctive so the ids are
- * greppable across the vault and recognizable in `data.json` when pruning entries
- * of blocks that no longer exist.
- */
+/** Prefix marking a persisted streams-view id — recognizable in `data.json`. */
 export const STREAM_VIEW_ID_PREFIX = "axp-";
 
 /**
- * Prefix of the persisted view-state key of a project's streams tab. Unlike a code
- * block, a tab has no source text to stamp an id into, so its key is derived from
- * the project name; the `:` separator can never appear in the 8 base36 characters
- * {@link generateStreamViewId} produces, so tab keys and block ids cannot collide.
- * A future "prune ids of blocks that no longer exist" routine must keep these.
+ * Prefix of the persisted view-state key of a project's streams tab; the key is
+ * derived from the project name. (Entries `axp-<8 base36 chars>` without the `view:`
+ * separator belong to the removed in-note code block and are dead weight.)
  */
 export const PROJECT_VIEW_ID_PREFIX = `${STREAM_VIEW_ID_PREFIX}view:`;
 
@@ -45,22 +39,8 @@ export function projectStreamViewId(project: string): string {
 export const LEGACY_REPORT_VIEW_ID_PREFIX = `${STREAM_VIEW_ID_PREFIX}report:`;
 
 /**
- * Generates a stable id for a streams block — `{@link STREAM_VIEW_ID_PREFIX}` + 8
- * base36 chars drawn from the platform CSPRNG. The ~2.8·10¹² space makes collisions
- * implausible at vault scale, while staying short enough not to clutter the block
- * body. Written once into the block's `id:` key, then used as the `data.json` key.
- */
-export function generateStreamViewId(): string {
-  const bytes = new Uint8Array(8);
-  crypto.getRandomValues(bytes);
-  let suffix = "";
-  for (const byte of bytes) suffix += (byte % 36).toString(36);
-  return STREAM_VIEW_ID_PREFIX + suffix;
-}
-
-/**
- * Persistence port for a block's {@link StreamsViewState}, keyed by its block id.
- * The plugin backs this with `data.json`; the block stays oblivious to storage and
+ * Persistence port for a streams tab's {@link StreamsViewState}, keyed by its view id.
+ * The plugin backs this with `data.json`; the widget stays oblivious to storage and
  * to write batching.
  */
 export interface StreamsViewStore {

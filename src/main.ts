@@ -36,11 +36,6 @@ import { streamStatusPanelExtension } from "@/StreamStatusPanel";
 import { projectToolbarPanelExtension } from "@/ProjectToolbarPanel";
 import { streamLinkIconExtension, streamLinkIconProcessor } from "@/StreamLinkIcon";
 import { streamLogEventIconExtension, streamLogEventIconProcessor } from "@/StreamLogEventIcon";
-import {
-  parseStreamsBlockConfig,
-  ProjectStreamsBlock,
-  STREAMS_BLOCK_LANGUAGE,
-} from "@/ProjectStreamsBlock";
 import { StreamsRefreshTarget } from "@/StreamsWidget";
 import {
   openProjectStreamsTab,
@@ -226,18 +221,16 @@ export default class AxoniteProjectsPlugin extends Plugin {
     this.registerMarkdownPostProcessor(streamLogEventIconProcessor(this.app, this.repository));
     this.registerEditorExtension(streamLogEventIconExtension(this.repository));
 
-    this.registerStreamsWidgets();
+    this.registerStreamsViews();
   }
 
   /**
-   * Registers both hosts of the streams widget (Task 9): the
-   * `axonite-projects-streams` code block — a sortable, filterable table of a
-   * project's streams that renders in both Live Preview and Reading view — and the
-   * left-sidebar projects panel, reachable from the command palette.
+   * Registers the streams views: the left-sidebar project streams tab (a sortable,
+   * filterable table of a project's streams), the report page and the Gantt page.
    * Live hosts are tracked so a vault change under the root folder (a status edit, a
    * new stream, a rename) redraws them without a re-open.
    */
-  private registerStreamsWidgets(): void {
+  private registerStreamsViews(): void {
     const hosts = new Set<StreamsRefreshTarget>();
     const refresh = debounce(() => hosts.forEach((host) => host.refresh()), 200, true);
     /** Adds `host` to the refresh registry; the returned function drops it again. */
@@ -253,19 +246,6 @@ export default class AxoniteProjectsPlugin extends Plugin {
     const refreshIfUnderRoot = (path: string): void => {
       if (underRoot(path)) refresh();
     };
-
-    this.registerMarkdownCodeBlockProcessor(STREAMS_BLOCK_LANGUAGE, (source, el, ctx) => {
-      const block = new ProjectStreamsBlock(
-        el,
-        this.app,
-        this.repository,
-        parseStreamsBlockConfig(source),
-        ctx,
-        this.streamViewStore,
-      );
-      block.register(registerHost(block));
-      ctx.addChild(block);
-    });
 
     this.registerView(
       PROJECT_STREAMS_VIEW_TYPE,
@@ -422,7 +402,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
     await this.saveData(data);
   }
 
-  /** Backs the streams blocks' {@link StreamsViewStore} with the `data.json` map. */
+  /** Backs the streams tabs' {@link StreamsViewStore} with the `data.json` map. */
   private get streamViewStore(): StreamsViewStore {
     return {
       load: (id) => {

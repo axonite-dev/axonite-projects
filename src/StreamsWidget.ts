@@ -5,8 +5,6 @@ import { highlightActiveStreamRow, renderStreamsTable } from "@/StreamsTableView
 import {
   applyStreamsFilter,
   createDefaultStreamsViewState,
-  distinctProjects,
-  filterByProject,
   filterBySearch,
   StreamRow,
   StreamsViewState,
@@ -18,17 +16,6 @@ export interface StreamsRefreshTarget {
   refresh(): void;
 }
 
-/**
- * How the toolbar exposes the project axis:
- *
- * - `"filter"` — the code block's optional narrowing dropdown: shown only when the
- *   scope spans several projects, with an "Все проекты" entry, and `null` (all) is a
- *   valid selection.
- * - `"none"` — the project streams tab: its scope is one project already, so the
- *   toolbar shows no project control at all.
- */
-export type ProjectSelectorMode = "filter" | "none";
-
 /** What one render sees: the rows in scope. */
 export interface StreamsScope {
   /**
@@ -38,7 +25,7 @@ export interface StreamsScope {
   rows: StreamRow[] | null;
 }
 
-/** Host-supplied wiring — everything that differs between the block and the panel. */
+/** Host-supplied wiring — everything the widget needs from its host. */
 export interface StreamsWidgetOptions {
   /** Element the widget owns and redraws (emptied on every render). */
   containerEl: HTMLElement;
@@ -51,15 +38,11 @@ export interface StreamsWidgetOptions {
    * widget catches it and renders the standard hint.
    */
   collectScope: () => StreamsScope;
-  /**
-   * Vault path the table's links resolve against, given the currently selected
-   * project (`null` = no single project selected).
-   */
-  sourcePath: (project: string | null) => string;
-  /** Key of the persisted view state in `data.json`, or `null` to skip persistence. */
-  stateKey: string | null;
+  /** Vault path the table's links resolve against. */
+  sourcePath: () => string;
+  /** Key of the persisted view state in `data.json`. */
+  stateKey: string;
   store: StreamsViewStore;
-  projectSelector: ProjectSelectorMode;
   /**
    * Compact toolbar for narrow hosts (the sidebar tab): tighter gaps, and the row
    * wraps instead of overflowing a ~280px leaf.
@@ -77,8 +60,7 @@ export interface StreamsWidgetOptions {
   controlsEl?: HTMLElement;
   /**
    * Creates a new stream in the widget's scope, when the host can — the "Добавить"
-   * link of the "no streams yet" hint calls it. Hosts spanning several projects
-   * (the code block) leave it out: there would be no single project to create in.
+   * link of the "no streams yet" hint calls it.
    */
   onCreateStream?: () => void;
   /** Host-specific wording of the empty states. */
@@ -91,20 +73,17 @@ export interface StreamsWidgetOptions {
 }
 
 /**
- * The streams widget: a filterable table of streams, with a toolbar carrying the
- * project selector, the filter button and a live search. It owns the view state and
- * redraws in place; the host calls {@link refresh} when the vault's streams change.
+ * The streams widget: a filterable table of one project's streams, with a toolbar
+ * carrying the filter button and a live search. It owns the view state and redraws
+ * in place; the host calls {@link refresh} when the vault's streams change.
  *
- * Host-agnostic on purpose — {@link StreamsWidgetOptions} carries everything that
- * differs between its two adapters: `ProjectStreamsBlock` (an `axonite-projects-streams`
- * code block inside a note) and `ProjectStreamsView` (a project's streams tab).
+ * Host-agnostic on purpose — {@link StreamsWidgetOptions} carries everything the
+ * host (`ProjectStreamsView`, a project's streams tab) supplies.
  */
 export class StreamsWidget implements StreamsRefreshTarget {
   private readonly state: StreamsViewState = createDefaultStreamsViewState();
   /** Rows in scope from the last render — reused for in-place content redraws. */
   private scoped: StreamRow[] = [];
-  /** Rows left after the project narrowing of the last content draw — picks the empty message. */
-  private inProjectCount = 0;
   /** The content container (table or "no matches" hint), redrawn on search/filter. */
   private contentEl: HTMLElement | null = null;
   /** The toolbar row of the last render — folded/unfolded by the search toggle. */
@@ -149,18 +128,15 @@ export class StreamsWidget implements StreamsRefreshTarget {
     this.filterButton.close();
   }
 
-  /** Adopts the saved view state for this host's key, if any (no-op without one). */
+  /** Adopts the saved view state for this host's key, if any. */
   private restoreState(): void {
-    const key = this.options.stateKey;
-    if (!key) return;
-    const saved = this.options.store.load(key);
+    const saved = this.options.store.load(this.options.stateKey);
     if (saved) Object.assign(this.state, saved);
   }
 
-  /** Writes the current view state to the store, keyed by this host's key (no-op without one). */
+  /** Writes the current view state to the store, keyed by this host's key. */
   private persist(): void {
-    const key = this.options.stateKey;
-    if (key) this.options.store.save(key, this.state);
+    this.options.store.save(this.options.stateKey, this.state);
   }
 
   private render(): void {
@@ -191,10 +167,6 @@ export class StreamsWidget implements StreamsRefreshTarget {
       return;
     }
 
-    const projects = distinctProjects(scope.rows ?? []);
-    // A single-project host has no project axis: drop any value a stale state carries.
-    if (this.options.projectSelector === "none") this.state.projectFilter = null;
-
     if (scope.rows === null) {
       this.renderHint(
         this.options.hints?.unscoped ?? "Не удалось определить, какие стримы показать.",
@@ -208,14 +180,14 @@ export class StreamsWidget implements StreamsRefreshTarget {
     }
 
     this.scoped = scope.rows;
-    this.renderToolbar(el, projects);
+    this.renderToolbar(el);
     this.contentEl = el.createDiv({ cls: "axonite-projects-streams-content" });
     this.renderContent();
   }
 
   /**
    * Redraws just the content (table or "no matches" hint) from {@link scoped},
-   * applying the project selection, the toolbar search, and the popup filter. Kept
+   * applying the toolbar search and the popup filter. Kept
    * separate from {@link render} so search keystrokes and sort clicks redraw the
    * table without rebuilding the toolbar (which would steal the input's focus).
    */
@@ -224,10 +196,8 @@ export class StreamsWidget implements StreamsRefreshTarget {
     if (!content) return;
     content.empty();
 
-    const inProject = filterByProject(this.scoped, this.state.projectFilter);
-    this.inProjectCount = inProject.length;
     const filtered = applyStreamsFilter(
-      filterBySearch(inProject, this.state.search),
+      filterBySearch(this.scoped, this.state.search),
       this.state.filter,
     );
 
@@ -248,15 +218,8 @@ export class StreamsWidget implements StreamsRefreshTarget {
     }
   }
 
-  /**
-   * The empty-content placeholder: "no streams at all" when the selected project has
-   * none, else "nothing matches the filter".
-   */
+  /** The empty-content placeholder: nothing matches the search / filter. */
   private renderNoMatches(content: HTMLElement): void {
-    if (this.inProjectCount === 0) {
-      this.renderNoStreamsHint(content);
-      return;
-    }
     content.createDiv({
       cls: "axonite-projects-streams-hint",
       text: "Нет стримов, удовлетворяющих условиям.",
@@ -297,11 +260,10 @@ export class StreamsWidget implements StreamsRefreshTarget {
    * search field: `is-collapsible` collapses it to nothing, `is-open` unfolds it, and
    * the CSS transition between the two is the slide-down.
    */
-  private renderToolbar(el: HTMLElement, projects: string[]): void {
+  private renderToolbar(el: HTMLElement): void {
     const toolbar = el.createDiv({ cls: "axonite-projects-streams-toolbar" });
     this.toolbarEl = toolbar;
 
-    if (this.options.projectSelector === "filter") this.renderProjectFilter(toolbar, projects);
     this.renderSearch(toolbar);
 
     const controls = this.options.controlsEl;
@@ -313,30 +275,6 @@ export class StreamsWidget implements StreamsRefreshTarget {
     toolbar.toggleClass("is-open", this.state.searchOpen);
     this.renderSearchButton(controls);
     this.renderFilterButton(controls);
-  }
-
-  /** Multi-project scope only: a dropdown to narrow the table to one project. */
-  private renderProjectFilter(toolbar: HTMLElement, projects: string[]): void {
-    if (projects.length <= 1) {
-      // Single project in scope: the filter is meaningless — drop any stale value.
-      this.state.projectFilter = null;
-      return;
-    }
-    if (this.state.projectFilter && !projects.includes(this.state.projectFilter)) {
-      this.state.projectFilter = null;
-    }
-
-    const select = toolbar.createEl("select", { cls: "dropdown axonite-projects-streams-filter" });
-    select.createEl("option", { text: "Все проекты", value: "" });
-    for (const project of projects) {
-      select.createEl("option", { text: project, value: project });
-    }
-    select.value = this.state.projectFilter ?? "";
-    select.addEventListener("change", () => {
-      this.state.projectFilter = select.value.length > 0 ? select.value : null;
-      this.persist();
-      this.renderContent();
-    });
   }
 
   /** Toolbar search field: filters by title substring live, as the user types. */
@@ -410,11 +348,7 @@ export class StreamsWidget implements StreamsRefreshTarget {
   }
 
   private openStream(path: string): void {
-    void this.app.workspace.openLinkText(
-      path,
-      this.options.sourcePath(this.state.projectFilter),
-      false,
-    );
+    void this.app.workspace.openLinkText(path, this.options.sourcePath(), false);
   }
 
   private renderHint(text: string): void {

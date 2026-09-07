@@ -193,7 +193,6 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
       sourcePath: () => this.notePath,
       stateKey: projectStreamViewId(this.projectName),
       store: this.store,
-      projectSelector: "none",
       compact: true,
       controlsEl: controls,
       onCreateStream: () => this.createStream(this.projectName),

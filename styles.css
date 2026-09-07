@@ -446,7 +446,7 @@
   outline: 2px solid var(--interactive-accent);
 }
 
-/* Streams table widget rendered from an `axonite-projects-streams` code block (Task 9). */
+/* Streams table widget hosted by the project streams tab (Task 9). */
 .axonite-projects-streams {
   margin: var(--size-4-2) 0;
   font-size: var(--font-ui-small);
