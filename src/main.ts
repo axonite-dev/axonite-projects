@@ -596,8 +596,9 @@ export default class AxoniteProjectsPlugin extends Plugin {
    * Writes a stream's planned `start`/`end` (day indices → `YYYY-MM-DD`) to its
    * frontmatter, or clears both when `dates` is `null`. A real change is recorded in
    * the change log (calendar-marked entry, `updated` bump) and emitted as a
-   * `log-entry` `add` event, the way a status change is. Addressed by path — what
-   * the Gantt page has.
+   * `log-entry` event — usually `add`, but `update`/`delete` when the change is
+   * folded into a 📅 entry younger than an hour (see `setStreamDates`). Addressed
+   * by path — what the Gantt page has.
    */
   private async changeStreamDates(
     path: string,
@@ -614,14 +615,14 @@ export default class AxoniteProjectsPlugin extends Plugin {
         dates ? { start: isoOfDayIndex(dates.start), end: isoOfDayIndex(dates.end) } : null,
       );
       if (logged) {
-        // Keep the watcher's baseline ahead of the append so it does not re-emit
-        // this entry as a manual edit — the event is emitted here.
+        // Keep the watcher's baseline ahead of the write so it does not re-emit
+        // this change as a manual edit — the event is emitted here.
         this.statusWatcher.syncLogSnapshot(file.path, logged.content);
         const stream = streamRefOf(
           file.path,
           this.app.metadataCache.getFileCache(file)?.frontmatter,
         );
-        if (stream) this.events.emitLogEntry({ op: "add", stream, entry: logged.entry });
+        if (stream) this.events.emitLogEntry({ ...logged.change, stream });
       }
       return true;
     } catch (error) {

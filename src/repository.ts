@@ -7,7 +7,7 @@ import {
   StreamPriority,
   StreamStatus,
 } from "@/settings";
-import { formatDateTime, formatLogTimestamp, pad2 } from "@/datetime";
+import { formatDateTime, formatLogTimestamp, pad2, parseLogTimestamp } from "@/datetime";
 import {
   buildProjectPaths,
   buildStreamPaths,
@@ -21,7 +21,9 @@ import {
   asIsoDate,
   KindDef,
   LogEntry,
+  LogEntryChange,
   parseLogEntries,
+  parseScheduleChangeMessage,
   parseProjectFrontmatter,
   parseStreamFrontmatter,
   Project,
@@ -47,6 +49,12 @@ export class RootFolderMissingError extends Error {
     this.name = "RootFolderMissingError";
   }
 }
+
+/**
+ * How long after a schedule entry was written a further change of the same
+ * stream's dates is folded into it instead of adding a new entry (one hour).
+ */
+export const SCHEDULE_LOG_MERGE_WINDOW_MS = 60 * 60 * 1000;
 
 /** A user-facing, expected creation failure (invalid name, name collision). */
 export class EntityCreateError extends Error {
@@ -322,16 +330,21 @@ export class ProjectsRepository {
   /**
    * Writes a stream's planned `start`/`end` (`YYYY-MM-DD`) to its frontmatter, or
    * removes both fields when `dates` is `null` (back to "not scheduled"). Unlike
-   * priority and kind, a real change is recorded: a dated change-log entry opening
-   * with `SCHEDULE_LOG_MARKER` (dates set / moved / cleared) is appended and
-   * `updated` is bumped. Returns the appended entry and the resulting note content,
-   * or `null` when the dates did not change (then only the frontmatter is
-   * rewritten and no entry is added).
+   * priority and kind, a real change is recorded in the change log and `updated`
+   * is bumped. Normally a dated entry opening with `SCHEDULE_LOG_MARKER` (dates
+   * set / moved / cleared) is appended (`add`). But when the log already ends with
+   * such an entry younger than {@link SCHEDULE_LOG_MERGE_WINDOW_MS} — the bar is
+   * being nudged repeatedly — the change is folded into it instead: the entry is
+   * rewritten to describe the move from the dates it originally started from to
+   * the new ones (`update`, its timestamp kept), or removed altogether when the
+   * dates are back where they were (`delete`). So a burst of edits within an hour
+   * leaves one entry. Returns the resulting change and note content, or `null`
+   * when the dates did not change (then only the frontmatter is rewritten).
    */
   async setStreamDates(
     file: TFile,
     dates: StreamDates | null,
-  ): Promise<{ entry: LogEntry; content: string } | null> {
+  ): Promise<{ change: LogEntryChange; content: string } | null> {
     let previous: StreamDates | null = null;
     await this.app.fileManager.processFrontMatter(file, (fm) => {
       const start = asIsoDate(fm.start);
@@ -345,13 +358,47 @@ export class ProjectsRepository {
       fm.start = dates.start;
       fm.end = dates.end;
     });
-    const text = scheduleChangeMessage(previous, dates);
-    if (text === null) return null;
+    if (scheduleChangeMessage(previous, dates) === null) return null;
     const now = new Date();
     await this.bumpUpdated(file, now);
+
+    const entries = await this.readLogEntries(file);
+    const last = entries[entries.length - 1];
+    const recent = last ? this.recentScheduleEntry(last, now) : null;
+    if (recent) {
+      const index = entries.length - 1;
+      const merged = scheduleChangeMessage(recent.previous, dates);
+      if (merged === null) {
+        const content = await this.app.vault.process(file, (c) => removeLogEntryAt(c, index));
+        return { change: { op: "delete", entry: last }, content };
+      }
+      const content = await this.app.vault.process(file, (c) =>
+        replaceLogEntryAt(c, index, merged),
+      );
+      const entry = { timestamp: last.timestamp, text: merged };
+      return { change: { op: "update", entry, previous: last }, content };
+    }
+
+    const text = scheduleChangeMessage(previous, dates) as string;
     const timestamp = formatLogTimestamp(now);
     const content = await this.app.vault.process(file, (c) => appendLogEntry(c, timestamp, text));
-    return { entry: { timestamp, text }, content };
+    return { change: { op: "add", entry: { timestamp, text } }, content };
+  }
+
+  /**
+   * The dates a schedule entry recorded, when `entry` is a `SCHEDULE_LOG_MARKER`
+   * line written less than {@link SCHEDULE_LOG_MERGE_WINDOW_MS} before `now`;
+   * `null` for any other entry (older, manually edited, or about something else).
+   */
+  private recentScheduleEntry(
+    entry: LogEntry,
+    now: Date,
+  ): { previous: StreamDates | null; next: StreamDates | null } | null {
+    const written = parseLogTimestamp(entry.timestamp);
+    if (!written) return null;
+    const age = now.getTime() - written.getTime();
+    if (age < 0 || age >= SCHEDULE_LOG_MERGE_WINDOW_MS) return null;
+    return parseScheduleChangeMessage(entry.text);
   }
 
   /** The kinds declared by the parent project of a stream `file`, or `[]` if none. */

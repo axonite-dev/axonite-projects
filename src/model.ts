@@ -824,6 +824,42 @@ export function scheduleChangeMessage(
   return null;
 }
 
+/** A `YYYY-MM-DD` or `YYYY-MM-DD — YYYY-MM-DD` range as written by {@link formatStreamDates}. */
+const STREAM_DATES_PATTERN = "(\\d{4}-\\d{2}-\\d{2})(?: \u2014 (\\d{4}-\\d{2}-\\d{2}))?";
+const SCHEDULE_SET_MESSAGE = new RegExp(
+  `^${SCHEDULE_LOG_MARKER} Сроки установлены: ${STREAM_DATES_PATTERN}\\.$`,
+);
+const SCHEDULE_CLEARED_MESSAGE = new RegExp(
+  `^${SCHEDULE_LOG_MARKER} Сроки убраны \\(были ${STREAM_DATES_PATTERN}\\)\\.$`,
+);
+const SCHEDULE_MOVED_MESSAGE = new RegExp(
+  `^${SCHEDULE_LOG_MARKER} Сроки изменены: ${STREAM_DATES_PATTERN} → ${STREAM_DATES_PATTERN}\\.$`,
+);
+
+/** Inverse of {@link formatStreamDates} for an already matched pattern. */
+function datesOf(start: string, end: string | undefined): StreamDates {
+  return { start, end: end ?? start };
+}
+
+/**
+ * Parses a change-log line written by {@link scheduleChangeMessage} back into the
+ * dates it recorded: the planned dates before (`previous`) and after (`next`) the
+ * change, `null` standing for "not scheduled". Returns `null` for any other text
+ * (a manually edited or unrelated entry), so callers never merge into those.
+ */
+export function parseScheduleChangeMessage(
+  text: string,
+): { previous: StreamDates | null; next: StreamDates | null } | null {
+  const line = text.trim();
+  let m = SCHEDULE_SET_MESSAGE.exec(line);
+  if (m) return { previous: null, next: datesOf(m[1], m[2]) };
+  m = SCHEDULE_CLEARED_MESSAGE.exec(line);
+  if (m) return { previous: datesOf(m[1], m[2]), next: null };
+  m = SCHEDULE_MOVED_MESSAGE.exec(line);
+  if (m) return { previous: datesOf(m[1], m[2]), next: datesOf(m[3], m[4]) };
+  return null;
+}
+
 /** Renders the change-log line for a {@link TodoTaskChange}. */
 export function todoChangeMessage(change: TodoTaskChange): string {
   const marker = TODO_LOG_MARKERS[change.op];
