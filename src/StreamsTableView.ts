@@ -7,7 +7,7 @@ import {
   STREAM_STATUS_ICONS,
   STREAM_STATUS_LABELS,
 } from "@/settings";
-import { sortStreamRows, StreamRow } from "@/streamsView";
+import { sortStreamRows, StreamRow, streamStaleness } from "@/streamsView";
 
 /** Interactions the table delegates back to its host (the streams widget). */
 export interface StreamsTableHandlers {
@@ -29,9 +29,11 @@ export function highlightActiveStreamRow(container: HTMLElement, activePath: str
  * caller has emptied). One column — the stream name, led by its priority and status
  * icons — so there is no header row to click: the order is fixed
  * ({@link sortStreamRows}, priority tier first) and the project filter is applied
- * by the host before the rows reach this function. Row activation is delegated
- * through `handlers` — this layer holds no state of its own, so the host can
- * re-render it on every change.
+ * by the host before the rows reach this function. A stream idle for longer than
+ * its priority allows ({@link streamStaleness}) gets an `is-stale` row class,
+ * which CSS renders as an accent-colored dot at the row's right edge. Row activation is delegated through
+ * `handlers` — this layer holds no state of its own, so the host can re-render it
+ * on every change.
  */
 export function renderStreamsTable(
   container: HTMLElement,
@@ -39,6 +41,7 @@ export function renderStreamsTable(
   handlers: StreamsTableHandlers,
 ): void {
   const sorted = sortStreamRows(rows);
+  const now = new Date();
 
   const table = container.createEl("table", { cls: "axonite-projects-streams-table" });
 
@@ -66,5 +69,10 @@ export function renderStreamsTable(
     icon.style.color = STREAM_STATUS_COLORS[row.status];
     icon.setAttribute("aria-label", STREAM_STATUS_LABELS[row.status]);
     titleTd.createSpan({ cls: "axonite-projects-streams-title-text", text: row.title });
+
+    // Stale marker: the stream has not changed for longer than its priority
+    // allows. Drawn in CSS as a Mail-style dot at the row's right edge (the row
+    // class is the whole hook), so the leading icon pair stays aligned across rows.
+    if (streamStaleness(row, now)) tr.addClass("is-stale");
   }
 }

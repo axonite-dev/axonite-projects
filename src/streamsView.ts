@@ -2,6 +2,8 @@ import { KindDef, LogEntry, Stream } from "@/model";
 import {
   resolveKindColor,
   STREAM_PRIORITIES,
+  STREAM_STALE_AFTER_DAYS,
+  STREAM_STALE_STATUSES,
   STREAM_STATUSES,
   StreamPriority,
   StreamStatus,
@@ -229,6 +231,33 @@ function withinDateRange(value: string, from: string, to: string): boolean {
   if (from.length > 0 && date < from) return false;
   if (to.length > 0 && date > to) return false;
   return true;
+}
+
+/** Why a stream counts as stale: how long it has been idle and the limit it exceeded. */
+export interface StreamStaleness {
+  /** Whole calendar days since the stream's `updated` date. */
+  idleDays: number;
+  /** The priority's allowance in days ({@link STREAM_STALE_AFTER_DAYS}). */
+  thresholdDays: number;
+}
+
+/**
+ * Whether `row` has gone without a change for longer than its priority allows
+ * (see {@link STREAM_STALE_AFTER_DAYS}); `null` when it is fine, when its status
+ * is not one that is expected to move, when its priority has no threshold, or
+ * when `updated` is unparsable. Counts whole calendar days between the `updated`
+ * date and `now` (local time), so a stream touched late yesterday is one day old.
+ */
+export function streamStaleness(row: StreamRow, now: Date = new Date()): StreamStaleness | null {
+  if (!STREAM_STALE_STATUSES.includes(row.status)) return null;
+  const thresholdDays = STREAM_STALE_AFTER_DAYS[row.priority];
+  if (thresholdDays === null) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(row.updated);
+  if (!m) return null;
+  const updatedDay = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const idleDays = Math.floor((today - updatedDay) / 86_400_000);
+  return idleDays > thresholdDays ? { idleDays, thresholdDays } : null;
 }
 
 /** Whether `filter` constrains anything — drives the toolbar activity badge. */

@@ -669,11 +669,29 @@
 }
 
 /* A small left inset gives the kind stripe (an inset box-shadow on the cell) room
-   before the content; the right edge is flush, there being no outer border. The
+   before the content; the right inset reserves a lane for the stale dot clear of
+   the pane's overlay scrollbar (the name's ellipsis stops before it). The
    `:first-child` pseudo lifts specificity above the per-cell padding rule above. */
 .axonite-projects-streams-table td:first-child {
+  position: relative;
   padding-left: var(--size-4-3);
-  padding-right: 0;
+  padding-right: var(--size-4-6);
+}
+
+/* Stale marker — a Mail-style "unread" dot at the row's right edge, inside the
+   reserved lane so the scrollbar never covers it: the stream has gone without a
+   change for longer than its priority allows (STREAM_STALE_AFTER_DAYS). Same size
+   and accent color as the filter button's dot. */
+.axonite-projects-streams-table tbody tr.axonite-projects-streams-row.is-stale > td:first-child::after {
+  content: "";
+  position: absolute;
+  right: var(--size-4-3);
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background-color: var(--interactive-accent);
 }
 
 /* Активный стрим — тот, чья заметка открыта: подсвечен как активный файл в

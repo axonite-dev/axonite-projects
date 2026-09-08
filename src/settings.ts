@@ -171,6 +171,30 @@ export const STREAM_PRIORITY_COLORS: Record<StreamPriority, string> = {
   none: "var(--text-faint)",
 };
 
+/**
+ * **Staleness** threshold per priority — how many whole days a stream may go
+ * without a change (its `updated` frontmatter) before the streams table marks it
+ * as stale ("давно не менялся"). The more urgent the stream, the shorter the
+ * leash: a critical stream should move every couple of days, a low one may sit
+ * for a month. `null` disables the marker for that priority (background work is
+ * expected to idle). The check is calendar-day based and applies only to streams
+ * in {@link STREAM_STALE_STATUSES}.
+ */
+export const STREAM_STALE_AFTER_DAYS: Record<StreamPriority, number | null> = {
+  critical: 2,
+  high: 5,
+  medium: 14,
+  low: 30,
+  none: null,
+};
+
+/**
+ * Statuses in which a stream is expected to keep moving, so a long silence is
+ * worth flagging. Backlog and paused streams idle by design; terminal ones are
+ * finished — none of those are ever marked stale.
+ */
+export const STREAM_STALE_STATUSES: readonly StreamStatus[] = ["active", "blocked"];
+
 /** Whether moving `from → to` is part of the recommended lifecycle. */
 export function canTransitionStreamStatus(from: StreamStatus, to: StreamStatus): boolean {
   return STREAM_STATUS_TRANSITIONS[from].some((t) => t.to === to);
