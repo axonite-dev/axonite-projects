@@ -85,6 +85,14 @@ export interface StreamFrontmatter {
   start?: string;
   /** Planned end date, `YYYY-MM-DD`, inclusive. Optional (see `start`). */
   end?: string;
+  /**
+   * Streams this one depends on (finish-to-start: it may start only after they
+   * end), as the **basenames** of their notes — the `depends_on` frontmatter list
+   * of wikilinks (`[[STREAM_NAME]]` / `[[STREAM_NAME|Title]]`) with alias and folder
+   * path stripped. Always an array in the parsed shape; empty when absent. Resolved
+   * to streams of the same project by the Gantt (see `collectDependencies`).
+   */
+  dependsOn: string[];
 }
 
 /** A parsed project together with the streams attached to it. */
@@ -184,17 +192,50 @@ function parseStreamPriority(value: unknown): StreamPriority {
 }
 
 /**
- * Resolves a stream's `project` frontmatter value to a plain project reference.
- * The field may be an Obsidian wikilink (`[[Project]]`, `[[path/Project|Alias]]`)
- * or a bare name; either way this returns the linked note's basename (its alias
- * and folder path stripped), which is what {@link buildTree} matches against a
- * project's name/folder. A bare name is returned unchanged.
+ * Resolves a frontmatter note reference to the linked note's basename. The value
+ * may be an Obsidian wikilink (`[[Note]]`, `[[path/Note|Alias]]`) or a bare name;
+ * either way the alias, the folder path and a `.md` suffix are stripped. A bare
+ * name is returned unchanged. Used for a stream's `project` (matched by
+ * {@link buildTree} against a project's name/folder) and for its `depends_on`
+ * entries (matched by the Gantt against sibling streams' note basenames).
  */
-function resolveProjectRef(value: string): string {
+export function resolveNoteRef(value: string): string {
   const wikilink = /^\[\[(.+)\]\]$/.exec(value.trim());
   const inner = wikilink ? wikilink[1] : value;
   const target = inner.split("|")[0].split("/").pop() ?? inner;
   return target.replace(/\.md$/i, "").trim();
+}
+
+/**
+ * Parses a stream's `depends_on:` frontmatter into note basenames (see
+ * {@link resolveNoteRef}). Accepts a list or a single scalar; anything that is not
+ * a non-empty string is skipped and duplicates are dropped, so a hand-edited list
+ * degrades gracefully. A missing field reads as "no dependencies".
+ */
+function parseDependsOn(value: unknown): string[] {
+  const items = Array.isArray(value) ? value : value === undefined || value === null ? [] : [value];
+  const names: string[] = [];
+  for (const item of items) {
+    const text = asTrimmedString(item);
+    if (!text) continue;
+    const name = resolveNoteRef(text);
+    if (name.length > 0 && !names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
+/**
+ * Builds the wikilink stored in a `depends_on` entry, pointing at a stream's note
+ * (basename = its folder name, `STREAM_NAME`). When the human-readable `title`
+ * differs from the path-safe name, it is kept as the link's display alias.
+ */
+export function streamWikilink(basename: string, title: string): string {
+  return basename === title ? `[[${basename}]]` : `[[${basename}|${title}]]`;
+}
+
+/** Basename of a note's vault path: the file name without its folder and `.md`. */
+export function noteBasename(path: string): string {
+  return (path.split("/").pop() ?? path).replace(/\.md$/i, "");
 }
 
 /**
@@ -256,7 +297,7 @@ export function parseStreamFrontmatter(fm: RawFrontmatter | undefined): StreamFr
 
   const title = asTrimmedString(fm.title);
   const projectRaw = asTrimmedString(fm.project);
-  const project = projectRaw ? resolveProjectRef(projectRaw) : undefined;
+  const project = projectRaw ? resolveNoteRef(projectRaw) : undefined;
   const created = asTrimmedString(fm.created);
   const updated = asTrimmedString(fm.updated);
 
@@ -275,6 +316,7 @@ export function parseStreamFrontmatter(fm: RawFrontmatter | undefined): StreamFr
     kind: asTrimmedString(fm.kind),
     start: asIsoDate(fm.start),
     end: asIsoDate(fm.end),
+    dependsOn: parseDependsOn(fm.depends_on),
   };
 }
 

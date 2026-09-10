@@ -1,4 +1,5 @@
 import { pad2 } from "@/datetime";
+import { noteBasename } from "@/model";
 import { sortStreamRows, StreamRow } from "@/streamsView";
 
 /**
@@ -208,8 +209,14 @@ export function daySegments(range: GanttRange): GanttSegment[] {
   return segments;
 }
 
+/** A bar in day indices, inclusive on both ends. */
+export interface Bar {
+  start: number;
+  end: number;
+}
+
 /** A row's bar in day indices (inclusive), or `null` when the row is not scheduled. */
-export function barOfRow(row: StreamRow): { start: number; end: number } | null {
+export function barOfRow(row: StreamRow): Bar | null {
   if (row.start === null || row.end === null) return null;
   const start = dayIndexOf(row.start);
   const end = dayIndexOf(row.end);
@@ -260,4 +267,161 @@ export function applyBarDrag(
     case "resize-end":
       return { start: bar.start, end: Math.max(bar.end + deltaDays, bar.start) };
   }
+}
+
+// --- Dependencies ------------------------------------------------------------------
+
+/**
+ * A finish-to-start dependency between two rows: `to` may start only after `from`
+ * ends (`to.start ≥ from.end + 1`). Both are stream note paths.
+ */
+export interface GanttDependency {
+  /** The predecessor (the stream that must finish first). */
+  from: string;
+  /** The dependent stream (the one that waits). */
+  to: string;
+}
+
+/**
+ * Resolves the rows' `depends_on` basenames to dependencies between the rows of one
+ * project. An entry naming a stream outside `rows` (a typo, a deleted stream) or the
+ * stream itself is dropped, so the chart never draws a dangling arrow.
+ */
+export function collectDependencies(rows: readonly StreamRow[]): GanttDependency[] {
+  const byName = new Map<string, string>();
+  for (const row of rows) byName.set(noteBasename(row.path), row.path);
+  const deps: GanttDependency[] = [];
+  for (const row of rows) {
+    for (const name of row.dependsOn) {
+      const from = byName.get(name);
+      if (from === undefined || from === row.path) continue;
+      deps.push({ from, to: row.path });
+    }
+  }
+  return deps;
+}
+
+/** Paths of the predecessors of `path` (the streams it depends on). */
+export function predecessorsOf(path: string, deps: readonly GanttDependency[]): string[] {
+  return deps.filter((dep) => dep.to === path).map((dep) => dep.from);
+}
+
+/** Paths of the successors of `path` (the streams depending on it). */
+export function successorsOf(path: string, deps: readonly GanttDependency[]): string[] {
+  return deps.filter((dep) => dep.from === path).map((dep) => dep.to);
+}
+
+/** Whether a dependency holds for the given bars: the dependent starts after the predecessor ends. */
+export function isDependencySatisfied(from: Bar, to: Bar): boolean {
+  return to.start > from.end;
+}
+
+/**
+ * The earliest day `path` may start on given its **scheduled** predecessors — the
+ * day after the latest of their ends — or `null` when none of them has dates (an
+ * unscheduled predecessor constrains nothing).
+ */
+export function earliestStartOf(
+  path: string,
+  bars: ReadonlyMap<string, Bar>,
+  deps: readonly GanttDependency[],
+): number | null {
+  let floor: number | null = null;
+  for (const pred of predecessorsOf(path, deps)) {
+    const bar = bars.get(pred);
+    if (!bar) continue;
+    floor = floor === null ? bar.end + 1 : Math.max(floor, bar.end + 1);
+  }
+  return floor;
+}
+
+/**
+ * Keeps a dragged bar from starting before `floor` (see {@link earliestStartOf}): a
+ * move is shifted whole so the bar lands right after its predecessor; a start-edge
+ * resize stops at the floor. The end edge is never constrained by predecessors, and
+ * a bar whose end already sits before the floor (a violation inherited from the
+ * notes) is pulled to the floor as a one-day bar rather than left inconsistent.
+ */
+export function constrainBarStart(bar: Bar, mode: GanttDragMode, floor: number | null): Bar {
+  if (floor === null || bar.start >= floor) return bar;
+  if (mode === "move") return { start: floor, end: floor + (bar.end - bar.start) };
+  return { start: floor, end: Math.max(bar.end, floor) };
+}
+
+/**
+ * Pushes the scheduled successors of `changed` forward so every dependency holds
+ * again, keeping each pushed bar's length, and cascades down the chain. Only
+ * forward: a predecessor moved *earlier* leaves its successors where they are (the
+ * slack is theirs to keep). Returns the bars that actually moved, `changed` itself
+ * excluded; an unscheduled successor is skipped (and stops the cascade there).
+ *
+ * The reachable part of the graph is walked in topological order so a bar with two
+ * predecessors is placed once, after both; successors caught in a cycle (which the
+ * frontmatter cannot rule out) are left untouched rather than pushed forever. Only
+ * the bars this edit moved push their successors — a violation that already existed
+ * between two untouched bars stays (and is drawn as one) instead of being repaired
+ * by an unrelated drag.
+ */
+export function pushSuccessors(
+  changed: string,
+  bars: ReadonlyMap<string, Bar>,
+  deps: readonly GanttDependency[],
+): Map<string, Bar> {
+  // Reachable successors of `changed` (scheduled ones only — an unscheduled node has
+  // no bar to push, so nothing propagates through it).
+  const reachable = new Set<string>();
+  const queue = [changed];
+  while (queue.length > 0) {
+    const node = queue.shift() as string;
+    for (const next of successorsOf(node, deps)) {
+      if (reachable.has(next) || next === changed || !bars.has(next)) continue;
+      reachable.add(next);
+      queue.push(next);
+    }
+  }
+  // Kahn's algorithm over the reachable subgraph; nodes never reaching indegree 0
+  // are on a cycle and are excluded.
+  const indegree = new Map<string, number>();
+  for (const node of reachable) indegree.set(node, 0);
+  for (const dep of deps) {
+    if (reachable.has(dep.to) && (reachable.has(dep.from) || dep.from === changed)) {
+      indegree.set(dep.to, (indegree.get(dep.to) ?? 0) + 1);
+    }
+  }
+  const order: string[] = [];
+  const ready = [...reachable].filter((node) => indegree.get(node) === 0);
+  // `changed` starts the wave: its edges are counted above, so release them first.
+  const release = (node: string): void => {
+    for (const next of successorsOf(node, deps)) {
+      if (!indegree.has(next)) continue;
+      const left = (indegree.get(next) as number) - 1;
+      indegree.set(next, left);
+      if (left === 0) ready.push(next);
+    }
+  };
+  release(changed);
+  while (ready.length > 0) {
+    const node = ready.shift() as string;
+    if (order.includes(node)) continue;
+    order.push(node);
+    release(node);
+  }
+
+  // Only the bars this edit touched push: a pre-existing violation elsewhere in the
+  // chain (inherited from hand-edited notes) is left as it is — and drawn as such —
+  // rather than silently repaired by an unrelated drag.
+  const touched = new Map<string, Bar>();
+  const changedBar = bars.get(changed);
+  if (changedBar) touched.set(changed, changedBar);
+  const moved = new Map<string, Bar>();
+  for (const node of order) {
+    const bar = bars.get(node);
+    if (!bar) continue;
+    const floor = earliestStartOf(node, touched, deps);
+    if (floor === null || bar.start >= floor) continue;
+    const pushed = { start: floor, end: floor + (bar.end - bar.start) };
+    touched.set(node, pushed);
+    moved.set(node, pushed);
+  }
+  return moved;
 }

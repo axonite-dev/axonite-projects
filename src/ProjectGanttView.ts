@@ -1,6 +1,7 @@
 import {
   ItemView,
   Menu,
+  MenuItem,
   setIcon,
   setTooltip,
   ViewStateResult,
@@ -9,27 +10,35 @@ import {
 } from "obsidian";
 import {
   applyBarDrag,
+  Bar,
   barOfRow,
+  collectDependencies,
   computeGanttRange,
+  constrainBarStart,
   dayOfMonth,
   daySegments,
   DEFAULT_LABEL_WIDTH,
+  earliestStartOf,
   formatShortDay,
   GANTT_SCALE_DEFS,
   GANTT_SCALES,
+  GanttDependency,
   GanttDragMode,
   GanttRange,
   GanttScale,
   GanttSegment,
+  isDependencySatisfied,
   isoOfDayIndex,
   isWeekend,
   monthSegments,
+  pushSuccessors,
   sanitizeLabelWidth,
   sortGanttRows,
   todayDayIndex,
   weekSegments,
 } from "@/gantt";
 import { projectGanttIcon } from "@/ganttIcon";
+import { noteBasename, streamWikilink } from "@/model";
 import { ProjectsRepository, RootFolderMissingError } from "@/repository";
 import {
   STREAM_PRIORITY_COLORS,
@@ -77,9 +86,54 @@ const DEFAULT_BAR_DAYS = 7;
 const MIN_MONTH_LABEL_WIDTH = 24;
 /** Pointer travel (px) below which a press-and-release counts as a click, not a drag. */
 const CLICK_SLOP = 3;
+/** Shortest horizontal run-in (px) a dependency arrow makes before its head — a shorter one reads as a bare triangle. */
+const ARROW_RUN_IN = 12;
+/** Horizontal stub (px) an arrow leaves the predecessor with before turning — keeps it off the bar's border. */
+const ARROW_STUB = 8;
+/** Radius (px) of the rounded corners of an arrow (shrunk when a segment is too short for it). */
+const ARROW_RADIUS = 5;
 
-/** A bar in day indices, inclusive on both ends. */
-type Bar = { start: number; end: number };
+/**
+ * An orthogonal polyline as an SVG path with rounded corners: every bend becomes a
+ * quarter arc of {@link ARROW_RADIUS}, shrunk to half of the shorter adjacent segment
+ * so two bends close together never overlap. Consecutive equal points are dropped.
+ */
+function roundedPath(points: readonly { x: number; y: number }[]): string {
+  const pts = points.filter(
+    (p, i) => i === 0 || p.x !== points[i - 1].x || p.y !== points[i - 1].y,
+  );
+  if (pts.length === 0) return "";
+  let d = `M${pts[0].x},${pts[0].y}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = pts[i - 1];
+    const corner = pts[i];
+    const next = pts[i + 1];
+    const inLen = Math.hypot(corner.x - prev.x, corner.y - prev.y);
+    const outLen = Math.hypot(next.x - corner.x, next.y - corner.y);
+    const r = Math.min(ARROW_RADIUS, inLen / 2, outLen / 2);
+    const inDir = { x: Math.sign(corner.x - prev.x), y: Math.sign(corner.y - prev.y) };
+    const outDir = { x: Math.sign(next.x - corner.x), y: Math.sign(next.y - corner.y) };
+    if (r <= 0 || (inDir.x === outDir.x && inDir.y === outDir.y)) {
+      d += ` L${corner.x},${corner.y}`;
+      continue;
+    }
+    // Screen coordinates (y down): a positive cross product is a clockwise turn, which
+    // is the arc's positive sweep.
+    const sweep = inDir.x * outDir.y - inDir.y * outDir.x > 0 ? 1 : 0;
+    d += ` L${corner.x - inDir.x * r},${corner.y - inDir.y * r}`;
+    d += ` A${r},${r} 0 0 ${sweep} ${corner.x + outDir.x * r},${corner.y + outDir.y * r}`;
+  }
+  const last = pts[pts.length - 1];
+  if (pts.length > 1) d += ` L${last.x},${last.y}`;
+  return d;
+}
+
+/** The DOM of one drawn row: its track, and its bar element and label when scheduled. */
+interface RowEls {
+  track: HTMLElement;
+  bar: HTMLElement | null;
+  dates: HTMLElement | null;
+}
 
 /**
  * A project's **Gantt page**: every stream of the project as a row, its planned
@@ -127,6 +181,19 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   private dragging = false;
   /** A refresh arrived mid-drag; run it when the drag ends. */
   private refreshPending = false;
+  /** Every row of the project (before the filter), as of the last render. */
+  private allRows: StreamRow[] = [];
+  /** The rows passing the current filter — the ones drawn, as of the last render. */
+  private visibleRows: StreamRow[] = [];
+  /** The scheduled rows' bars by path (filtered-out rows included — the constraints need them). */
+  private bars = new Map<string, Bar>();
+  /** The project's resolved dependencies, as of the last render. */
+  private deps: GanttDependency[] = [];
+  /** The drawn rows by path (visible ones only). */
+  private rowEls = new Map<string, RowEls>();
+  /** The SVG layer the dependency arrows are drawn on, and the chart it sits in. */
+  private depsLayer: SVGSVGElement | null = null;
+  private chartEl: HTMLElement | null = null;
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -137,6 +204,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     private readonly registerHost: (host: StreamsRefreshTarget) => () => void,
     /** Writes a stream's planned dates (or clears them); the plugin owns the vault write. */
     private readonly setDates: (path: string, dates: Bar | null) => Promise<boolean>,
+    /** Writes a stream's `depends_on` wikilinks (empty clears the field); the plugin owns the write. */
+    private readonly setDependencies: (path: string, links: string[]) => Promise<boolean>,
   ) {
     super(leaf);
     // A static view, not a navigable file view: no back/forward history entries.
@@ -193,6 +262,9 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   onResize(): void {
     // The visible window changed width — the month labels follow its center.
     this.layoutMonthLabels();
+    // A leaf laid out for the first time (opened in the background) now has row
+    // geometry to measure — the arrows depend on it.
+    this.layoutDependencies(this.bars);
   }
 
   /** Redraws the chart from the vault, keeping the scroll position (deferred mid-drag). */
@@ -320,7 +392,19 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       this.renderHint(scroll, "Стримов пока нет.");
       return;
     }
+    this.allRows = rows;
+    this.deps = collectDependencies(rows);
+    this.bars = new Map();
+    for (const row of rows) {
+      const bar = barOfRow(row);
+      if (bar) this.bars.set(row.path, bar);
+    }
+    this.rowEls = new Map();
+    this.depsLayer = null;
+    this.chartEl = null;
+
     const visible = applyStreamsFilter(rows, this.state.filter);
+    this.visibleRows = visible;
     if (visible.length === 0) {
       this.renderHint(scroll, "Нет стримов, удовлетворяющих условиям.");
       return;
@@ -341,9 +425,11 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.renderGridOverlay(chart, range, unit, today, timelineWidth);
     this.renderTimelineHeader(chart, range, unit, today);
     for (const row of sorted) this.renderRow(chart, row, range, dayWidth);
+    this.renderDependencyLayer(chart, timelineWidth);
     this.renderLabelResizer(chart);
 
     this.lastView = { range, dayWidth };
+    this.layoutDependencies(this.bars);
     if (leftEdgeDay === null) this.scrollToToday(false);
     else scroll.scrollLeft = (leftEdgeDay - range.start) * dayWidth;
     this.layoutResizer();
@@ -518,8 +604,15 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       setTooltip(title, title.scrollWidth > title.clientWidth ? row.title : "");
     });
     label.addEventListener("click", () => this.openStream(row.path));
+    // The same menu as the bar's, so an unscheduled stream's dependencies are
+    // reachable too (it has no bar to right-click).
+    label.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      this.openBarMenu(event, row);
+    });
 
     const track = chart.createDiv({ cls: "axonite-projects-gantt-track" });
+    this.rowEls.set(row.path, { track, bar: null, dates: null });
     const bar = barOfRow(row);
     if (bar) {
       this.renderBar(track, row, bar, range, dayWidth);
@@ -617,6 +710,11 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const endHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-end" });
     this.positionBar(el, bar, range, dayWidth);
     this.labelBar(el, dates, bar);
+    const els = this.rowEls.get(row.path);
+    if (els) {
+      els.bar = el;
+      els.dates = dates;
+    }
 
     el.addEventListener("pointerdown", (event) => {
       const mode: GanttDragMode =
@@ -631,6 +729,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       event.preventDefault();
       this.openBarMenu(event, row);
     });
+    el.addEventListener("pointerenter", () => this.highlightDependencies(row.path, true));
+    el.addEventListener("pointerleave", () => this.highlightDependencies(row.path, false));
   }
 
   /** Places a bar element on its track from its day indices. */
@@ -670,17 +770,26 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     event.preventDefault();
     const originX = event.clientX;
     let current = bar;
+    // The dependency rules of this drag: the bar may not start before its scheduled
+    // predecessors end, and its successors are pushed ahead of it (see `gantt.ts`).
+    const floor = earliestStartOf(row.path, this.bars, this.deps);
+    let pushed = new Map<string, Bar>();
     this.startDrag();
     el.addClass("is-dragging");
     el.setPointerCapture(event.pointerId);
 
     const onMove = (move: PointerEvent): void => {
       const dx = move.clientX - originX;
-      const next = applyBarDrag(bar, mode, Math.round(dx / dayWidth));
+      const next = constrainBarStart(
+        applyBarDrag(bar, mode, Math.round(dx / dayWidth)),
+        mode,
+        floor,
+      );
       if (next.start === current.start && next.end === current.end) return;
       current = next;
       this.positionBar(el, next, range, dayWidth);
       this.labelBar(el, dates, next);
+      pushed = this.previewPush(row.path, next, pushed, range, dayWidth);
     };
     const finish = (): void => {
       el.removeEventListener("pointermove", onMove);
@@ -692,14 +801,15 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     };
     const onUp = (): void => {
       finish();
-      if (current.start !== bar.start || current.end !== bar.end) {
-        void this.commitDates(row, current);
-      }
+      const changes = new Map(pushed);
+      if (current.start !== bar.start || current.end !== bar.end) changes.set(row.path, current);
+      if (changes.size > 0) void this.commitDates(changes);
     };
     const onCancel = (): void => {
       finish();
       this.positionBar(el, bar, range, dayWidth);
       this.labelBar(el, dates, bar);
+      this.restorePushed(pushed, range, dayWidth);
     };
     el.addEventListener("pointermove", onMove);
     el.addEventListener("pointerup", onUp);
@@ -755,11 +865,17 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     };
     const onUp = (): void => {
       finish();
-      const result = moved ? current : { start: anchor, end: anchor + DEFAULT_BAR_DAYS - 1 };
+      const drawn = moved ? current : { start: anchor, end: anchor + DEFAULT_BAR_DAYS - 1 };
+      // A new bar obeys the dependencies like a dragged one: it lands no earlier than
+      // its predecessors end, and its successors make room for it.
+      const floor = earliestStartOf(row.path, this.bars, this.deps);
+      const result = constrainBarStart(drawn, "move", floor);
       // The ghost stays as a stand-in until the vault change redraws the row.
       this.positionBar(ghost, result, range, dayWidth);
       this.labelBar(ghost, dates, result);
-      void this.commitDates(row, result);
+      const changes = this.previewPush(row.path, result, new Map(), range, dayWidth);
+      changes.set(row.path, result);
+      void this.commitDates(changes);
     };
     const onCancel = (): void => {
       finish();
@@ -781,13 +897,192 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     if (this.refreshPending) this.renderChart();
   }
 
-  /** Writes new dates for `row`; a failed write redraws from the vault to undo the live move. */
-  private async commitDates(row: StreamRow, bar: Bar): Promise<void> {
-    const ok = await this.setDates(row.path, bar);
+  /**
+   * Shows, mid-drag, where the successors of `path` would land if its bar became
+   * `bar` (see {@link pushSuccessors}): the pushed bars are moved live and the arrows
+   * follow; successors pushed by the previous pointer position but not this one snap
+   * back. Returns the currently pushed bars (the next call's `previous`).
+   */
+  private previewPush(
+    path: string,
+    bar: Bar,
+    previous: ReadonlyMap<string, Bar>,
+    range: GanttRange,
+    dayWidth: number,
+  ): Map<string, Bar> {
+    const live = new Map(this.bars);
+    live.set(path, bar);
+    const pushed = pushSuccessors(path, live, this.deps);
+    for (const [other, moved] of pushed) live.set(other, moved);
+    for (const other of new Set([...previous.keys(), ...pushed.keys()])) {
+      const els = this.rowEls.get(other);
+      const current = live.get(other);
+      if (!els?.bar || !els.dates || !current) continue;
+      els.bar.toggleClass("is-pushed", pushed.has(other));
+      this.positionBar(els.bar, current, range, dayWidth);
+      this.labelBar(els.bar, els.dates, current);
+    }
+    this.layoutDependencies(live);
+    return pushed;
+  }
+
+  /** Puts the bars a cancelled drag had pushed back where the vault has them. */
+  private restorePushed(
+    pushed: ReadonlyMap<string, Bar>,
+    range: GanttRange,
+    dayWidth: number,
+  ): void {
+    for (const path of pushed.keys()) {
+      const els = this.rowEls.get(path);
+      const bar = this.bars.get(path);
+      if (!els?.bar || !els.dates || !bar) continue;
+      els.bar.removeClass("is-pushed");
+      this.positionBar(els.bar, bar, range, dayWidth);
+      this.labelBar(els.bar, els.dates, bar);
+    }
+    this.layoutDependencies(this.bars);
+  }
+
+  /**
+   * Writes the new dates of every changed bar, one note after another; a failed write
+   * redraws from the vault so the live moves that did not land are undone.
+   */
+  private async commitDates(changes: ReadonlyMap<string, Bar>): Promise<void> {
+    let ok = true;
+    for (const [path, bar] of changes) {
+      if (!(await this.setDates(path, bar))) ok = false;
+    }
     if (!ok) this.renderChart();
   }
 
-  /** The bar's context menu: open the note, or clear its dates. */
+  // --- Dependencies -----------------------------------------------------------------
+
+  /**
+   * The SVG layer the dependency arrows live on: one absolutely positioned element
+   * over the timeline (like the grid overlay, but above the tracks), transparent to
+   * the pointer so the bars beneath stay draggable. The arrowhead marker is defined
+   * once here and takes its color from the line it ends (`fill: context-stroke`).
+   */
+  private renderDependencyLayer(chart: HTMLElement, timelineWidth: number): void {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.classList.add("axonite-projects-gantt-deps");
+    svg.style.width = `${timelineWidth}px`;
+    const defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
+    const marker = document.createElementNS("http://www.w3.org/2000/svg", "marker");
+    marker.id = this.markerId();
+    marker.setAttribute("viewBox", "0 0 8 8");
+    marker.setAttribute("refX", "7");
+    marker.setAttribute("refY", "4");
+    marker.setAttribute("markerWidth", "6");
+    marker.setAttribute("markerHeight", "6");
+    marker.setAttribute("markerUnits", "userSpaceOnUse");
+    marker.setAttribute("orient", "auto");
+    const head = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    head.setAttribute("d", "M0,0.5 L7.5,4 L0,7.5 Z");
+    marker.appendChild(head);
+    defs.appendChild(marker);
+    svg.appendChild(defs);
+    chart.appendChild(svg);
+    this.depsLayer = svg;
+    this.chartEl = chart;
+  }
+
+  /** Document-unique id of the arrowhead marker of this view (several Gantt tabs may be open). */
+  private markerId(): string {
+    return `axonite-gantt-arrow-${(this.leaf as unknown as { id?: string }).id ?? "leaf"}`;
+  }
+
+  /**
+   * Highlights (or un-highlights) the arrows touching `path` — called as the pointer
+   * enters and leaves a bar, so a stream's own links stand out of the quiet default.
+   */
+  private highlightDependencies(path: string, on: boolean): void {
+    const svg = this.depsLayer;
+    if (!svg) return;
+    for (const line of Array.from(svg.querySelectorAll("path.axonite-projects-gantt-dep"))) {
+      const el = line as SVGPathElement;
+      if (el.dataset.from === path || el.dataset.to === path)
+        el.classList.toggle("is-highlighted", on);
+    }
+  }
+
+  /**
+   * (Re)draws the dependency arrows for the given bars — the rendered ones, or a
+   * live map mid-drag. An arrow leaves the predecessor's right edge with a short stub,
+   * turns down (or up) to the dependent's center line and enters its left edge with a
+   * horizontal run-in; the corners are rounded. When the dependent starts too close to
+   * (or before) the stub for the run-in, the arrow doubles back through the gap
+   * between the rows — along the boundary just before the dependent's row — down to
+   * the run-in point, never crossing a bar. A dependent starting before the
+   * predecessor ends is drawn in the warning color. Only dependencies between two
+   * visible, scheduled rows are drawn.
+   */
+  private layoutDependencies(bars: ReadonlyMap<string, Bar>): void {
+    const svg = this.depsLayer;
+    const chart = this.chartEl;
+    if (!svg || !chart || !this.lastView) return;
+    for (const path of Array.from(svg.querySelectorAll("path.axonite-projects-gantt-dep"))) {
+      path.remove();
+    }
+    if (chart.offsetHeight === 0) return;
+    const { range, dayWidth } = this.lastView;
+    const x = (day: number): number => (day - range.start) * dayWidth;
+    for (const dep of this.deps) {
+      const fromEls = this.rowEls.get(dep.from);
+      const toEls = this.rowEls.get(dep.to);
+      const from = bars.get(dep.from);
+      const to = bars.get(dep.to);
+      if (!fromEls || !toEls || !from || !to) continue;
+      const x1 = x(from.end + 1) - 1;
+      const y1 = fromEls.track.offsetTop + fromEls.track.offsetHeight / 2;
+      const x2 = x(to.start) + 1;
+      const y2 = toEls.track.offsetTop + toEls.track.offsetHeight / 2;
+      const ok = isDependencySatisfied(from, to);
+      const xStub = x1 + ARROW_STUB;
+      let points: { x: number; y: number }[];
+      if (x2 >= xStub + ARROW_RUN_IN) {
+        points = [
+          { x: x1, y: y1 },
+          { x: xStub, y: y1 },
+          { x: xStub, y: y2 },
+          { x: x2, y: y2 },
+        ];
+      } else if (y1 === y2) {
+        // The same row cannot happen (a stream does not depend on itself), but a
+        // degenerate geometry should still draw something sane.
+        points = [
+          { x: x1, y: y1 },
+          { x: x2, y: y2 },
+        ];
+      } else {
+        // Double back through the gap between the rows: the boundary right before
+        // the dependent's row (its top when it lies below, its bottom when above).
+        const gap =
+          y2 > y1 ? toEls.track.offsetTop : toEls.track.offsetTop + toEls.track.offsetHeight;
+        points = [
+          { x: x1, y: y1 },
+          { x: xStub, y: y1 },
+          { x: xStub, y: gap },
+          { x: x2 - ARROW_RUN_IN, y: gap },
+          { x: x2 - ARROW_RUN_IN, y: y2 },
+          { x: x2, y: y2 },
+        ];
+      }
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.classList.add("axonite-projects-gantt-dep");
+      if (!ok) path.classList.add("is-violated");
+      path.dataset.from = dep.from;
+      path.dataset.to = dep.to;
+      path.setAttribute("d", roundedPath(points));
+      path.setAttribute("marker-end", `url(#${this.markerId()})`);
+      svg.appendChild(path);
+    }
+  }
+
+  /**
+   * The row's context menu (on its bar and on its name): open the note, pick the
+   * streams it depends on, and — for a scheduled row — clear its dates.
+   */
   private openBarMenu(event: MouseEvent, row: StreamRow): void {
     const menu = new Menu();
     menu.setUseNativeMenu(false);
@@ -797,13 +1092,95 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         .setIcon("file-text")
         .onClick(() => this.openStream(row.path)),
     );
-    menu.addItem((item) =>
-      item
-        .setTitle("Убрать сроки")
-        .setIcon("calendar-x")
-        .onClick(() => void this.setDates(row.path, null)),
-    );
+    menu.addItem((item) => this.buildDependsOnItem(item, menu, row));
+    if (barOfRow(row)) {
+      menu.addItem((item) =>
+        item
+          .setTitle("Убрать сроки")
+          .setIcon("calendar-x")
+          .onClick(() => void this.setDates(row.path, null)),
+      );
+    }
     menu.showAtMouseEvent(event);
+  }
+
+  /**
+   * «Зависит от…»: a submenu listing the other streams **passing the current filter**
+   * (the same set the chart shows — a filter hiding the closed streams keeps them out
+   * of here too), the current predecessors ticked; picking one toggles it. A ticked
+   * predecessor the filter hides stays listed, so it can still be un-ticked. Streams
+   * that (transitively) depend on this row are left out — choosing one would close a
+   * cycle.
+   */
+  private buildDependsOnItem(item: MenuItem, menu: Menu, row: StreamRow): void {
+    item.setTitle("Зависит от").setIcon("git-branch");
+    const downstream = this.transitiveSuccessors(row.path);
+    const predecessors = new Set(
+      this.deps.filter((dep) => dep.to === row.path).map((dep) => dep.from),
+    );
+    const visible = new Set(this.visibleRows.map((other) => other.path));
+    const candidates = this.allRows
+      .filter(
+        (other) =>
+          other.path !== row.path &&
+          !downstream.has(other.path) &&
+          (visible.has(other.path) || predecessors.has(other.path)),
+      )
+      .sort((a, b) => a.title.localeCompare(b.title));
+    if (candidates.length === 0) {
+      item.setDisabled(true);
+      return;
+    }
+    // `setSubmenu` exists at runtime (Obsidian ≥ 1.4) but is missing from the public
+    // typings (see `StreamStatusPanel`).
+    const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
+    submenu.setUseNativeMenu(false);
+    for (const other of candidates) {
+      submenu.addItem((sub) => {
+        sub.setTitle(other.title).setIcon(predecessors.has(other.path) ? "check" : null);
+        sub.onClick(() => {
+          menu.hide();
+          const next = new Set(predecessors);
+          if (next.has(other.path)) next.delete(other.path);
+          else next.add(other.path);
+          void this.commitDependencies(row, next);
+        });
+      });
+    }
+  }
+
+  /** Paths of every stream that depends on `path`, directly or through others. */
+  private transitiveSuccessors(path: string): Set<string> {
+    const seen = new Set<string>();
+    const queue = [path];
+    while (queue.length > 0) {
+      const node = queue.shift() as string;
+      for (const dep of this.deps) {
+        if (dep.from !== node || seen.has(dep.to)) continue;
+        seen.add(dep.to);
+        queue.push(dep.to);
+      }
+    }
+    return seen;
+  }
+
+  /**
+   * Writes `row`'s predecessors as `depends_on` wikilinks — in the project's row order
+   * so the list is stable — keeping the entries that name no known stream (a typo the
+   * user may still want to fix by hand) at the end.
+   */
+  private async commitDependencies(
+    row: StreamRow,
+    predecessors: ReadonlySet<string>,
+  ): Promise<void> {
+    const known = new Set(this.allRows.map((other) => noteBasename(other.path)));
+    const links = this.allRows
+      .filter((other) => predecessors.has(other.path))
+      .map((other) => streamWikilink(noteBasename(other.path), other.title));
+    for (const name of row.dependsOn) {
+      if (!known.has(name)) links.push(`[[${name}]]`);
+    }
+    await this.setDependencies(row.path, links);
   }
 
   private openStream(path: string): void {

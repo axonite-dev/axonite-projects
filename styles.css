@@ -1716,3 +1716,60 @@
 .axonite-projects-gantt-handle.is-end {
   right: 0;
 }
+
+/*
+ * Зависимости стримов (`depends_on`): SVG-слой поверх дорожек и колбасок (после них в
+ * DOM при том же z-index), прозрачный для указателя — колбаски под ним тянутся как
+ * обычно. Стрелка выходит из правого края предшественника коротким отростком, со
+ * скруглёнными углами спускается к зависимому и входит в его левый край с заходом;
+ * если места для захода нет — разворачивается через зазор между строками. Нарушенная
+ * зависимость (зависимый начинается раньше, чем кончается предшественник) рисуется
+ * цветом предупреждения.
+ */
+.axonite-projects-gantt-deps {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--axonite-gantt-label);
+  z-index: 1;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.axonite-projects-gantt-dep {
+  fill: none;
+  stroke: var(--text-faint);
+  stroke-width: 1.25px;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  transition:
+    stroke 120ms ease-out,
+    stroke-width 120ms ease-out;
+}
+
+.axonite-projects-gantt-dep.is-violated {
+  stroke: var(--color-red);
+  stroke-dasharray: 4 3;
+}
+
+/* Связи стрима под курсором выделяются из общего тихого фона. */
+.axonite-projects-gantt-dep.is-highlighted {
+  stroke: var(--interactive-accent);
+  stroke-width: 2px;
+}
+
+.axonite-projects-gantt-dep.is-violated.is-highlighted {
+  stroke: var(--color-red);
+}
+
+/* Наконечник берёт цвет своей линии (`context-stroke`, Chromium ≥ 110). */
+.axonite-projects-gantt-deps marker path {
+  fill: context-stroke;
+}
+
+/* Колбаска, которую по ходу перетаскивания расталкивает предшественник: обозначаем,
+   что она двигается вслед, а не сама по себе. */
+.axonite-projects-gantt-bar.is-pushed {
+  box-shadow: 0 0 0 1px var(--interactive-accent);
+}

@@ -288,6 +288,7 @@ export class ProjectsRepository {
       priority: DEFAULT_STREAM_PRIORITY,
       created,
       updated: created,
+      dependsOn: [],
     });
     return this.app.vault.create(notePath, content);
   }
@@ -324,6 +325,20 @@ export class ProjectsRepository {
     await this.app.fileManager.processFrontMatter(file, (fm) => {
       if (kind === null) delete fm.kind;
       else fm.kind = kind;
+    });
+  }
+
+  /**
+   * Writes a stream's `depends_on:` — the wikilinks of the streams it depends on
+   * (see `streamWikilink`) — replacing whatever was there, or removes the field
+   * when `links` is empty. Like priority and kind, a plain frontmatter write with no
+   * change-log entry or `updated` bump: the dependency is a planning relation, not
+   * progress on the stream.
+   */
+  async setStreamDependencies(file: TFile, links: readonly string[]): Promise<void> {
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      if (links.length === 0) delete fm.depends_on;
+      else fm.depends_on = [...links];
     });
   }
 

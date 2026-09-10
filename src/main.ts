@@ -276,6 +276,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
           this.ganttStateStore,
           registerHost,
           (path, dates) => this.changeStreamDates(path, dates),
+          (path, links) => this.changeStreamDependencies(path, links),
         ),
     );
     // Вкладки проектов, открытые в прошлой сессии, восстанавливаются сами: Obsidian
@@ -628,6 +629,26 @@ export default class AxoniteProjectsPlugin extends Plugin {
     } catch (error) {
       console.error("Axonite Projects: не удалось изменить сроки", error);
       new Notice("Axonite Projects: не удалось изменить сроки. Подробности в консоли.");
+      return false;
+    }
+  }
+
+  /**
+   * Writes a stream's `depends_on` wikilinks (an empty list clears the field). A plain
+   * frontmatter write, like priority and kind — no change-log entry. Addressed by path.
+   */
+  private async changeStreamDependencies(path: string, links: string[]): Promise<boolean> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) {
+      new Notice("Axonite Projects: заметка стрима не найдена.");
+      return false;
+    }
+    try {
+      await this.repository.setStreamDependencies(file, links);
+      return true;
+    } catch (error) {
+      console.error("Axonite Projects: не удалось изменить зависимости", error);
+      new Notice("Axonite Projects: не удалось изменить зависимости. Подробности в консоли.");
       return false;
     }
   }
