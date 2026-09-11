@@ -1,7 +1,10 @@
 import {
+  DEFAULT_GANTT_GROUPING,
   DEFAULT_LABEL_WIDTH,
   DEFAULT_GANTT_SCALE,
+  GanttGrouping,
   GanttScale,
+  sanitizeGanttGrouping,
   sanitizeGanttScale,
   sanitizeLabelWidth,
 } from "@/gantt";
@@ -94,13 +97,14 @@ export function sanitizeStoredReportPeriods(raw: unknown): Record<string, LogPer
 
 /**
  * What a project's Gantt page remembers between openings: the zoom, the streams
- * filter and the width of the names column. Kept in `data.json` rather than in the
+ * filter, the row grouping and the width of the names column. Kept in `data.json` rather than in the
  * leaf state, so closing the tab (or opening it fresh from the «⋯» menu) does not
  * throw the settings away.
  */
 export interface GanttViewState {
   scale: GanttScale;
   filter: StreamsFilter;
+  groupBy: GanttGrouping;
   labelWidth: number;
 }
 
@@ -109,6 +113,7 @@ export function emptyGanttViewState(): GanttViewState {
   return {
     scale: DEFAULT_GANTT_SCALE,
     filter: cloneStreamsFilter(EMPTY_STREAMS_FILTER),
+    groupBy: DEFAULT_GANTT_GROUPING,
     labelWidth: DEFAULT_LABEL_WIDTH,
   };
 }
@@ -118,6 +123,7 @@ export function cloneGanttViewState(state: GanttViewState): GanttViewState {
   return {
     scale: state.scale,
     filter: cloneStreamsFilter(state.filter),
+    groupBy: state.groupBy,
     labelWidth: state.labelWidth,
   };
 }
@@ -128,6 +134,7 @@ export function sanitizeGanttViewState(raw: unknown): GanttViewState {
   return {
     scale: sanitizeGanttScale(r.scale),
     filter: sanitizeStreamsFilter(r.filter),
+    groupBy: sanitizeGanttGrouping(r.groupBy),
     labelWidth: sanitizeLabelWidth(r.labelWidth),
   };
 }

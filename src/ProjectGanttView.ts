@@ -27,6 +27,7 @@ import {
   GanttRange,
   GanttScale,
   GanttSegment,
+  groupGanttRowsByPriority,
   isDependencySatisfied,
   isoOfDayIndex,
   isWeekend,
@@ -44,6 +45,7 @@ import {
   STREAM_PRIORITY_COLORS,
   STREAM_PRIORITY_ICONS,
   STREAM_PRIORITY_LABELS,
+  StreamPriority,
   STREAM_STATUS_COLORS,
   STREAM_STATUS_ICONS,
   STREAM_STATUS_LABELS,
@@ -153,7 +155,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   private projectName = "";
   /** Project note's path, refreshed on every render (link resolution root). */
   private notePath = "";
-  /** Zoom, filter and names-column width — restored from (and written to) the store. */
+  /** Zoom, filter, grouping and names-column width — restored from (and written to) the store. */
   private state: GanttViewState = emptyGanttViewState();
   /** The drag handle on the names column's right edge (repositioned on horizontal scroll). */
   private resizerEl: HTMLElement | null = null;
@@ -342,6 +344,20 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     setTooltip(today, "Прокрутить к сегодняшнему дню");
     today.addEventListener("click", () => this.scrollToToday(true));
 
+    const grouped = this.state.groupBy === "priority";
+    const group = bar.createEl("button", {
+      cls: "axonite-projects-report-quick-btn axonite-projects-gantt-scale-btn axonite-projects-gantt-group-btn",
+      text: "По критичности",
+    });
+    group.type = "button";
+    group.toggleClass("is-selected", grouped);
+    group.setAttribute("aria-pressed", String(grouped));
+    setTooltip(
+      group,
+      grouped ? "Показать стримы одним списком" : "Сгруппировать стримы по критичности",
+    );
+    group.addEventListener("click", () => this.toggleGrouping());
+
     const filterWrap = bar.createDiv({ cls: "axonite-projects-gantt-filter" });
     this.filterButton.render(filterWrap);
   }
@@ -350,6 +366,13 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   private setScale(scale: GanttScale): void {
     if (scale === this.state.scale) return;
     this.state.scale = scale;
+    this.saveViewState();
+    this.rebuild();
+  }
+
+  /** Toggles the priority grouping, keeping the day at the left edge where it was. */
+  private toggleGrouping(): void {
+    this.state.groupBy = this.state.groupBy === "priority" ? "none" : "priority";
     this.saveViewState();
     this.rebuild();
   }
@@ -414,7 +437,6 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const range = computeGanttRange(visible, today);
     const { dayWidth, unit } = GANTT_SCALE_DEFS[this.state.scale];
     const timelineWidth = (range.end - range.start) * dayWidth;
-    const sorted = sortGanttRows(visible);
 
     const chart = scroll.createDiv({ cls: "axonite-projects-gantt" });
     chart.style.setProperty("--axonite-gantt-day", `${dayWidth}px`);
@@ -424,7 +446,14 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
 
     this.renderGridOverlay(chart, range, unit, today, timelineWidth);
     this.renderTimelineHeader(chart, range, unit, today);
-    for (const row of sorted) this.renderRow(chart, row, range, dayWidth);
+    if (this.state.groupBy === "priority") {
+      for (const group of groupGanttRowsByPriority(visible)) {
+        this.renderGroupHeader(chart, group.priority);
+        for (const row of group.rows) this.renderRow(chart, row, range, dayWidth);
+      }
+    } else {
+      for (const row of sortGanttRows(visible)) this.renderRow(chart, row, range, dayWidth);
+    }
     this.renderDependencyLayer(chart, timelineWidth);
     this.renderLabelResizer(chart);
 
@@ -576,6 +605,23 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     cell.style.width = `calc(${segment.days} * var(--axonite-gantt-day))`;
     cell.createSpan({ text: segment.label });
     return cell;
+  }
+
+  /**
+   * A section heading of the grouped chart: one cell spanning both grid columns, with
+   * the priority's icon and label sticky in the names column so it stays readable
+   * while the timeline scrolls sideways.
+   */
+  private renderGroupHeader(chart: HTMLElement, priority: StreamPriority): void {
+    const header = chart.createDiv({ cls: "axonite-projects-gantt-group" });
+    const caption = header.createDiv({ cls: "axonite-projects-gantt-group-caption" });
+    const icon = caption.createSpan({ cls: "axonite-projects-streams-priority-icon" });
+    setIcon(icon, STREAM_PRIORITY_ICONS[priority]);
+    icon.style.color = STREAM_PRIORITY_COLORS[priority];
+    caption.createSpan({
+      cls: "axonite-projects-gantt-group-title",
+      text: STREAM_PRIORITY_LABELS[priority],
+    });
   }
 
   /**

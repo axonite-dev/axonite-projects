@@ -1529,6 +1529,45 @@
 }
 
 /*
+ * Заголовок группы (режим «По критичности»): одна ячейка на обе колонки грида во всю
+ * высоту строки (`align-self: stretch` — иначе под ним просвечивала бы подложка ленты).
+ * Подпись липкая по горизонтали, как колонка названий, поэтому не уезжает при
+ * прокрутке ленты; сам заголовок непрозрачный и лежит над подложкой.
+ */
+.axonite-projects-gantt-group {
+  grid-column: 1 / -1;
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-self: stretch;
+  align-items: center;
+  box-sizing: border-box;
+  background-color: var(--background-secondary);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.axonite-projects-gantt-group-caption {
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  max-width: var(--axonite-gantt-label);
+  padding: 0 var(--size-4-2) 0 var(--size-4-3);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.axonite-projects-gantt-group-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/*
  * Колонка названий: липкая по горизонтали, поверх подложки и дорожек. Строка выглядит
  * как строка таблицы стримов — полоска вида слева (inset box-shadow из JS), иконки
  * приоритета и статуса, обрезаемое название; клик открывает заметку.

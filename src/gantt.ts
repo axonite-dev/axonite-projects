@@ -1,5 +1,6 @@
 import { pad2 } from "@/datetime";
 import { noteBasename } from "@/model";
+import { STREAM_PRIORITIES, StreamPriority } from "@/settings";
 import { sortStreamRows, StreamRow } from "@/streamsView";
 
 /**
@@ -99,6 +100,24 @@ export function sanitizeGanttScale(raw: unknown): GanttScale {
   return typeof raw === "string" && (GANTT_SCALES as readonly string[]).includes(raw)
     ? (raw as GanttScale)
     : DEFAULT_GANTT_SCALE;
+}
+
+/**
+ * How the Gantt's rows are grouped: `none` is one flat staircase; `priority` splits
+ * the rows into sections by priority, highest first, each with its own heading.
+ */
+export const GANTT_GROUPINGS = ["none", "priority"] as const;
+
+export type GanttGrouping = (typeof GANTT_GROUPINGS)[number];
+
+/** A freshly opened Gantt page is not grouped. */
+export const DEFAULT_GANTT_GROUPING: GanttGrouping = "none";
+
+/** Resolves an untrusted value (a persisted state) to a grouping, defaulting when unknown. */
+export function sanitizeGanttGrouping(raw: unknown): GanttGrouping {
+  return typeof raw === "string" && (GANTT_GROUPINGS as readonly string[]).includes(raw)
+    ? (raw as GanttGrouping)
+    : DEFAULT_GANTT_GROUPING;
 }
 
 /** Default width of the sticky column carrying the stream names, in pixels. */
@@ -244,6 +263,26 @@ export function sortGanttRows(rows: readonly StreamRow[]): StreamRow[] {
     return a.row.title.localeCompare(b.row.title);
   });
   return [...scheduled.map((entry) => entry.row), ...sortStreamRows(unscheduled)];
+}
+
+/** One section of a grouped Gantt: the priority it stands for and its rows, in display order. */
+export interface GanttPriorityGroup {
+  priority: StreamPriority;
+  rows: StreamRow[];
+}
+
+/**
+ * Splits `rows` into sections by priority, highest first (the order of
+ * {@link STREAM_PRIORITIES}), skipping empty ones; inside a section the rows keep the
+ * usual Gantt order (see {@link sortGanttRows}), so each section is its own staircase.
+ */
+export function groupGanttRowsByPriority(rows: readonly StreamRow[]): GanttPriorityGroup[] {
+  const groups: GanttPriorityGroup[] = [];
+  for (const priority of STREAM_PRIORITIES) {
+    const members = rows.filter((row) => row.priority === priority);
+    if (members.length > 0) groups.push({ priority, rows: sortGanttRows(members) });
+  }
+  return groups;
 }
 
 /** How a pointer drag changes a bar: shifting it whole, or moving one of its edges. */
