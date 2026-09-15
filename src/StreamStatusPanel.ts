@@ -9,6 +9,7 @@ import {
   missingStreamSections,
   StreamSection,
 } from "@/model";
+import { projectGanttIcon } from "@/ganttIcon";
 import { ProjectsRepository } from "@/repository";
 import {
   DEFAULT_STREAM_PRIORITY,
@@ -139,7 +140,7 @@ export function streamStatusPanelExtension(
   onSelect: (file: TFile, to: StreamStatus) => void,
   onSelectPriority: (file: TFile, to: StreamPriority) => void,
   onSelectKind: (file: TFile, to: string | null) => void,
-  onOpenProject: (path: string) => void,
+  onOpenGantt: (file: TFile) => void,
 ) {
   const panelDataField = StateField.define<StreamPanelData | null>({
     create: (state) => computeStreamPanelData(state, repository),
@@ -154,15 +155,15 @@ export function streamStatusPanelExtension(
     const data = state.field(panelDataField);
     if (!data) return null;
     return (view: EditorView): Panel =>
-      new StreamStatusPanel(view, data, onSelect, onSelectPriority, onSelectKind, onOpenProject);
+      new StreamStatusPanel(view, data, onSelect, onSelectPriority, onSelectKind, onOpenGantt);
   });
 
   return [panelDataField, panel];
 }
 
 /**
- * The top panel rendered for a stream note: a "back to project" button, the priority
- * picker, the status button (opens the transition dropdown), the «Добавить лог» and
+ * The top panel rendered for a stream note: the «Показать на Ганте» jump (see
+ * `openProjectGanttTab`), the priority picker, the status button (opens the transition dropdown), the «Добавить лог» and
  * «Добавить ToDo» buttons, and a "⋯" menu of secondary actions. Implements
  * CodeMirror's {@link Panel} interface.
  */
@@ -176,7 +177,8 @@ class StreamStatusPanel implements Panel {
     private readonly onSelect: (file: TFile, to: StreamStatus) => void,
     private readonly onSelectPriority: (file: TFile, to: StreamPriority) => void,
     private readonly onSelectKind: (file: TFile, to: string | null) => void,
-    private readonly onOpenProject: (path: string) => void,
+    /** Jumps to the project's Gantt page with this stream scrolled to and flashed; the plugin owns the leaves. */
+    private readonly onOpenGantt: (file: TFile) => void,
   ) {
     this.dom = this.render();
   }
@@ -185,22 +187,21 @@ class StreamStatusPanel implements Panel {
     const panel = document.createElement("div");
     panel.className = "axonite-projects-status-panel";
 
-    // "Back to project" button, leftmost: a back arrow + the project name that
-    // opens the parent project note. Omitted when the project can't be resolved.
+    // «Показать на Ганте», leftmost: icon-only. Closes this note and lands on the
+    // project's Gantt page with the stream's row scrolled to and flashed. Omitted
+    // when the project can't be resolved.
     if (this.data.project) {
-      const project = this.data.project;
-      const backButton = panel.createEl("button", { cls: "axonite-projects-back-btn" });
-      backButton.type = "button";
-      const backIcon = backButton.createSpan({ cls: "axonite-projects-back-icon" });
-      setIcon(backIcon, "arrow-left");
-      backButton.createSpan({ text: project.name });
-      setTooltip(backButton, `К проекту: ${project.name}`);
-      backButton.setAttribute("aria-label", "Перейти к проекту");
-      backButton.addEventListener("mousedown", (event) => event.preventDefault());
-      backButton.addEventListener("click", (event) => {
+      const ganttButton = panel.createEl("button", { cls: "axonite-projects-gantt-btn" });
+      ganttButton.type = "button";
+      const ganttIcon = ganttButton.createSpan({ cls: "axonite-projects-gantt-btn-icon" });
+      setIcon(ganttIcon, projectGanttIcon());
+      setTooltip(ganttButton, "Показать на Ганте");
+      ganttButton.setAttribute("aria-label", "Показать на Ганте");
+      ganttButton.addEventListener("mousedown", (event) => event.preventDefault());
+      ganttButton.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
-        this.onOpenProject(project.path);
+        this.onOpenGantt(this.data.file);
       });
     }
 

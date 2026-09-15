@@ -101,34 +101,30 @@
   height: var(--icon-s);
 }
 
-/* "Back to project" button, leftmost in the panel: a back arrow + the project
-   name that opens the parent project note. */
-.axonite-projects-back-btn {
+/* «Показать на Ганте», leftmost in the panel: an icon-only framed button; the jump
+   closes the note and lands on the project's Gantt page. */
+.axonite-projects-gantt-btn {
   display: inline-flex;
   align-items: center;
-  gap: var(--size-4-1);
   padding: var(--size-4-1) var(--size-4-2);
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-s);
   background-color: var(--interactive-normal);
   box-shadow: none;
-  color: var(--text-normal);
-  font-size: var(--font-ui-small);
-  line-height: 1.2;
   cursor: pointer;
 }
 
-.axonite-projects-back-btn:hover {
+.axonite-projects-gantt-btn:hover {
   background-color: var(--interactive-hover);
 }
 
-.axonite-projects-back-icon {
+.axonite-projects-gantt-btn-icon {
   display: inline-flex;
   align-items: center;
   color: var(--text-muted);
 }
 
-.axonite-projects-back-icon .svg-icon {
+.axonite-projects-gantt-btn-icon .svg-icon {
   width: var(--icon-s);
   height: var(--icon-s);
 }
@@ -1615,7 +1611,8 @@
   align-items: center;
   box-sizing: border-box;
   min-width: 0;
-  padding: 0 var(--size-4-2) 0 var(--size-4-3);
+  /* The right inset reserves a lane for the stale dot, as the streams table does. */
+  padding: 0 var(--size-4-6) 0 var(--size-4-3);
   background-color: var(--background-primary);
   border-right: 1px solid var(--background-modifier-border);
   border-bottom: 1px solid var(--background-modifier-border-hover);
@@ -1636,6 +1633,20 @@
     var(--background-modifier-hover),
     var(--background-modifier-hover)
   );
+}
+
+/* Метка «давно не менялся» — та же акцентная точка у правого края, что и в таблице
+   стримов бокового виджета (см. `.is-stale` там); условие — `streamStaleness`. */
+.axonite-projects-gantt-label.is-stale::after {
+  content: "";
+  position: absolute;
+  right: var(--size-4-3);
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background-color: var(--interactive-accent);
 }
 
 .axonite-projects-gantt-label.is-unscheduled .axonite-projects-streams-title-text {
@@ -1846,4 +1857,37 @@
    что она двигается вслед, а не сама по себе. */
 .axonite-projects-gantt-bar.is-pushed {
   box-shadow: 0 0 0 1px var(--interactive-accent);
+}
+
+/*
+ * Подсветка строки, на которую привёл переход «Показать на Ганте» из заметки стрима:
+ * ячейка названия за 200 мс наливается акцентным цветом и за 800 мс гаснет. Класс
+ * `is-focus-flash` ставит JS и снимает по `animationend` (см. `flashElement`), так
+ * что повторный переход подсвечивает снова. Не `is-flashing`: этот класс занят
+ * Obsidian — его глобальное правило с `!important` красит элемент полупрозрачным
+ * жёлтым `--text-highlight-bg`. Ячейка липкая, под ней ползёт подложка ленты,
+ * поэтому анимируется её собственный фон, и все цвета непрозрачные: акцент смешан с
+ * `--background-primary`, а не с прозрачностью, иначе сквозь ячейку проступали бы
+ * выходные и линии сетки.
+ */
+@keyframes axonite-projects-gantt-flash {
+  0% {
+    background-color: var(--background-primary);
+  }
+  20% {
+    background-color: color-mix(in srgb, var(--interactive-accent) 30%, var(--background-primary));
+  }
+  100% {
+    background-color: var(--background-primary);
+  }
+}
+
+.axonite-projects-gantt-label.is-focus-flash {
+  animation: axonite-projects-gantt-flash 1s ease-in-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .axonite-projects-gantt-label.is-focus-flash {
+    animation-duration: 0.5s;
+  }
 }

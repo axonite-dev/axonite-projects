@@ -1,4 +1,4 @@
-import { debounce, Editor, Notice, Plugin, TFile } from "obsidian";
+import { debounce, Editor, MarkdownView, Notice, Plugin, TFile } from "obsidian";
 import {
   AxoniteProjectsSettings,
   DEFAULT_SETTINGS,
@@ -45,7 +45,7 @@ import {
   ProjectStreamsView,
 } from "@/ProjectStreamsView";
 import { PROJECT_REPORT_VIEW_TYPE, ProjectReportView } from "@/ProjectReportView";
-import { PROJECT_GANTT_VIEW_TYPE, ProjectGanttView } from "@/ProjectGanttView";
+import { openProjectGanttTab, PROJECT_GANTT_VIEW_TYPE, ProjectGanttView } from "@/ProjectGanttView";
 import { openProjectsMenuPopup } from "@/ProjectsMenuPopup";
 import { cloneStreamsViewState, LogPeriod, StreamsViewState } from "@/streamsView";
 import {
@@ -193,7 +193,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
         (file, status) => void this.changeStreamStatus(file, status),
         (file, priority) => void this.changeStreamPriority(file, priority),
         (file, kind) => void this.changeStreamKind(file, kind),
-        (path) => void this.app.workspace.openLinkText(path, "", false),
+        (file) => void this.openGanttForStream(file),
       ),
     );
 
@@ -484,6 +484,26 @@ export default class AxoniteProjectsPlugin extends Plugin {
     new CreateStreamModal(this.app, projects, this.activeProjectFolder(), (project, title) =>
       this.createStream(project, title),
     ).open();
+  }
+
+  /**
+   * The «Показать на Ганте» jump from a stream note's panel: opens (or reveals) the
+   * parent project's Gantt page with the stream scrolled to and flashed, closing the
+   * note on the way — the note's own leaf becomes the Gantt tab when the project has
+   * none yet, and is detached when a Gantt tab already exists (see
+   * `openProjectGanttTab`). The leaf is found through the active Markdown view: the
+   * click came from its panel, so it is the active one; if it is not (the note is
+   * somewhere else), the page just opens in a new tab and the note stays.
+   */
+  private async openGanttForStream(file: TFile): Promise<void> {
+    const project = this.repository.projectNoteForStream(file);
+    if (!project) return;
+    const active = this.app.workspace.getActiveViewOfType(MarkdownView);
+    const streamLeaf = active?.file?.path === file.path ? active.leaf : undefined;
+    await openProjectGanttTab(this.app.workspace, project.name, {
+      replaceLeaf: streamLeaf,
+      focusStream: file.path,
+    });
   }
 
   /**

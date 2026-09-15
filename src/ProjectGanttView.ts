@@ -52,7 +52,15 @@ import {
   STREAM_STATUS_LABELS,
 } from "@/settings";
 import { StreamsFilterButton } from "@/StreamsFilterButton";
-import { applyStreamsFilter, StreamRow, streamToRow } from "@/streamsView";
+import {
+  applyStreamsFilter,
+  cloneStreamsFilter,
+  EMPTY_STREAMS_FILTER,
+  isStreamsFilterActive,
+  StreamRow,
+  streamStaleness,
+  streamToRow,
+} from "@/streamsView";
 import { StreamsRefreshTarget } from "@/StreamsWidget";
 import {
   cloneGanttViewState,
@@ -131,8 +139,12 @@ function roundedPath(points: readonly { x: number; y: number }[]): string {
   return d;
 }
 
-/** The DOM of one drawn row: its track, and its bar element and label when scheduled. */
+/** How long (ms) the focus flash may run — a hair over the CSS animation, so the class is dropped by a timer if `animationend` never fires. */
+const FLASH_FALLBACK_MS = 1200;
+
+/** The DOM of one drawn row: its name cell, its track, and its bar element and label when scheduled. */
 interface RowEls {
+  label: HTMLElement;
   track: HTMLElement;
   bar: HTMLElement | null;
   dates: HTMLElement | null;
@@ -197,6 +209,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   /** The SVG layer the dependency arrows are drawn on, and the chart it sits in. */
   private depsLayer: SVGSVGElement | null = null;
   private chartEl: HTMLElement | null = null;
+  /**
+   * Path of a stream to scroll to and flash once the chart is drawn (see
+   * {@link focusStream}) — set by a jump from the stream's note, consumed by the next
+   * {@link renderChart} (or right away when the chart is already up).
+   */
+  private pendingFocus: string | null = null;
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -430,6 +448,93 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     });
   }
 
+  /**
+   * Brings the row of the stream at `path` into view and flashes it — the landing of
+   * the «Показать на Ганте» jump from a stream note. Works whenever it is called: if
+   * the chart is not drawn yet the request waits for the next {@link renderChart};
+   * if the stream is hidden by the streams filter, the filter is cleared first so the
+   * row exists to land on. Nothing happens for a path that is not a stream of this
+   * project.
+   */
+  focusStream(path: string): void {
+    this.pendingFocus = path;
+    if (this.rowEls.size > 0 || this.allRows.length > 0) this.applyPendingFocus();
+  }
+
+  /**
+   * Consumes {@link pendingFocus}: scrolls the row into the viewport vertically (past
+   * the sticky timeline header), scrolls its bar into the timeline horizontally when
+   * it is scheduled but off-screen, and runs the flash animation on the name cell. Deferred a frame so a leaf that was just revealed has its
+   * real size — during `setViewState` the chart may still measure zero.
+   */
+  private applyPendingFocus(): void {
+    const path = this.pendingFocus;
+    if (path === null) return;
+    if (!this.rowEls.has(path)) {
+      // Not drawn: either hidden by the filter (then drop the filter and redraw — the
+      // redraw comes back here) or simply not a stream of this project.
+      const row = this.allRows.find((candidate) => candidate.path === path);
+      const hidden = row && applyStreamsFilter([row], this.state.filter).length === 0;
+      if (hidden && isStreamsFilterActive(this.state.filter)) {
+        this.state.filter = cloneStreamsFilter(EMPTY_STREAMS_FILTER);
+        this.saveViewState();
+        this.rebuild();
+        return;
+      }
+      this.pendingFocus = null;
+      return;
+    }
+    this.pendingFocus = null;
+    requestAnimationFrame(() => {
+      const els = this.rowEls.get(path);
+      if (!els || !els.label.isConnected) return;
+      this.scrollRowIntoView(els, this.bars.get(path) ?? null);
+      flashElement(els.label);
+    });
+  }
+
+  /**
+   * Scrolls the chart so `els`' row is fully visible below the sticky header (a
+   * quarter of the viewport down when it was off-screen), and, when the row has a
+   * bar that is entirely outside the visible timeline, so the bar's start sits a
+   * quarter of the way into the timeline. Rows and bars already in view stay put.
+   */
+  private scrollRowIntoView(els: RowEls, bar: Bar | null): void {
+    const scroll = this.scrollEl;
+    const chart = this.chartEl;
+    if (!scroll || !chart || !this.lastView) return;
+    const header = chart.querySelector<HTMLElement>(".axonite-projects-gantt-header");
+    const headerHeight = header?.offsetHeight ?? 0;
+    const rowTop = els.label.offsetTop;
+    const rowBottom = rowTop + els.label.offsetHeight;
+    const viewTop = scroll.scrollTop + headerHeight;
+    const viewBottom = scroll.scrollTop + scroll.clientHeight;
+    let top = scroll.scrollTop;
+    if (rowTop < viewTop || rowBottom > viewBottom) {
+      const viewport = Math.max(scroll.clientHeight - headerHeight, ROW_HEIGHT);
+      top = Math.max(0, rowTop - headerHeight - viewport / 4);
+    }
+
+    let left = scroll.scrollLeft;
+    if (bar) {
+      const { range, dayWidth } = this.lastView;
+      const labelWidth = this.state.labelWidth;
+      // Timeline px are measured from the timeline's origin, which sits `labelWidth`
+      // into the scroll content (the sticky names column covers that much of the viewport).
+      const barLeft = (bar.start - range.start) * dayWidth;
+      const barRight = (bar.end + 1 - range.start) * dayWidth;
+      const visibleLeft = scroll.scrollLeft;
+      const visibleRight = scroll.scrollLeft + Math.max(scroll.clientWidth - labelWidth, 0);
+      if (barRight <= visibleLeft || barLeft >= visibleRight) {
+        const viewport = Math.max(scroll.clientWidth - labelWidth, 240);
+        left = Math.max(0, barLeft - viewport / 4);
+      }
+    }
+    if (top !== scroll.scrollTop || left !== scroll.scrollLeft) {
+      scroll.scrollTo({ top, left, behavior: "smooth" });
+    }
+  }
+
   /** Switches the zoom, keeping the day at the left edge where it was. */
   private setScale(scale: GanttScale): void {
     if (scale === this.state.scale) return;
@@ -502,6 +607,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     }
 
     const today = todayDayIndex();
+    const now = new Date();
     const range = computeGanttRange(visible, today);
     const { dayWidth, unit } = GANTT_SCALE_DEFS[this.state.scale];
     const timelineWidth = (range.end - range.start) * dayWidth;
@@ -517,10 +623,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     if (this.state.groupBy === "priority") {
       for (const group of groupGanttRowsByPriority(visible)) {
         this.renderGroupHeader(chart, group.priority);
-        for (const row of group.rows) this.renderRow(chart, row, range, dayWidth);
+        for (const row of group.rows) this.renderRow(chart, row, range, dayWidth, now);
       }
     } else {
-      for (const row of sortGanttRows(visible)) this.renderRow(chart, row, range, dayWidth);
+      for (const row of sortGanttRows(visible)) this.renderRow(chart, row, range, dayWidth, now);
     }
     this.renderDependencyLayer(chart, timelineWidth);
     this.renderLabelResizer(chart);
@@ -530,6 +636,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     if (leftEdgeDay === null) this.scrollToToday(false);
     else scroll.scrollLeft = (leftEdgeDay - range.start) * dayWidth;
     this.layoutResizer();
+    this.applyPendingFocus();
   }
 
   /** The (fractional) day index at the timeline's left edge, or `null` before the first draw. */
@@ -700,10 +807,19 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    * unscheduled one draws a faint prompt and lets a click or a press-drag on the track
    * create the bar.
    */
-  private renderRow(chart: HTMLElement, row: StreamRow, range: GanttRange, dayWidth: number): void {
+  private renderRow(
+    chart: HTMLElement,
+    row: StreamRow,
+    range: GanttRange,
+    dayWidth: number,
+    now: Date,
+  ): void {
     const label = chart.createDiv({ cls: "axonite-projects-gantt-label" });
     label.dataset.path = row.path;
     label.style.boxShadow = `inset 5px 0 0 0 ${row.kindColor}`;
+    // Stale marker, the same accent dot the streams tab draws at a row's right edge:
+    // the stream has not changed for longer than its priority allows (CSS hook only).
+    if (streamStaleness(row, now)) label.addClass("is-stale");
     const priorityIcon = label.createSpan({ cls: "axonite-projects-streams-priority-icon" });
     setIcon(priorityIcon, STREAM_PRIORITY_ICONS[row.priority]);
     priorityIcon.style.color = STREAM_PRIORITY_COLORS[row.priority];
@@ -726,7 +842,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     });
 
     const track = chart.createDiv({ cls: "axonite-projects-gantt-track" });
-    this.rowEls.set(row.path, { track, bar: null, dates: null });
+    this.rowEls.set(row.path, { label, track, bar: null, dates: null });
     const bar = barOfRow(row);
     if (bar) {
       this.renderBar(track, row, bar, range, dayWidth);
@@ -1323,27 +1439,75 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 }
 
+/** Extras of {@link openProjectGanttTab} for the jump from a stream note. */
+export interface OpenGanttOptions {
+  /**
+   * A leaf to turn into the Gantt page instead of opening a new tab — the stream
+   * note's own leaf, so the jump reads as «the note closes, the chart opens». When a
+   * Gantt tab of the project already exists, that tab is revealed and this leaf is
+   * closed instead.
+   */
+  replaceLeaf?: WorkspaceLeaf;
+  /** Path of a stream to scroll to and flash once the chart is up (see {@link ProjectGanttView.focusStream}). */
+  focusStream?: string;
+}
+
 /**
  * Opens `project`'s Gantt page in the main tab area, or reveals the one already open
  * for it — the panel's menu never spawns a second tab for the same project. Only the
  * project is passed: the view restores the zoom, the filter and the column width for
- * it from the store.
+ * it from the store. With `options.replaceLeaf` the page takes over that leaf (see
+ * {@link OpenGanttOptions}); with `options.focusStream` the landed page scrolls to
+ * that stream and flashes its row.
  */
-export async function openProjectGanttTab(workspace: Workspace, project: string): Promise<void> {
+export async function openProjectGanttTab(
+  workspace: Workspace,
+  project: string,
+  options: OpenGanttOptions = {},
+): Promise<void> {
   const existing = workspace
     .getLeavesOfType(PROJECT_GANTT_VIEW_TYPE)
     .find((leaf) => ganttProjectOfLeaf(leaf) === project);
+  let leaf: WorkspaceLeaf;
   if (existing) {
-    await workspace.revealLeaf(existing);
-    return;
+    leaf = existing;
+    await workspace.revealLeaf(leaf);
+    await leaf.loadIfDeferred();
+    if (options.replaceLeaf && options.replaceLeaf !== leaf) options.replaceLeaf.detach();
+  } else {
+    leaf = options.replaceLeaf ?? workspace.getLeaf("tab");
+    await leaf.setViewState({
+      type: PROJECT_GANTT_VIEW_TYPE,
+      active: true,
+      state: { project } satisfies ProjectGanttViewState,
+    });
+    await workspace.revealLeaf(leaf);
   }
-  const leaf = workspace.getLeaf("tab");
-  await leaf.setViewState({
-    type: PROJECT_GANTT_VIEW_TYPE,
-    active: true,
-    state: { project } satisfies ProjectGanttViewState,
-  });
-  await workspace.revealLeaf(leaf);
+  if (options.focusStream !== undefined) {
+    const view = leaf.view;
+    if (view instanceof ProjectGanttView) view.focusStream(options.focusStream);
+  }
+}
+
+/**
+ * Runs the one-shot focus flash on `el`: adds the `is-focus-flash` class (not
+ * Obsidian's own `is-flashing`, whose global `!important` rule would paint the
+ * element with the yellow search highlight instead) and drops it
+ * when the CSS animation ends (or by a timer, should the animation never run — e.g.
+ * with reduced motion), so a later jump can flash the same row again.
+ */
+function flashElement(el: HTMLElement): void {
+  el.removeClass("is-focus-flash");
+  // Force a style flush so re-adding the class restarts the animation.
+  void el.offsetWidth;
+  el.addClass("is-focus-flash");
+  const done = (): void => {
+    el.removeClass("is-focus-flash");
+    el.removeEventListener("animationend", done);
+    window.clearTimeout(timer);
+  };
+  const timer = window.setTimeout(done, FLASH_FALLBACK_MS);
+  el.addEventListener("animationend", done);
 }
 
 /**
