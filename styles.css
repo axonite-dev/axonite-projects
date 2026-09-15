@@ -678,7 +678,10 @@
    reserved lane so the scrollbar never covers it: the stream has gone without a
    change for longer than its priority allows (STREAM_STALE_AFTER_DAYS). Same size
    and accent color as the filter button's dot. */
-.axonite-projects-streams-table tbody tr.axonite-projects-streams-row.is-stale > td:first-child::after {
+.axonite-projects-streams-table
+  tbody
+  tr.axonite-projects-streams-row.is-stale
+  > td:first-child::after {
   content: "";
   position: absolute;
   right: var(--size-4-3);
@@ -1619,6 +1622,25 @@
   color: var(--text-normal);
   font-size: var(--font-ui-medium);
   cursor: pointer;
+}
+
+/*
+ * Мягкий край колонки названий: полоска в 12px сразу за правой границей ячейки с
+ * градиентом от фона к прозрачности. Колонка липкая и лежит над дорожками, поэтому
+ * «колбаски», стрелки зависимостей и подложка ленты при прокрутке уходят под неё
+ * плавно, а не обрезаются линией. Псевдоэлемент не ловит события, чтобы не мешать
+ * захвату «колбаски» и ручке ширины. `right` отсчитывается от края паддинга, поэтому
+ * учитывает 1px правой границы.
+ */
+.axonite-projects-gantt-label::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -13px;
+  width: 12px;
+  background: linear-gradient(to right, var(--background-primary), transparent);
+  pointer-events: none;
 }
 
 /*
