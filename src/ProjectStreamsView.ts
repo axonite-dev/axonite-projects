@@ -158,14 +158,11 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
     // Распорка между названием и кнопками: без неё ссылка растягивалась бы на всю
     // свободную ширину заголовка и ловила клики далеко правее самого текста.
     title.createSpan({ cls: "axonite-projects-panel-title-spacer" });
-    // Кнопки страниц проекта — «Отчёты» и «Гантт» — продублированы из меню «⋯»
-    // слева от поиска: это две самые частые точки входа, и лезть за ними в меню
-    // каждый раз неудобно. Своя группа, а не `controls`: тот элемент виджет
-    // очищает на каждой перерисовке.
+    // Кнопка страницы проекта «Гантт» продублирована из меню «⋯» слева от поиска:
+    // это самая частая точка входа, и лезть за ней в меню каждый раз неудобно.
+    // «Отчёты» живут только в меню. Своя группа, а не `controls`: тот элемент
+    // виджет очищает на каждой перерисовке.
     const pages = title.createDiv({ cls: "axonite-projects-panel-title-controls" });
-    this.renderPageButton(pages, PROJECT_REPORT_ICON, "Отчёты", () =>
-      openProjectReportTab(this.app.workspace, this.projectName),
-    );
     this.renderPageButton(pages, projectGanttIcon(), "Гантт", () =>
       openProjectGanttTab(this.app.workspace, this.projectName),
     );
@@ -205,7 +202,7 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
   }
 
   /**
-   * One of the header's page buttons («Отчёты», «Гантт»): a flat `clickable-icon`
+   * A header page button («Гантт»): a flat `clickable-icon`
    * opening (or revealing) that page of the current project — the same action as the
    * "⋯" menu item of the same name.
    */
