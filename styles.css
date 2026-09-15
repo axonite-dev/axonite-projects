@@ -1382,6 +1382,47 @@
   white-space: nowrap;
 }
 
+/*
+ * Рамка вокруг скролл-контейнера: нижняя линия отделяет ленту от того, что ниже вкладки
+ * (иначе последняя строка сливалась с нижней панелью), а псевдоэлементы кладут фейды на
+ * правый и нижний края видимой области — те же 12px градиента, что у колонки названий
+ * и шапки, чтобы «колбаски» и сетка мягко уходили за все четыре края. Фейды лежат на
+ * рамке, а не в скролле, иначе уезжали бы вместе с содержимым; события не ловят.
+ */
+.axonite-projects-gantt-frame {
+  --axonite-gantt-fade: 12px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.axonite-projects-gantt-frame::before,
+.axonite-projects-gantt-frame::after {
+  content: "";
+  position: absolute;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.axonite-projects-gantt-frame::before {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--axonite-gantt-fade);
+  background: linear-gradient(to left, var(--background-primary), transparent);
+}
+
+.axonite-projects-gantt-frame::after {
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: var(--axonite-gantt-fade);
+  background: linear-gradient(to top, var(--background-primary), transparent);
+}
+
 .axonite-projects-gantt-scroll {
   position: relative;
   flex: 1 1 auto;
@@ -1455,6 +1496,35 @@
   background-color: var(--background-primary);
   border-right: 1px solid var(--background-modifier-border);
   border-bottom: 1px solid var(--background-modifier-border);
+}
+
+/* Под углом и шапкой ленты — такой же фейд, как справа от колонки названий: строки
+   уходят под них при вертикальной прокрутке, ячейки шапки — под угол при
+   горизонтальной. `bottom`/`right` считаются от края паддинга, поэтому −13px даёт
+   12px за 1px границей. */
+.axonite-projects-gantt-corner::before,
+.axonite-projects-gantt-corner::after,
+.axonite-projects-gantt-header::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+
+.axonite-projects-gantt-corner::before {
+  top: 0;
+  bottom: 0;
+  right: -13px;
+  width: 12px;
+  background: linear-gradient(to right, var(--background-primary), transparent);
+}
+
+.axonite-projects-gantt-corner::after,
+.axonite-projects-gantt-header::after {
+  left: 0;
+  right: 0;
+  bottom: -13px;
+  height: 12px;
+  background: linear-gradient(to bottom, var(--background-primary), transparent);
 }
 
 /* Шапка ленты: две строки — месяцы и единицы (дни или недели). */

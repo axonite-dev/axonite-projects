@@ -321,7 +321,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.filterButton.close();
     this.contentEl.empty();
     this.renderHeader(this.contentEl);
-    this.scrollEl = this.contentEl.createDiv({ cls: "axonite-projects-gantt-scroll" });
+    // The frame is what draws the chart's outer edges: the bottom rule and the fades at
+    // the right and bottom edges of the viewport, which must not scroll with the chart.
+    const frame = this.contentEl.createDiv({ cls: "axonite-projects-gantt-frame" });
+    this.scrollEl = frame.createDiv({ cls: "axonite-projects-gantt-scroll" });
     this.registerDomEvent(this.scrollEl, "scroll", () => {
       this.layoutMonthLabels();
       this.layoutResizer();
