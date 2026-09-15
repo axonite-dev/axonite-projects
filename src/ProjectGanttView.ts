@@ -39,6 +39,7 @@ import {
   weekSegments,
 } from "@/gantt";
 import { projectGanttIcon } from "@/ganttIcon";
+import { projectIconId } from "@/projectIcon";
 import { noteBasename, streamWikilink } from "@/model";
 import { ProjectsRepository, RootFolderMissingError } from "@/repository";
 import {
@@ -322,6 +323,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const bar = parent.createDiv({
       cls: "axonite-projects-report-filters axonite-projects-gantt-toolbar",
     });
+    this.renderProjectSwitcher(bar);
     bar.createSpan({ cls: "axonite-projects-report-filters-label", text: "Масштаб" });
 
     const scales = bar.createDiv({ cls: "axonite-projects-gantt-scale" });
@@ -360,6 +362,72 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
 
     const filterWrap = bar.createDiv({ cls: "axonite-projects-gantt-filter" });
     this.filterButton.render(filterWrap);
+  }
+
+  /**
+   * The project switcher at the toolbar's left: the current project's icon and name
+   * with a chevron; clicking opens a menu of every project in the vault, and picking
+   * one re-targets *this* tab (see {@link switchProject}) — the page is not left.
+   */
+  private renderProjectSwitcher(bar: HTMLElement): void {
+    const button = bar.createEl("button", {
+      cls: "axonite-projects-report-quick-btn axonite-projects-gantt-project-btn",
+    });
+    button.type = "button";
+    setIcon(
+      button.createSpan({ cls: "axonite-projects-gantt-project-icon" }),
+      projectIconId(this.projectName),
+    );
+    button.createSpan({
+      cls: "axonite-projects-gantt-project-name",
+      text: this.projectName.length > 0 ? this.projectName : "Проект",
+    });
+    setIcon(button.createSpan({ cls: "axonite-projects-gantt-project-chevron" }), "chevron-down");
+    setTooltip(button, "Переключить проект");
+    button.setAttribute("aria-haspopup", "menu");
+    button.addEventListener("click", () => this.openProjectMenu(button));
+  }
+
+  /** The projects menu under the switcher button; the current project is checked. */
+  private openProjectMenu(anchor: HTMLElement): void {
+    let projects: string[];
+    try {
+      projects = this.repository.buildTree().projects.map((project) => project.name);
+    } catch (error) {
+      if (!(error instanceof RootFolderMissingError)) throw error;
+      projects = [];
+    }
+    const menu = new Menu();
+    // Force the DOM menu: the native macOS menu can't render custom Lucide icons.
+    menu.setUseNativeMenu(false);
+    if (projects.length === 0) {
+      menu.addItem((item) => item.setTitle("Проектов пока нет").setDisabled(true));
+    }
+    for (const project of projects) {
+      menu.addItem((item) =>
+        item
+          .setTitle(project)
+          .setIcon(projectIconId(project))
+          .setChecked(project === this.projectName)
+          .onClick(() => void this.switchProject(project)),
+      );
+    }
+    const rect = anchor.getBoundingClientRect();
+    menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 });
+  }
+
+  /**
+   * Re-targets this tab to `project` through the leaf's view state — the same path a
+   * workspace restore takes — so {@link setState} swaps the chart, restores that
+   * project's zoom / filter / column width and refreshes the tab title.
+   */
+  private async switchProject(project: string): Promise<void> {
+    if (project === this.projectName) return;
+    await this.leaf.setViewState({
+      type: PROJECT_GANTT_VIEW_TYPE,
+      active: true,
+      state: { project } satisfies ProjectGanttViewState,
+    });
   }
 
   /** Switches the zoom, keeping the day at the left edge where it was. */
