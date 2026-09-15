@@ -556,6 +556,20 @@ export function logSectionLineRange(content: string): { start: number; end: numb
   return section ? { start: section.bodyStart, end: section.bodyEnd } : null;
 }
 
+/** Matches the `## Ссылки` heading of a stream note. */
+const LINKS_HEADING = /^##\s+Ссылки\s*$/;
+
+/**
+ * Line range of the `## Ссылки` section body in `content` — `[start, end)`, 0-based
+ * line indices — or `null` when the section is absent. Mirrors
+ * {@link logSectionLineRange}: it lets a renderer tell the links table apart from
+ * the rest of a stream note (service icons only decorate links inside it).
+ */
+export function linksSectionLineRange(content: string): { start: number; end: number } | null {
+  const section = locateSection(content.split("\n"), LINKS_HEADING);
+  return section ? { start: section.bodyStart, end: section.bodyEnd } : null;
+}
+
 /** A parsed log entry together with the line range it occupies (for in-place edits). */
 interface LogEntrySpan extends LogEntry {
   /** 0-based line index of the timestamp line. */

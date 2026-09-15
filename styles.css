@@ -1983,3 +1983,29 @@
     animation-duration: 0.5s;
   }
 }
+
+/* Service glyph prefixed to an external link in a stream note's `## Ссылки` table.
+   The brand color arrives as `--axonite-link-service-color` (set per icon in
+   `LinkServiceIcon.ts`); `--axonite-link-service-color-dark` is present only for the
+   near-black marks that need a lighter variant on a dark theme, so the rule below
+   falls back to the single brand color for everything else. Both are custom
+   properties rather than an inline `color` precisely so this override can win. */
+.axonite-projects-link-service-icon {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin-right: var(--size-4-1);
+  color: var(--axonite-link-service-color, var(--text-muted));
+}
+
+.theme-dark .axonite-projects-link-service-icon {
+  color: var(
+    --axonite-link-service-color-dark,
+    var(--axonite-link-service-color, var(--text-muted))
+  );
+}
+
+.axonite-projects-link-service-icon .svg-icon {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}

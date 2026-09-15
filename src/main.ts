@@ -36,6 +36,7 @@ import { streamStatusPanelExtension } from "@/StreamStatusPanel";
 import { projectToolbarPanelExtension } from "@/ProjectToolbarPanel";
 import { streamLinkIconExtension, streamLinkIconProcessor } from "@/StreamLinkIcon";
 import { streamLogEventIconExtension, streamLogEventIconProcessor } from "@/StreamLogEventIcon";
+import { linkServiceIconExtension, linkServiceIconProcessor } from "@/LinkServiceIcon";
 import { StreamsRefreshTarget } from "@/StreamsWidget";
 import {
   openProjectStreamsTab,
@@ -220,6 +221,12 @@ export default class AxoniteProjectsPlugin extends Plugin {
     // shown as the event's icon (status icon / ToDo checkbox) in both views.
     this.registerMarkdownPostProcessor(streamLogEventIconProcessor(this.app, this.repository));
     this.registerEditorExtension(streamLogEventIconExtension(this.repository));
+
+    // And again for the `## Ссылки` table: an external link is prefixed with the
+    // glyph of the service it points at (Miro, Jira, Confluence, Slack, …), or a
+    // neutral globe when the URL matches nothing known.
+    this.registerMarkdownPostProcessor(linkServiceIconProcessor(this.app, this.repository));
+    this.registerEditorExtension(linkServiceIconExtension(this.repository));
 
     this.registerStreamsViews();
   }
