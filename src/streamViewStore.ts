@@ -1,9 +1,14 @@
 import {
+  cloneCollapsedSections,
   DEFAULT_GANTT_GROUPING,
   DEFAULT_LABEL_WIDTH,
   DEFAULT_GANTT_SCALE,
+  EMPTY_COLLAPSED_SECTIONS,
+  GanttCollapsedSections,
   GanttGrouping,
   GanttScale,
+  sanitizeCollapsedParents,
+  sanitizeCollapsedSections,
   sanitizeGanttGrouping,
   sanitizeGanttScale,
   sanitizeLabelWidth,
@@ -97,14 +102,23 @@ export function sanitizeStoredReportPeriods(raw: unknown): Record<string, LogPer
 
 /**
  * What a project's Gantt page remembers between openings: the zoom, the streams
- * filter, the row grouping and the width of the names column. Kept in `data.json` rather than in the
- * leaf state, so closing the tab (or opening it fresh from the «⋯» menu) does not
- * throw the settings away.
+ * filter, the row grouping, the sections folded under it, the nested streams folded
+ * away and the width of the names column. Kept in `data.json` rather than in the leaf
+ * state, so closing the tab (or opening it fresh from the «⋯» menu) does not throw the
+ * settings away.
  */
 export interface GanttViewState {
   scale: GanttScale;
   filter: StreamsFilter;
   groupBy: GanttGrouping;
+  collapsed: GanttCollapsedSections;
+  /**
+   * Note basenames of the parents whose children are folded away. A field of its own
+   * rather than a second {@link GanttCollapsedSections}: that one is dropped whenever
+   * the grouping changes, because another grouping cuts different sections — but
+   * nesting is the same tree under every grouping, so these folds have to survive it.
+   */
+  collapsedParents: string[];
   labelWidth: number;
 }
 
@@ -114,6 +128,8 @@ export function emptyGanttViewState(): GanttViewState {
     scale: DEFAULT_GANTT_SCALE,
     filter: cloneStreamsFilter(EMPTY_STREAMS_FILTER),
     groupBy: DEFAULT_GANTT_GROUPING,
+    collapsed: cloneCollapsedSections(EMPTY_COLLAPSED_SECTIONS),
+    collapsedParents: [],
     labelWidth: DEFAULT_LABEL_WIDTH,
   };
 }
@@ -124,6 +140,8 @@ export function cloneGanttViewState(state: GanttViewState): GanttViewState {
     scale: state.scale,
     filter: cloneStreamsFilter(state.filter),
     groupBy: state.groupBy,
+    collapsed: cloneCollapsedSections(state.collapsed),
+    collapsedParents: [...state.collapsedParents],
     labelWidth: state.labelWidth,
   };
 }
@@ -135,6 +153,8 @@ export function sanitizeGanttViewState(raw: unknown): GanttViewState {
     scale: sanitizeGanttScale(r.scale),
     filter: sanitizeStreamsFilter(r.filter),
     groupBy: sanitizeGanttGrouping(r.groupBy),
+    collapsed: sanitizeCollapsedSections(r.collapsed),
+    collapsedParents: sanitizeCollapsedParents(r.collapsedParents),
     labelWidth: sanitizeLabelWidth(r.labelWidth),
   };
 }

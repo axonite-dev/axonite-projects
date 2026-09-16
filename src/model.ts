@@ -86,6 +86,14 @@ export interface StreamFrontmatter {
   /** Planned end date, `YYYY-MM-DD`, inclusive. Optional (see `start`). */
   end?: string;
   /**
+   * The stream this one is nested under, as the **basename** of its note — the
+   * `parent` frontmatter wikilink (`[[STREAM_NAME]]` / `[[STREAM_NAME|Title]]`) with
+   * alias and folder path stripped. Absent for a top-level stream. Resolved against
+   * the streams of the same project by the Gantt (see `buildGanttTree`), which also
+   * keeps the hierarchy exactly one level deep, whatever the notes say.
+   */
+  parent?: string;
+  /**
    * Streams this one depends on (finish-to-start: it may start only after they
    * end), as the **basenames** of their notes — the `depends_on` frontmatter list
    * of wikilinks (`[[STREAM_NAME]]` / `[[STREAM_NAME|Title]]`) with alias and folder
@@ -225,6 +233,24 @@ function parseDependsOn(value: unknown): string[] {
 }
 
 /**
+ * Parses a stream's `parent:` frontmatter into a note basename (see
+ * {@link resolveNoteRef}). A stream has at most one parent, so a scalar is the
+ * expected shape; a hand-edited list degrades to its first usable entry rather than
+ * being thrown away. Anything else — a missing field, an empty string — reads as
+ * "top-level".
+ */
+function parseParent(value: unknown): string | undefined {
+  const items = Array.isArray(value) ? value : [value];
+  for (const item of items) {
+    const text = asTrimmedString(item);
+    if (!text) continue;
+    const name = resolveNoteRef(text);
+    if (name.length > 0) return name;
+  }
+  return undefined;
+}
+
+/**
  * Builds the wikilink stored in a `depends_on` entry, pointing at a stream's note
  * (basename = its folder name, `STREAM_NAME`). When the human-readable `title`
  * differs from the path-safe name, it is kept as the link's display alias.
@@ -316,6 +342,7 @@ export function parseStreamFrontmatter(fm: RawFrontmatter | undefined): StreamFr
     kind: asTrimmedString(fm.kind),
     start: asIsoDate(fm.start),
     end: asIsoDate(fm.end),
+    parent: parseParent(fm.parent),
     dependsOn: parseDependsOn(fm.depends_on),
   };
 }

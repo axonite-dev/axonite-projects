@@ -343,6 +343,19 @@ export class ProjectsRepository {
   }
 
   /**
+   * Writes a stream's `parent:` — the wikilink of the stream it is nested under (see
+   * `streamWikilink`) — or removes the field when `link` is `null` (back to
+   * top-level). Like dependencies, a plain frontmatter write with no change-log entry
+   * or `updated` bump: nesting is a planning relation, not progress on the stream.
+   */
+  async setStreamParent(file: TFile, link: string | null): Promise<void> {
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      if (link === null) delete fm.parent;
+      else fm.parent = link;
+    });
+  }
+
+  /**
    * Writes a stream's planned `start`/`end` (`YYYY-MM-DD`) to its frontmatter, or
    * removes both fields when `dates` is `null` (back to "not scheduled"). Unlike
    * priority and kind, a real change is recorded in the change log and `updated`

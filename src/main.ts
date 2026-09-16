@@ -284,6 +284,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
           registerHost,
           (path, dates) => this.changeStreamDates(path, dates),
           (path, links) => this.changeStreamDependencies(path, links),
+          (path, link) => this.changeStreamParent(path, link),
         ),
     );
     // Вкладки проектов, открытые в прошлой сессии, восстанавливаются сами: Obsidian
@@ -676,6 +677,26 @@ export default class AxoniteProjectsPlugin extends Plugin {
     } catch (error) {
       console.error("Axonite Projects: не удалось изменить зависимости", error);
       new Notice("Axonite Projects: не удалось изменить зависимости. Подробности в консоли.");
+      return false;
+    }
+  }
+
+  /**
+   * Writes a stream's `parent` wikilink, or clears the field when `link` is `null`. A
+   * plain frontmatter write, like the dependencies — no change-log entry. Addressed by path.
+   */
+  private async changeStreamParent(path: string, link: string | null): Promise<boolean> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) {
+      new Notice("Axonite Projects: заметка стрима не найдена.");
+      return false;
+    }
+    try {
+      await this.repository.setStreamParent(file, link);
+      return true;
+    } catch (error) {
+      console.error("Axonite Projects: не удалось изменить вложенность", error);
+      new Notice("Axonite Projects: не удалось изменить вложенность. Подробности в консоли.");
       return false;
     }
   }

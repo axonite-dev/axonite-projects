@@ -12,6 +12,7 @@ import {
   applyBarDrag,
   Bar,
   barOfRow,
+  buildGanttTree,
   collectDependencies,
   computeGanttRange,
   constrainBarStart,
@@ -19,6 +20,7 @@ import {
   daySegments,
   DEFAULT_LABEL_WIDTH,
   earliestStartOf,
+  flattenGanttTree,
   formatShortDay,
   GANTT_SCALE_DEFS,
   GANTT_SCALES,
@@ -27,15 +29,23 @@ import {
   GanttRange,
   GanttScale,
   GanttSegment,
-  groupGanttRowsByPriority,
+  GanttTree,
+  GanttTreeRow,
+  groupGanttTreeByPriority,
   isDependencySatisfied,
+  rollupBar,
+  rollupOverflow,
+  shiftSubtree,
   isoOfDayIndex,
   isWeekend,
   monthSegments,
-  pushSuccessors,
+  pushSuccessorsOfMany,
+  rebaseCollapsedSections,
   sanitizeLabelWidth,
-  sortGanttRows,
+  SubtreeShift,
   todayDayIndex,
+  toggleCollapsedParent,
+  toggleCollapsedSection,
   weekSegments,
 } from "@/gantt";
 import { projectGanttIcon } from "@/ganttIcon";
@@ -97,6 +107,11 @@ const DEFAULT_BAR_DAYS = 7;
 const MIN_MONTH_LABEL_WIDTH = 24;
 /** Pointer travel (px) below which a press-and-release counts as a click, not a drag. */
 const CLICK_SLOP = 3;
+/**
+ * Width (px) of the strip at the left edge of the names column that detaches a stream
+ * back to the top level when a nest drag is dropped into it.
+ */
+const UNNEST_ZONE = 24;
 /** Shortest horizontal run-in (px) a dependency arrow makes before its head — a shorter one reads as a bare triangle. */
 const ARROW_RUN_IN = 12;
 /** Horizontal stub (px) an arrow leaves the predecessor with before turning — keeps it off the bar's border. */
@@ -142,12 +157,36 @@ function roundedPath(points: readonly { x: number; y: number }[]): string {
 /** How long (ms) the focus flash may run — a hair over the CSS animation, so the class is dropped by a timer if `animationend` never fires. */
 const FLASH_FALLBACK_MS = 1200;
 
+/** How long (ms) a section takes to fold or unfold — keep in step with `--axonite-gantt-fold` in `styles.css`. */
+const FOLD_MS = 140;
+/** How long (ms) a fold may run before the timer finishes it, in case `transitionend` never fires. */
+const FOLD_FALLBACK_MS = FOLD_MS + 120;
+
 /** The DOM of one drawn row: its name cell, its track, and its bar element and label when scheduled. */
 interface RowEls {
   label: HTMLElement;
   track: HTMLElement;
   bar: HTMLElement | null;
   dates: HTMLElement | null;
+  /** Lane under a parent's bar carrying its children's span — `null` for a leaf row. */
+  rollup: HTMLElement | null;
+  /** Marker shown in a parent's name cell while its children stick out of its window. */
+  warn: HTMLElement | null;
+}
+
+/** The DOM of one section of the grouped chart, with the rows that belong to it — what a fold animates. */
+interface SectionEls {
+  section: HTMLElement;
+  header: HTMLElement;
+  caption: HTMLElement;
+  /**
+   * Every stream of the section, the children of a folded parent included — the
+   * section is re-flattened from these when it is unfolded, so a subtree folded in the
+   * meantime stays folded (see {@link ProjectGanttView.toggleSection}).
+   */
+  rows: StreamRow[];
+  /** Drops the listeners of the fold running on this section, if one is (see {@link ProjectGanttView.animateFold}). */
+  cancelFold: (() => void) | null;
 }
 
 /**
@@ -196,16 +235,35 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   private dragging = false;
   /** A refresh arrived mid-drag; run it when the drag ends. */
   private refreshPending = false;
+  /**
+   * Set while a nest drag is running, so the `click` the pointer capture still delivers
+   * to the name cell does not open the note on top of it. Cleared by that click, and by
+   * the next press either way, so a cancelled drag cannot leave it armed.
+   */
+  private suppressClick = false;
+  /**
+   * Set while {@link commitDates} is writing. A drop can write a note per member of a
+   * subtree, which takes far longer than the plugin's refresh debounce, so without this
+   * the redraw would land in the middle of the loop and swap `bars`/`rowEls` out from
+   * under it. {@link dragging} does not cover it: the commit starts after the drop.
+   */
+  private committing = false;
   /** Every row of the project (before the filter), as of the last render. */
   private allRows: StreamRow[] = [];
+  /** {@link allRows} by path — the rollup lane resolves children through it. */
+  private rowByPath = new Map<string, StreamRow>();
   /** The rows passing the current filter — the ones drawn, as of the last render. */
   private visibleRows: StreamRow[] = [];
   /** The scheduled rows' bars by path (filtered-out rows included — the constraints need them). */
   private bars = new Map<string, Bar>();
   /** The project's resolved dependencies, as of the last render. */
   private deps: GanttDependency[] = [];
+  /** The project's resolved nesting (one level deep), as of the last render. */
+  private tree: GanttTree = { parentOf: new Map(), childrenOf: new Map(), roots: [] };
   /** The drawn rows by path (visible ones only). */
   private rowEls = new Map<string, RowEls>();
+  /** The drawn sections of the grouped chart by section key — folded ones included. */
+  private sectionEls = new Map<string, SectionEls>();
   /** The SVG layer the dependency arrows are drawn on, and the chart it sits in. */
   private depsLayer: SVGSVGElement | null = null;
   private chartEl: HTMLElement | null = null;
@@ -227,6 +285,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     private readonly setDates: (path: string, dates: Bar | null) => Promise<boolean>,
     /** Writes a stream's `depends_on` wikilinks (empty clears the field); the plugin owns the write. */
     private readonly setDependencies: (path: string, links: string[]) => Promise<boolean>,
+    /** Writes a stream's `parent` wikilink (`null` detaches it); the plugin owns the write. */
+    private readonly setParent: (path: string, link: string | null) => Promise<boolean>,
   ) {
     super(leaf);
     // A static view, not a navigable file view: no back/forward history entries.
@@ -290,7 +350,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
 
   /** Redraws the chart from the vault, keeping the scroll position (deferred mid-drag). */
   refresh(): void {
-    if (this.dragging) {
+    if (this.dragging || this.committing) {
       this.refreshPending = true;
       return;
     }
@@ -455,9 +515,9 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    * Brings the row of the stream at `path` into view and flashes it — the landing of
    * the «Показать на Ганте» jump from a stream note. Works whenever it is called: if
    * the chart is not drawn yet the request waits for the next {@link renderChart};
-   * if the stream is hidden by the streams filter, the filter is cleared first so the
-   * row exists to land on. Nothing happens for a path that is not a stream of this
-   * project.
+   * if the stream is hidden by the streams filter or folded away with its section,
+   * the filter is cleared and the section unfolded first, so the row exists to land
+   * on. Nothing happens for a path that is not a stream of this project.
    */
   focusStream(path: string): void {
     this.pendingFocus = path;
@@ -467,19 +527,44 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   /**
    * Consumes {@link pendingFocus}: scrolls the row into the viewport vertically (past
    * the sticky timeline header), scrolls its bar into the timeline horizontally when
-   * it is scheduled but off-screen, and runs the flash animation on the name cell. Deferred a frame so a leaf that was just revealed has its
-   * real size — during `setViewState` the chart may still measure zero.
+   * it is scheduled but off-screen, and runs the flash animation on the name cell.
+   * Deferred a frame so a leaf that was just revealed has its real size — during
+   * `setViewState` the chart may still measure zero.
    */
   private applyPendingFocus(): void {
     const path = this.pendingFocus;
     if (path === null) return;
     if (!this.rowEls.has(path)) {
-      // Not drawn: either hidden by the filter (then drop the filter and redraw — the
-      // redraw comes back here) or simply not a stream of this project.
+      // Not drawn: hidden by the streams filter, folded away with its section, or
+      // simply not a stream of this project. Whatever hides it is lifted and the
+      // redraw comes back here; the last case gives up.
       const row = this.allRows.find((candidate) => candidate.path === path);
-      const hidden = row && applyStreamsFilter([row], this.state.filter).length === 0;
-      if (hidden && isStreamsFilterActive(this.state.filter)) {
+      let revealed = false;
+      if (
+        row &&
+        isStreamsFilterActive(this.state.filter) &&
+        applyStreamsFilter([row], this.state.filter).length === 0
+      ) {
         this.state.filter = cloneStreamsFilter(EMPTY_STREAMS_FILTER);
+        revealed = true;
+      }
+      if (row && this.state.groupBy === "priority" && this.foldedSections().has(row.priority)) {
+        this.state.collapsed = toggleCollapsedSection(
+          this.state.collapsed,
+          this.state.groupBy,
+          row.priority,
+        );
+        revealed = true;
+      }
+      const parent = row ? this.tree.parentOf.get(row.path) : undefined;
+      if (parent !== undefined && this.state.collapsedParents.includes(noteBasename(parent))) {
+        this.state.collapsedParents = toggleCollapsedParent(
+          this.state.collapsedParents,
+          noteBasename(parent),
+        );
+        revealed = true;
+      }
+      if (revealed) {
         this.saveViewState();
         this.rebuild();
         return;
@@ -507,7 +592,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const chart = this.chartEl;
     if (!scroll || !chart || !this.lastView) return;
     const header = chart.querySelector<HTMLElement>(".axonite-projects-gantt-header");
-    const headerHeight = header?.offsetHeight ?? 0;
+    // The band the row must clear: the timeline header, plus the group heading that
+    // hangs under it while grouping is on.
+    const headerHeight =
+      (header?.offsetHeight ?? 0) + (this.state.groupBy === "priority" ? ROW_HEIGHT : 0);
     const rowTop = els.label.offsetTop;
     const rowBottom = rowTop + els.label.offsetHeight;
     const viewTop = scroll.scrollTop + headerHeight;
@@ -544,6 +632,178 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.state.scale = scale;
     this.saveViewState();
     this.rebuild();
+  }
+
+  /**
+   * The sections folded under the current grouping, as section keys. A set left from
+   * another grouping is dropped here (see {@link rebaseCollapsedSections}) — and the
+   * drop is written back, so a stale set does not linger in `data.json`.
+   */
+  private foldedSections(): Set<string> {
+    const collapsed = rebaseCollapsedSections(this.state.collapsed, this.state.groupBy);
+    if (collapsed !== this.state.collapsed) {
+      this.state.collapsed = collapsed;
+      this.saveViewState();
+    }
+    return new Set(collapsed.keys);
+  }
+
+  /** The parents whose children are folded away, as note basenames. */
+  private foldedParents(): Set<string> {
+    return new Set(this.state.collapsedParents);
+  }
+
+  /** The children of `path` that pass the current filter, in display order. */
+  private visibleChildrenOf(path: string): StreamRow[] {
+    const children = this.tree.childrenOf.get(path);
+    if (!children) return [];
+    const byPath = new Map(this.visibleRows.map((row) => [row.path, row]));
+    return children
+      .map((child) => byPath.get(child))
+      .filter((row): row is StreamRow => row !== undefined);
+  }
+
+  /**
+   * Folds a parent's children away, or brings them back. The state is written first,
+   * as for a section, but the rows are then added and removed **in place** rather than
+   * through a redraw: `renderChart` empties the scroller, and a fold that throws the
+   * vertical scroll position away is worse than one that does not animate.
+   *
+   * It cannot animate either way: a row can never be shorter than the section grid's
+   * `grid-auto-rows` minimum, and giving a subtree a grid of its own would break the
+   * sticky group heading that sections exist for. Only the chevron turns.
+   */
+  private toggleParent(path: string): void {
+    const key = noteBasename(path);
+    const collapsing = !this.state.collapsedParents.includes(key);
+    this.state.collapsedParents = toggleCollapsedParent(this.state.collapsedParents, key);
+    this.saveViewState();
+    const els = this.rowEls.get(path);
+    const section = els?.label.parentElement;
+    const view = this.lastView;
+    if (!els || !section || !view) {
+      this.renderChart();
+      return;
+    }
+    els.label.toggleClass("is-collapsed", collapsing);
+    const chevron = els.label.querySelector<HTMLElement>(".axonite-projects-gantt-row-chevron");
+    if (chevron) setTooltip(chevron, collapsing ? "Развернуть подстримы" : "Свернуть подстримы");
+
+    const children = this.visibleChildrenOf(path);
+    if (collapsing) {
+      for (const child of children) {
+        const childEls = this.rowEls.get(child.path);
+        childEls?.label.remove();
+        childEls?.track.remove();
+        this.rowEls.delete(child.path);
+      }
+    } else {
+      // Rendered detached, then moved in under the parent: `renderRow` appends, and the
+      // rows have to land in their own section's grid right after their parent's track.
+      const holder = document.createElement("div");
+      const now = new Date();
+      children.forEach((child, index) => {
+        this.renderRow(
+          holder,
+          {
+            row: child,
+            depth: 1,
+            hasChildren: false,
+            collapsed: false,
+            lastChild: index === children.length - 1,
+          },
+          view.range,
+          view.dayWidth,
+          now,
+        );
+      });
+      const anchor = els.track.nextSibling;
+      while (holder.firstChild) section.insertBefore(holder.firstChild, anchor);
+    }
+    // The arrows are one layer over the whole chart; the rows below just moved.
+    this.layoutDependencies(this.bars);
+  }
+
+  /**
+   * Folds a section, or unfolds a folded one: the state is written first (so a redraw
+   * arriving mid-way lands on the new state), then the section slides shut — or its
+   * rows are drawn and it slides open. The fold is remembered per project like the
+   * zoom and the filter are. Without the drawn section to animate — the chart has not
+   * been built yet — the toggle simply redraws.
+   */
+  private toggleSection(key: string): void {
+    const closing = !this.foldedSections().has(key);
+    this.state.collapsed = toggleCollapsedSection(this.state.collapsed, this.state.groupBy, key);
+    this.saveViewState();
+    const els = this.sectionEls.get(key);
+    const view = this.lastView;
+    if (!els || !view) {
+      this.renderChart();
+      return;
+    }
+    els.header.toggleClass("is-collapsed", closing);
+    els.header.setAttribute("aria-expanded", String(!closing));
+    setTooltip(els.caption, closing ? "Развернуть группу" : "Свернуть группу");
+    const from = closing ? els.section.offsetHeight : els.header.offsetHeight;
+    // The rows are still there when this unfold interrupts a fold that has not landed
+    // yet — drawing them again would double the section.
+    if (!closing && els.section.childElementCount <= 1) {
+      const now = new Date();
+      // Re-flattened rather than replayed: a subtree inside this section may have been
+      // folded since it was last drawn, and it must come back folded.
+      const nodes = flattenGanttTree(els.rows, this.tree, this.foldedParents());
+      for (const node of nodes) this.renderRow(els.section, node, view.range, view.dayWidth, now);
+    }
+    const to = closing ? els.header.offsetHeight : els.section.offsetHeight;
+    this.animateFold(els, from, to, closing);
+  }
+
+  /**
+   * Slides a section between `from` and `to` pixels: the height is animated in CSS and
+   * the rows that no longer fit are clipped for the duration (see `styles.css`). A
+   * fold drops its rows once the section is shut — leaving them in would keep them in
+   * {@link rowEls}, where the dependency arrows would find them. The arrows are one
+   * layer over the whole chart and cannot follow rows being clipped away, so they are
+   * hidden while the section moves and redrawn when it lands. A click landing mid-fold
+   * supersedes the fold running: it takes over from the height reached so far, and the
+   * superseded one is dropped so that only the last click decides how the section ends.
+   */
+  private animateFold(els: SectionEls, from: number, to: number, closing: boolean): void {
+    const { section } = els;
+    els.cancelFold?.();
+    this.depsLayer?.classList.add("is-folding");
+    section.addClass("is-folding");
+    section.style.height = `${from}px`;
+    // Force a style flush, so the transition starts from `from` instead of jumping.
+    void section.offsetHeight;
+    section.style.height = `${to}px`;
+    const cancel = (): void => {
+      section.removeEventListener("transitionend", done);
+      window.clearTimeout(timer);
+      els.cancelFold = null;
+    };
+    const done = (event?: TransitionEvent): void => {
+      // The chevron's rotation bubbles up here too; only the section's own height ends the fold.
+      if (event && (event.target !== section || event.propertyName !== "height")) return;
+      cancel();
+      if (!section.isConnected) return;
+      section.removeClass("is-folding");
+      section.style.height = "";
+      if (closing) this.dropSectionRows(els);
+      this.depsLayer?.classList.remove("is-folding");
+      this.layoutDependencies(this.bars);
+    };
+    const timer = window.setTimeout(done, FOLD_FALLBACK_MS);
+    section.addEventListener("transitionend", done);
+    els.cancelFold = cancel;
+  }
+
+  /** Takes a shut section's rows out of the chart and out of the row index. */
+  private dropSectionRows(els: SectionEls): void {
+    for (const row of els.rows) this.rowEls.delete(row.path);
+    while (els.section.lastElementChild && els.section.lastElementChild !== els.header) {
+      els.section.lastElementChild.remove();
+    }
   }
 
   /** Toggles the priority grouping, keeping the day at the left edge where it was. */
@@ -592,13 +852,16 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       return;
     }
     this.allRows = rows;
+    this.rowByPath = new Map(rows.map((row) => [row.path, row]));
     this.deps = collectDependencies(rows);
+    this.tree = buildGanttTree(rows);
     this.bars = new Map();
     for (const row of rows) {
       const bar = barOfRow(row);
       if (bar) this.bars.set(row.path, bar);
     }
     this.rowEls = new Map();
+    this.sectionEls = new Map();
     this.depsLayer = null;
     this.chartEl = null;
 
@@ -623,13 +886,35 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
 
     this.renderGridOverlay(chart, range, unit, today, timelineWidth);
     this.renderTimelineHeader(chart, range, unit, today);
-    if (this.state.groupBy === "priority") {
-      for (const group of groupGanttRowsByPriority(visible)) {
-        this.renderGroupHeader(chart, group.priority);
-        for (const row of group.rows) this.renderRow(chart, row, range, dayWidth, now);
+    // One grid per section (see `styles.css`): the rows of a group are laid out inside
+    // their own grid, which is what lets the section's heading stick within it. The
+    // class hands the fade below the sticky band over to the headings (CSS hook only).
+    const grouped = this.state.groupBy === "priority";
+    chart.toggleClass("is-grouped", grouped);
+    const foldedParents = this.foldedParents();
+    if (grouped) {
+      const folded = this.foldedSections();
+      for (const group of groupGanttTreeByPriority(visible, this.tree, foldedParents)) {
+        const section = chart.createDiv({ cls: "axonite-projects-gantt-section" });
+        const closed = folded.has(group.priority);
+        const { header, caption } = this.renderGroupHeader(section, group.priority, closed);
+        this.sectionEls.set(group.priority, {
+          section,
+          header,
+          caption,
+          rows: group.rows,
+          cancelFold: null,
+        });
+        // A folded section is just its heading: leaving the rows out keeps them out of
+        // `rowEls`, so the dependency arrows touching them are skipped as well.
+        if (closed) continue;
+        for (const node of group.nodes) this.renderRow(section, node, range, dayWidth, now);
       }
     } else {
-      for (const row of sortGanttRows(visible)) this.renderRow(chart, row, range, dayWidth, now);
+      const section = chart.createDiv({ cls: "axonite-projects-gantt-section" });
+      for (const node of flattenGanttTree(visible, this.tree, foldedParents)) {
+        this.renderRow(section, node, range, dayWidth, now);
+      }
     }
     this.renderDependencyLayer(chart, timelineWidth);
     this.renderLabelResizer(chart);
@@ -704,9 +989,9 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
-   * The sticky header: a corner cell over the label column, then two rows over the
-   * timeline — months on top, days or weeks (per the scale) below. Today's cell in the
-   * bottom row is marked.
+   * The sticky header, in its own one-row grid above the sections: a corner cell over
+   * the label column, then two rows over the timeline — months on top, days or weeks
+   * (per the scale) below. Today's cell in the bottom row is marked.
    */
   private renderTimelineHeader(
     chart: HTMLElement,
@@ -714,8 +999,9 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     unit: "day" | "week",
     today: number,
   ): void {
-    chart.createDiv({ cls: "axonite-projects-gantt-corner" });
-    const header = chart.createDiv({ cls: "axonite-projects-gantt-header" });
+    const head = chart.createDiv({ cls: "axonite-projects-gantt-head" });
+    head.createDiv({ cls: "axonite-projects-gantt-corner" });
+    const header = head.createDiv({ cls: "axonite-projects-gantt-header" });
     const months = header.createDiv({ cls: "axonite-projects-gantt-header-row is-months" });
     const dayWidth = GANTT_SCALE_DEFS[this.state.scale].dayWidth;
     this.monthLabels = monthSegments(range).map((segment) => ({
@@ -786,20 +1072,33 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
-   * A section heading of the grouped chart: one cell spanning both grid columns, with
-   * the priority's icon and label sticky in the names column so it stays readable
-   * while the timeline scrolls sideways.
+   * A section heading of the grouped chart: one cell spanning both columns of the
+   * section's grid, with the fold chevron and the label sticky in the names column so
+   * they stay readable while the timeline scrolls sideways. The heading itself is
+   * sticky vertically inside its section, so it hangs under the timeline header while
+   * its streams scroll past and is pushed out by the next section (see `styles.css`).
+   * A click anywhere on the band folds the section away, leaving only this heading.
    */
-  private renderGroupHeader(chart: HTMLElement, priority: StreamPriority): void {
-    const header = chart.createDiv({ cls: "axonite-projects-gantt-group" });
+  private renderGroupHeader(
+    section: HTMLElement,
+    priority: StreamPriority,
+    closed: boolean,
+  ): { header: HTMLElement; caption: HTMLElement } {
+    const header = section.createDiv({ cls: "axonite-projects-gantt-group" });
+    header.toggleClass("is-collapsed", closed);
+    header.setAttribute("aria-expanded", String(!closed));
     const caption = header.createDiv({ cls: "axonite-projects-gantt-group-caption" });
-    const icon = caption.createSpan({ cls: "axonite-projects-streams-priority-icon" });
-    setIcon(icon, STREAM_PRIORITY_ICONS[priority]);
-    icon.style.color = STREAM_PRIORITY_COLORS[priority];
+    // One icon in both states, turned by CSS — a chevron that rotates reads as the
+    // same control rather than as two different ones.
+    const chevron = caption.createSpan({ cls: "axonite-projects-gantt-group-chevron" });
+    setIcon(chevron, "chevron-down");
     caption.createSpan({
       cls: "axonite-projects-gantt-group-title",
       text: STREAM_PRIORITY_LABELS[priority],
     });
+    setTooltip(caption, closed ? "Развернуть группу" : "Свернуть группу");
+    header.addEventListener("click", () => this.toggleSection(priority));
+    return { header, caption };
   }
 
   /**
@@ -811,18 +1110,41 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    * create the bar.
    */
   private renderRow(
-    chart: HTMLElement,
-    row: StreamRow,
+    section: HTMLElement,
+    node: GanttTreeRow,
     range: GanttRange,
     dayWidth: number,
     now: Date,
   ): void {
-    const label = chart.createDiv({ cls: "axonite-projects-gantt-label" });
+    const row = node.row;
+    const label = section.createDiv({ cls: "axonite-projects-gantt-label" });
     label.dataset.path = row.path;
     label.style.boxShadow = `inset 5px 0 0 0 ${row.kindColor}`;
     // Stale marker, the same accent dot the streams tab draws at a row's right edge:
     // the stream has not changed for longer than its priority allows (CSS hook only).
     if (streamStaleness(row, now)) label.addClass("is-stale");
+    // A nested stream is offset by one rail lane. The lane is an element rather than
+    // padding because the kind stripe is an inline `box-shadow` at the cell's own edge,
+    // which no padding can move out of the way — the lane simply sits to its right.
+    if (node.depth > 0) {
+      const lane = label.createSpan({ cls: "axonite-projects-gantt-lane" });
+      lane.toggleClass("is-last", node.lastChild);
+    }
+    // Both levels reserve the chevron's width, so the titles of a subtree line up.
+    const isParent = this.tree.childrenOf.has(row.path);
+    const chevron = label.createSpan({ cls: "axonite-projects-gantt-row-chevron" });
+    if (node.hasChildren) {
+      setIcon(chevron, "chevron-down");
+      label.toggleClass("is-collapsed", node.collapsed);
+      setTooltip(chevron, node.collapsed ? "Развернуть подстримы" : "Свернуть подстримы");
+      chevron.addEventListener("click", (event) => {
+        // The name cell opens the note on click; the chevron must not.
+        event.stopPropagation();
+        this.toggleParent(row.path);
+      });
+    } else {
+      chevron.addClass("is-empty");
+    }
     const priorityIcon = label.createSpan({ cls: "axonite-projects-streams-priority-icon" });
     setIcon(priorityIcon, STREAM_PRIORITY_ICONS[row.priority]);
     priorityIcon.style.color = STREAM_PRIORITY_COLORS[row.priority];
@@ -831,12 +1153,24 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     setIcon(statusIcon, STREAM_STATUS_ICONS[row.status]);
     statusIcon.style.color = STREAM_STATUS_COLORS[row.status];
     statusIcon.setAttribute("aria-label", STREAM_STATUS_LABELS[row.status]);
+    // Created for every parent and shown only while its children stick out: the chart
+    // scrolls sideways, so the red tail of the rollup lane can be off-screen while the
+    // name cell — sticky — is not.
+    const warn = isParent ? label.createSpan({ cls: "axonite-projects-gantt-warn" }) : null;
+    if (warn) setIcon(warn, "triangle-alert");
     const title = label.createSpan({ cls: "axonite-projects-streams-title-text", text: row.title });
     // Full title on hover, but only while the column is too narrow to show it whole.
     label.addEventListener("pointerenter", () => {
       setTooltip(title, title.scrollWidth > title.clientWidth ? row.title : "");
     });
-    label.addEventListener("click", () => this.openStream(row.path));
+    label.addEventListener("pointerdown", (event) => this.beginNestDrag(event, label, row));
+    label.addEventListener("click", () => {
+      if (this.suppressClick) {
+        this.suppressClick = false;
+        return;
+      }
+      this.openStream(row.path);
+    });
     // The same menu as the bar's, so an unscheduled stream's dependencies are
     // reachable too (it has no bar to right-click).
     label.addEventListener("contextmenu", (event) => {
@@ -844,25 +1178,82 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       this.openBarMenu(event, row);
     });
 
-    const track = chart.createDiv({ cls: "axonite-projects-gantt-track" });
-    this.rowEls.set(row.path, { label, track, bar: null, dates: null });
+    const track = section.createDiv({ cls: "axonite-projects-gantt-track" });
+    // The lane sits under the bar and takes no events, so it never gets in the way of
+    // dragging the bar or of press-dragging an empty track into one.
+    const rollup = isParent ? track.createDiv({ cls: "axonite-projects-gantt-rollup" }) : null;
+    this.rowEls.set(row.path, { label, track, bar: null, dates: null, rollup, warn });
     const bar = barOfRow(row);
     if (bar) {
       this.renderBar(track, row, bar, range, dayWidth);
-      return;
+    } else {
+      track.addClass("is-unscheduled");
+      label.addClass("is-unscheduled");
+      // Shown on hover only (see `styles.css`): a page of unscheduled streams would
+      // otherwise repeat the sentence on every row.
+      const prompt = track.createDiv({
+        cls: "axonite-projects-gantt-prompt",
+        text: "Нажмите или протяните, чтобы задать сроки",
+      });
+      prompt.style.left = "var(--axonite-gantt-label)";
+      track.addEventListener("pointerdown", (event) =>
+        this.beginCreateDrag(event, track, row, range, dayWidth),
+      );
     }
-    track.addClass("is-unscheduled");
-    label.addClass("is-unscheduled");
-    // Shown on hover only (see `styles.css`): a page of unscheduled streams would
-    // otherwise repeat the sentence on every row.
-    const prompt = track.createDiv({
-      cls: "axonite-projects-gantt-prompt",
-      text: "Нажмите или протяните, чтобы задать сроки",
-    });
-    prompt.style.left = "var(--axonite-gantt-label)";
-    track.addEventListener("pointerdown", (event) =>
-      this.beginCreateDrag(event, track, row, range, dayWidth),
-    );
+    // Drawn for a parent with no dates of its own too: the lane is then the only thing
+    // saying where its children are, and «Подогнать сроки под дочерние» turns it into
+    // the parent's own bar in one click.
+    if (rollup) this.layoutRollup(row.path, this.bars, range, dayWidth);
+  }
+
+  /**
+   * (Re)draws a parent's rollup lane from `bars`: the children's whole span in a quiet
+   * tone, one brighter notch per child — so a **folded** parent still shows the shape of
+   * the work under it — and the parts sticking out of the parent's own window in the
+   * warning colour. Called again on every drag frame with the live bars, which is what
+   * makes the lane follow a child being dragged.
+   */
+  private layoutRollup(
+    path: string,
+    bars: ReadonlyMap<string, Bar>,
+    range: GanttRange,
+    dayWidth: number,
+  ): void {
+    const els = this.rowEls.get(path);
+    if (!els?.rollup) return;
+    els.rollup.empty();
+    const kids: { row: StreamRow; bar: Bar }[] = [];
+    for (const child of this.tree.childrenOf.get(path) ?? []) {
+      const bar = bars.get(child);
+      const row = this.rowByPath.get(child);
+      if (bar && row) kids.push({ row, bar });
+    }
+    const span = rollupBar(kids.map((kid) => kid.bar));
+    const overflow = rollupOverflow(bars.get(path) ?? null, span);
+    const days = overflow.reduce((sum, part) => sum + (part.end - part.start + 1), 0);
+    if (els.warn) {
+      els.warn.toggleClass("is-shown", days > 0);
+      setTooltip(els.warn, days > 0 ? `Дочерние стримы выходят за сроки на ${days} дн.` : "");
+    }
+    if (!span || !els.rollup) return;
+    const place = (cls: string, bar: Bar, color?: string): void => {
+      const el = (els.rollup as HTMLElement).createDiv({ cls });
+      el.style.left = `${(bar.start - range.start) * dayWidth}px`;
+      el.style.width = `${Math.max((bar.end - bar.start + 1) * dayWidth, 2)}px`;
+      if (color) el.style.setProperty("--axonite-gantt-bar-color", color);
+    };
+    place("axonite-projects-gantt-rollup-span", span);
+    for (const kid of kids) {
+      place("axonite-projects-gantt-rollup-child", kid.bar, STREAM_STATUS_COLORS[kid.row.status]);
+    }
+    for (const part of overflow) place("axonite-projects-gantt-rollup-over", part);
+  }
+
+  /** Re-lays every drawn parent's rollup lane against `bars` (a drag's live positions). */
+  private updateRollups(bars: ReadonlyMap<string, Bar>, range: GanttRange, dayWidth: number): void {
+    for (const [path, els] of this.rowEls) {
+      if (els.rollup) this.layoutRollup(path, bars, range, dayWidth);
+    }
   }
 
   // --- Names column width ---------------------------------------------------------
@@ -875,10 +1266,13 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     handle.style.left = `${scroll.scrollLeft + this.state.labelWidth - 4}px`;
   }
 
-  /** Writes the names column width into the chart's grid (also live, mid-drag). */
+  /**
+   * Writes the names column width into the chart (also live, mid-drag). The header row
+   * and every section read it — and the timeline width — out of the variables for
+   * their own `grid-template-columns`, so one property drives all of them.
+   */
   private applyLabelWidth(chart: HTMLElement): void {
     chart.style.setProperty("--axonite-gantt-label", `${this.state.labelWidth}px`);
-    chart.style.gridTemplateColumns = `${this.state.labelWidth}px var(--axonite-gantt-timeline)`;
     this.layoutResizer();
   }
 
@@ -956,6 +1350,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
           : event.target === endHandle
             ? "resize-end"
             : "move";
+      // Moving a phase moves the work in it; resizing one changes only the window it
+      // claims, and the rollup lane then shows where the two disagree.
+      if (mode === "move" && this.tree.childrenOf.has(row.path)) {
+        this.beginSubtreeDrag(event, el, row, range, dayWidth);
+        return;
+      }
       this.beginBarDrag(event, el, dates, row, bar, mode, range, dayWidth);
     });
     el.addEventListener("contextmenu", (event) => {
@@ -1022,7 +1422,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       current = next;
       this.positionBar(el, next, range, dayWidth);
       this.labelBar(el, dates, next);
-      pushed = this.previewPush(row.path, next, pushed, range, dayWidth);
+      pushed = this.previewPush(new Map([[row.path, next]]), pushed, range, dayWidth);
     };
     const finish = (): void => {
       el.removeEventListener("pointermove", onMove);
@@ -1042,6 +1442,77 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       finish();
       this.positionBar(el, bar, range, dayWidth);
       this.labelBar(el, dates, bar);
+      this.restorePushed(pushed, range, dayWidth);
+    };
+    el.addEventListener("pointermove", onMove);
+    el.addEventListener("pointerup", onUp);
+    el.addEventListener("pointercancel", onCancel);
+  }
+
+  /**
+   * Drags a parent's bar by its body: the parent and its children travel together,
+   * keeping every offset between them, and the dependencies clamp the block as a whole
+   * (see {@link shiftSubtree}). Every member that ends up somewhere new is written on
+   * release — which is why this is a gesture of its own rather than something a child's
+   * drag could trigger: it bumps `updated` on each of them.
+   */
+  private beginSubtreeDrag(
+    event: PointerEvent,
+    el: HTMLElement,
+    row: StreamRow,
+    range: GanttRange,
+    dayWidth: number,
+  ): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const originX = event.clientX;
+    const members = [row.path, ...(this.tree.childrenOf.get(row.path) ?? [])];
+    let current: SubtreeShift = { shift: 0, bars: new Map() };
+    let pushed = new Map<string, Bar>();
+    this.startDrag();
+    el.addClass("is-dragging");
+    el.setPointerCapture(event.pointerId);
+
+    const place = (bars: ReadonlyMap<string, Bar>): void => {
+      for (const [path, moved] of bars) {
+        const els = this.rowEls.get(path);
+        if (!els?.bar || !els.dates) continue;
+        this.positionBar(els.bar, moved, range, dayWidth);
+        this.labelBar(els.bar, els.dates, moved);
+      }
+    };
+
+    const onMove = (move: PointerEvent): void => {
+      const delta = Math.round((move.clientX - originX) / dayWidth);
+      const next = shiftSubtree(members, delta, this.bars, this.deps);
+      if (next.shift === current.shift) return;
+      current = next;
+      place(next.bars);
+      pushed = this.previewPush(next.bars, pushed, range, dayWidth);
+    };
+    const finish = (): void => {
+      el.removeEventListener("pointermove", onMove);
+      el.removeEventListener("pointerup", onUp);
+      el.removeEventListener("pointercancel", onCancel);
+      el.removeClass("is-dragging");
+      if (el.hasPointerCapture(event.pointerId)) el.releasePointerCapture(event.pointerId);
+      this.endDrag();
+    };
+    const onUp = (): void => {
+      finish();
+      if (current.shift === 0) return;
+      const changes = new Map(pushed);
+      for (const [path, moved] of current.bars) changes.set(path, moved);
+      if (changes.size > 0) void this.commitDates(changes);
+    };
+    const onCancel = (): void => {
+      finish();
+      const home = new Map<string, Bar>();
+      for (const path of members) {
+        const homeBar = this.bars.get(path);
+        if (homeBar) home.set(path, homeBar);
+      }
+      place(home);
       this.restorePushed(pushed, range, dayWidth);
     };
     el.addEventListener("pointermove", onMove);
@@ -1106,7 +1577,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       // The ghost stays as a stand-in until the vault change redraws the row.
       this.positionBar(ghost, result, range, dayWidth);
       this.labelBar(ghost, dates, result);
-      const changes = this.previewPush(row.path, result, new Map(), range, dayWidth);
+      const changes = this.previewPush(new Map([[row.path, result]]), new Map(), range, dayWidth);
       changes.set(row.path, result);
       void this.commitDates(changes);
     };
@@ -1127,25 +1598,31 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   /** Ends a drag; a refresh that arrived meanwhile runs now. */
   private endDrag(): void {
     this.dragging = false;
-    if (this.refreshPending) this.renderChart();
+    this.flushRefresh();
+  }
+
+  /** Runs the refresh a drag or a commit held back, once nothing is holding it any more. */
+  private flushRefresh(): void {
+    if (this.dragging || this.committing || !this.refreshPending) return;
+    this.renderChart();
   }
 
   /**
-   * Shows, mid-drag, where the successors of `path` would land if its bar became
-   * `bar` (see {@link pushSuccessors}): the pushed bars are moved live and the arrows
-   * follow; successors pushed by the previous pointer position but not this one snap
-   * back. Returns the currently pushed bars (the next call's `previous`).
+   * Shows, mid-drag, where the successors of the bars in `changes` would land (see
+   * {@link pushSuccessorsOfMany}): the pushed bars are moved live and the arrows follow;
+   * successors pushed by the previous pointer position but not this one snap back.
+   * `changes` is a map because a subtree move changes a parent and its children at once.
+   * Returns the currently pushed bars (the next call's `previous`).
    */
   private previewPush(
-    path: string,
-    bar: Bar,
+    changes: ReadonlyMap<string, Bar>,
     previous: ReadonlyMap<string, Bar>,
     range: GanttRange,
     dayWidth: number,
   ): Map<string, Bar> {
     const live = new Map(this.bars);
-    live.set(path, bar);
-    const pushed = pushSuccessors(path, live, this.deps);
+    for (const [path, bar] of changes) live.set(path, bar);
+    const pushed = pushSuccessorsOfMany(new Set(changes.keys()), live, this.deps);
     for (const [other, moved] of pushed) live.set(other, moved);
     for (const other of new Set([...previous.keys(), ...pushed.keys()])) {
       const els = this.rowEls.get(other);
@@ -1155,6 +1632,9 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       this.positionBar(els.bar, current, range, dayWidth);
       this.labelBar(els.bar, els.dates, current);
     }
+    // A dragged child moves its parent's rollup lane with it, and a parent's own resize
+    // moves the overflow it is about to create.
+    this.updateRollups(live, range, dayWidth);
     this.layoutDependencies(live);
     return pushed;
   }
@@ -1173,6 +1653,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       this.positionBar(els.bar, bar, range, dayWidth);
       this.labelBar(els.bar, els.dates, bar);
     }
+    this.updateRollups(this.bars, range, dayWidth);
     this.layoutDependencies(this.bars);
   }
 
@@ -1182,10 +1663,22 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    */
   private async commitDates(changes: ReadonlyMap<string, Bar>): Promise<void> {
     let ok = true;
-    for (const [path, bar] of changes) {
-      if (!(await this.setDates(path, bar))) ok = false;
+    this.committing = true;
+    try {
+      for (const [path, bar] of changes) {
+        if (!(await this.setDates(path, bar))) ok = false;
+      }
+    } finally {
+      this.committing = false;
     }
-    if (!ok) this.renderChart();
+    if (!ok) {
+      this.refreshPending = false;
+      this.renderChart();
+      return;
+    }
+    // The writes woke the plugin's refresh once per note; it ran into `committing` and
+    // parked, so the chart is redrawn once here instead of mid-loop.
+    this.flushRefresh();
   }
 
   // --- Dependencies -----------------------------------------------------------------
@@ -1313,6 +1806,140 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
+   * Drags a stream's **name** onto another one to nest it there. The names column has
+   * no other drag, which is what makes the gesture unambiguous — but it does share the
+   * cell with the click that opens the note, so the drag arms only after
+   * {@link CLICK_SLOP} pixels of travel and then suppresses that click.
+   *
+   * Dropping on a stream that is itself nested nests under **its** parent: "put this
+   * next to that one" is what the gesture looks like, and the hierarchy is one level
+   * deep anyway. Dropping clear of the rows, or into the left edge of the names column
+   * ({@link UNNEST_ZONE}), detaches the stream back to the top level. Escape cancels.
+   * A stream that already has children is not draggable at all — one level means it has
+   * nowhere to go.
+   */
+  private beginNestDrag(event: PointerEvent, label: HTMLElement, row: StreamRow): void {
+    this.suppressClick = false;
+    if (event.button !== 0) return;
+    // Only a real chevron is a control of its own; the placeholder that keeps the
+    // titles aligned is part of the name cell and must not block the drag.
+    const el = event.target as HTMLElement;
+    if (el.closest(".axonite-projects-gantt-row-chevron:not(.is-empty)")) return;
+    if (this.tree.childrenOf.has(row.path)) return;
+
+    const originX = event.clientX;
+    const originY = event.clientY;
+    const current = this.tree.parentOf.get(row.path) ?? null;
+    let armed = false;
+    let ghost: HTMLElement | null = null;
+    let highlighted: HTMLElement | null = null;
+    let choice: { parent: string | null } | null = null;
+    let autoDy = 0;
+    let raf = 0;
+    label.setPointerCapture(event.pointerId);
+
+    const pump = (): void => {
+      const scroll = this.scrollEl;
+      if (!scroll || autoDy === 0) {
+        raf = 0;
+        return;
+      }
+      scroll.scrollTop += autoDy;
+      raf = requestAnimationFrame(pump);
+    };
+    // Dragging towards a row that is off-screen scrolls the chart to it.
+    const trackEdges = (y: number): void => {
+      const scroll = this.scrollEl;
+      if (!scroll) return;
+      const rect = scroll.getBoundingClientRect();
+      autoDy = y < rect.top + 28 ? -8 : y > rect.bottom - 28 ? 8 : 0;
+      if (autoDy !== 0 && raf === 0) raf = requestAnimationFrame(pump);
+    };
+
+    const resolve = (x: number, y: number): { parent: string | null; ok: boolean } => {
+      const scroll = this.scrollEl;
+      if (scroll && x < scroll.getBoundingClientRect().left + UNNEST_ZONE) {
+        return { parent: null, ok: current !== null };
+      }
+      // One hit test rather than a scan of every row's rect: it respects the sticky
+      // names column's stacking for free, and the ghost takes no events.
+      const cell = document
+        .elementFromPoint(x, y)
+        ?.closest<HTMLElement>(".axonite-projects-gantt-label");
+      const path = cell?.dataset.path;
+      if (!path) return { parent: null, ok: current !== null };
+      if (path === row.path) return { parent: null, ok: false };
+      const parent = this.tree.parentOf.get(path) ?? path;
+      if (parent === row.path || parent === current) return { parent: null, ok: false };
+      return { parent, ok: true };
+    };
+
+    const onMove = (move: PointerEvent): void => {
+      if (!armed) {
+        if (
+          Math.abs(move.clientX - originX) <= CLICK_SLOP &&
+          Math.abs(move.clientY - originY) <= CLICK_SLOP
+        ) {
+          return;
+        }
+        armed = true;
+        this.suppressClick = true;
+        this.startDrag();
+        label.addClass("is-nesting");
+        ghost = this.contentEl.createDiv({
+          cls: "axonite-projects-gantt-nest-ghost",
+          text: row.title,
+        });
+      }
+      if (ghost) {
+        ghost.style.left = `${move.clientX + 12}px`;
+        ghost.style.top = `${move.clientY + 12}px`;
+      }
+      const next = resolve(move.clientX, move.clientY);
+      choice = next.ok ? { parent: next.parent } : null;
+      highlighted?.removeClass("is-drop-target");
+      highlighted = (next.ok && next.parent ? this.rowEls.get(next.parent)?.label : null) ?? null;
+      highlighted?.addClass("is-drop-target");
+      ghost?.toggleClass("is-invalid", !next.ok);
+      trackEdges(move.clientY);
+    };
+
+    const finish = (): void => {
+      label.removeEventListener("pointermove", onMove);
+      label.removeEventListener("pointerup", onUp);
+      label.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKey, true);
+      if (raf) cancelAnimationFrame(raf);
+      autoDy = 0;
+      if (label.hasPointerCapture(event.pointerId)) label.releasePointerCapture(event.pointerId);
+      if (!armed) return;
+      label.removeClass("is-nesting");
+      highlighted?.removeClass("is-drop-target");
+      ghost?.remove();
+      this.endDrag();
+    };
+    const onUp = (): void => {
+      const picked = choice;
+      finish();
+      if (picked) void this.commitParent(row, picked.parent);
+    };
+    const onCancel = (): void => {
+      choice = null;
+      finish();
+    };
+    const onKey = (key: KeyboardEvent): void => {
+      if (key.key !== "Escape" || !armed) return;
+      key.preventDefault();
+      onCancel();
+    };
+
+    label.addEventListener("pointermove", onMove);
+    label.addEventListener("pointerup", onUp);
+    label.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKey, true);
+  }
+
+  /**
    * The row's context menu (on its bar and on its name): open the note, pick the
    * streams it depends on, and — for a scheduled row — clear its dates.
    */
@@ -1326,7 +1953,24 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         .onClick(() => this.openStream(row.path)),
     );
     menu.addItem((item) => this.buildDependsOnItem(item, menu, row));
-    if (barOfRow(row)) {
+    menu.addItem((item) => this.buildParentItem(item, menu, row));
+    // Reconciling the plan with the work is a deliberate act, so it is offered rather
+    // than applied: the window and its children are allowed to disagree until then.
+    const span = rollupBar(
+      (this.tree.childrenOf.get(row.path) ?? [])
+        .map((child) => this.bars.get(child))
+        .filter((bar): bar is Bar => bar !== undefined),
+    );
+    const own = barOfRow(row);
+    if (span && (own === null || own.start !== span.start || own.end !== span.end)) {
+      menu.addItem((item) =>
+        item
+          .setTitle("Подогнать сроки под дочерние")
+          .setIcon("calendar-check")
+          .onClick(() => void this.commitDates(new Map([[row.path, span]]))),
+      );
+    }
+    if (own) {
       menu.addItem((item) =>
         item
           .setTitle("Убрать сроки")
@@ -1352,11 +1996,17 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       this.deps.filter((dep) => dep.to === row.path).map((dep) => dep.from),
     );
     const visible = new Set(this.visibleRows.map((other) => other.path));
+    // A stream and its own parent (or child) run together by construction — a
+    // finish-to-start link between them could never hold, so it is not offered.
+    const kin = new Set<string>(this.tree.childrenOf.get(row.path) ?? []);
+    const ownParent = this.tree.parentOf.get(row.path);
+    if (ownParent !== undefined) kin.add(ownParent);
     const candidates = this.allRows
       .filter(
         (other) =>
           other.path !== row.path &&
           !downstream.has(other.path) &&
+          !kin.has(other.path) &&
           (visible.has(other.path) || predecessors.has(other.path)),
       )
       .sort((a, b) => a.title.localeCompare(b.title));
@@ -1380,6 +2030,70 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         });
       });
     }
+  }
+
+  /**
+   * «Вложить в…»: a submenu of the **top-level** streams passing the current filter,
+   * this row's current parent ticked; picking one nests the stream under it, picking
+   * the ticked one detaches it, and «Вынести в корень» does the same explicitly. Only
+   * roots are offered because the hierarchy is one level deep — and for the same
+   * reason a stream that already has children is offered nothing: nesting it would
+   * orphan them (see `buildGanttTree`).
+   */
+  private buildParentItem(item: MenuItem, menu: Menu, row: StreamRow): void {
+    item.setTitle("Вложить в").setIcon("indent");
+    const current = this.tree.parentOf.get(row.path) ?? null;
+    const visible = new Set(this.visibleRows.map((other) => other.path));
+    const candidates =
+      (this.tree.childrenOf.get(row.path)?.length ?? 0) > 0
+        ? []
+        : this.allRows
+            .filter(
+              (other) =>
+                other.path !== row.path &&
+                !this.tree.parentOf.has(other.path) &&
+                (visible.has(other.path) || other.path === current),
+            )
+            .sort((a, b) => a.title.localeCompare(b.title));
+    if (candidates.length === 0 && current === null) {
+      item.setDisabled(true);
+      return;
+    }
+    // `setSubmenu` exists at runtime (Obsidian ≥ 1.4) but is missing from the public
+    // typings (see `StreamStatusPanel`).
+    const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
+    submenu.setUseNativeMenu(false);
+    if (current !== null) {
+      submenu.addItem((sub) =>
+        sub
+          .setTitle("Вынести в корень")
+          .setIcon("outdent")
+          .onClick(() => {
+            menu.hide();
+            void this.commitParent(row, null);
+          }),
+      );
+      if (candidates.length > 0) submenu.addSeparator();
+    }
+    for (const other of candidates) {
+      submenu.addItem((sub) => {
+        sub.setTitle(other.title).setIcon(other.path === current ? "check" : null);
+        sub.onClick(() => {
+          menu.hide();
+          void this.commitParent(row, other.path === current ? null : other.path);
+        });
+      });
+    }
+  }
+
+  /** Writes `row`'s `parent` as a wikilink to `parent`'s note, or clears it for `null`. */
+  private async commitParent(row: StreamRow, parent: string | null): Promise<void> {
+    const target = parent === null ? null : this.allRows.find((other) => other.path === parent);
+    if (parent !== null && !target) return;
+    await this.setParent(
+      row.path,
+      target ? streamWikilink(noteBasename(target.path), target.title) : null,
+    );
   }
 
   /** Paths of every stream that depends on `path`, directly or through others. */

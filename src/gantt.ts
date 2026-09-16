@@ -120,6 +120,66 @@ export function sanitizeGanttGrouping(raw: unknown): GanttGrouping {
     : DEFAULT_GANTT_GROUPING;
 }
 
+/**
+ * The folded sections of a grouped chart: the keys of the sections that are closed
+ * (for the priority grouping — the priority ids) together with the grouping they were
+ * folded under. The grouping is part of the state because another one cuts the rows
+ * into different sections, and keys from the old one mean nothing there — see
+ * {@link rebaseCollapsedSections}.
+ */
+export interface GanttCollapsedSections {
+  groupBy: GanttGrouping;
+  keys: string[];
+}
+
+/** Every section open — what a Gantt page starts with. */
+export const EMPTY_COLLAPSED_SECTIONS: GanttCollapsedSections = {
+  groupBy: DEFAULT_GANTT_GROUPING,
+  keys: [],
+};
+
+/** Deep copy — the view mutates its own state in place, the store keeps its own. */
+export function cloneCollapsedSections(collapsed: GanttCollapsedSections): GanttCollapsedSections {
+  return { groupBy: collapsed.groupBy, keys: [...collapsed.keys] };
+}
+
+/** Resolves an untrusted value (a persisted state) to a fold set, dropping junk keys. */
+export function sanitizeCollapsedSections(raw: unknown): GanttCollapsedSections {
+  const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const keys = Array.isArray(r.keys)
+    ? r.keys.filter((key): key is string => typeof key === "string")
+    : [];
+  return { groupBy: sanitizeGanttGrouping(r.groupBy), keys: [...new Set(keys)] };
+}
+
+/**
+ * The fold set as it applies under `groupBy`: kept while the chart is grouped the way
+ * the sections were folded, and dropped when it is grouped some other way — a
+ * different grouping cuts different sections, so all of them start open. Grouping
+ * turned off (`none`) has no sections at all and leaves the set alone, so switching it
+ * back on brings the folds back. Returns the argument itself when nothing changes.
+ */
+export function rebaseCollapsedSections(
+  collapsed: GanttCollapsedSections,
+  groupBy: GanttGrouping,
+): GanttCollapsedSections {
+  if (groupBy === "none" || groupBy === collapsed.groupBy) return collapsed;
+  return { groupBy, keys: [] };
+}
+
+/** Folds the section `key`, or unfolds it when it is folded, under the current grouping. */
+export function toggleCollapsedSection(
+  collapsed: GanttCollapsedSections,
+  groupBy: GanttGrouping,
+  key: string,
+): GanttCollapsedSections {
+  const base = rebaseCollapsedSections(collapsed, groupBy);
+  const keys = base.keys.includes(key)
+    ? base.keys.filter((other) => other !== key)
+    : [...base.keys, key];
+  return { groupBy, keys };
+}
+
 /** Default width of the sticky column carrying the stream names, in pixels. */
 export const DEFAULT_LABEL_WIDTH = 260;
 /** Bounds the names column can be dragged to, in pixels. */
@@ -406,14 +466,27 @@ export function pushSuccessors(
   bars: ReadonlyMap<string, Bar>,
   deps: readonly GanttDependency[],
 ): Map<string, Bar> {
-  // Reachable successors of `changed` (scheduled ones only — an unscheduled node has
+  return pushSuccessorsOfMany(new Set([changed]), bars, deps);
+}
+
+/**
+ * {@link pushSuccessors} started from several bars at once — what a subtree move needs,
+ * since it changes a parent and its children in one gesture. A dependency **between**
+ * two seeds pushes nothing: both ends moved together, so the link still holds.
+ */
+export function pushSuccessorsOfMany(
+  seeds: ReadonlySet<string>,
+  bars: ReadonlyMap<string, Bar>,
+  deps: readonly GanttDependency[],
+): Map<string, Bar> {
+  // Reachable successors of the seeds (scheduled ones only — an unscheduled node has
   // no bar to push, so nothing propagates through it).
   const reachable = new Set<string>();
-  const queue = [changed];
+  const queue = [...seeds];
   while (queue.length > 0) {
     const node = queue.shift() as string;
     for (const next of successorsOf(node, deps)) {
-      if (reachable.has(next) || next === changed || !bars.has(next)) continue;
+      if (reachable.has(next) || seeds.has(next) || !bars.has(next)) continue;
       reachable.add(next);
       queue.push(next);
     }
@@ -423,13 +496,13 @@ export function pushSuccessors(
   const indegree = new Map<string, number>();
   for (const node of reachable) indegree.set(node, 0);
   for (const dep of deps) {
-    if (reachable.has(dep.to) && (reachable.has(dep.from) || dep.from === changed)) {
+    if (reachable.has(dep.to) && (reachable.has(dep.from) || seeds.has(dep.from))) {
       indegree.set(dep.to, (indegree.get(dep.to) ?? 0) + 1);
     }
   }
   const order: string[] = [];
   const ready = [...reachable].filter((node) => indegree.get(node) === 0);
-  // `changed` starts the wave: its edges are counted above, so release them first.
+  // The seeds start the wave: their edges are counted above, so release them first.
   const release = (node: string): void => {
     for (const next of successorsOf(node, deps)) {
       if (!indegree.has(next)) continue;
@@ -438,7 +511,7 @@ export function pushSuccessors(
       if (left === 0) ready.push(next);
     }
   };
-  release(changed);
+  for (const seed of seeds) release(seed);
   while (ready.length > 0) {
     const node = ready.shift() as string;
     if (order.includes(node)) continue;
@@ -450,8 +523,10 @@ export function pushSuccessors(
   // chain (inherited from hand-edited notes) is left as it is — and drawn as such —
   // rather than silently repaired by an unrelated drag.
   const touched = new Map<string, Bar>();
-  const changedBar = bars.get(changed);
-  if (changedBar) touched.set(changed, changedBar);
+  for (const seed of seeds) {
+    const seedBar = bars.get(seed);
+    if (seedBar) touched.set(seed, seedBar);
+  }
   const moved = new Map<string, Bar>();
   for (const node of order) {
     const bar = bars.get(node);
@@ -463,4 +538,303 @@ export function pushSuccessors(
     moved.set(node, pushed);
   }
   return moved;
+}
+
+// --- Hierarchy ---------------------------------------------------------------------
+
+/**
+ * One level of nesting between the streams of a project: which stream sits under
+ * which. Built from the rows' `parent` basenames the way {@link collectDependencies}
+ * builds the dependency edges — a link naming a stream outside the project (a typo, a
+ * deleted stream) or the stream itself is dropped, so the chart never draws a dangling
+ * branch.
+ *
+ * The hierarchy is kept **exactly one level deep** by a single rule: *a stream that is
+ * somebody's parent stays a root, whatever its own `parent` says*. The frontmatter is
+ * hand-editable, so the rule has to hold for anything the notes contain — and it does,
+ * in one pass and without walking the graph: two streams naming each other promote both
+ * sides to roots, a chain of three promotes its middle, and a cycle of any length
+ * promotes all of it. A parent therefore never appears as a child, which is also what
+ * makes cycles impossible by construction rather than by a guard.
+ */
+export interface GanttTree {
+  /** Path of a child → path of its parent. A parent never appears as a key here. */
+  parentOf: Map<string, string>;
+  /** Path of a parent → paths of its children, in {@link sortGanttRows} order. */
+  childrenOf: Map<string, string[]>;
+  /** Paths of the top-level streams, in {@link sortGanttRows} order. */
+  roots: string[];
+}
+
+/** Resolves the rows' `parent` basenames into the project's nesting (see {@link GanttTree}). */
+export function buildGanttTree(rows: readonly StreamRow[]): GanttTree {
+  const byName = new Map<string, string>();
+  for (const row of rows) byName.set(noteBasename(row.path), row.path);
+
+  const declared = new Map<string, string>();
+  for (const row of rows) {
+    if (row.parent === null) continue;
+    const parent = byName.get(row.parent);
+    if (parent === undefined || parent === row.path) continue;
+    declared.set(row.path, parent);
+  }
+  // The one-level rule: anything pointed at is a parent, and a parent's own link goes
+  // unused. What survives can neither nest deeper nor close a cycle.
+  const parents = new Set(declared.values());
+  const parentOf = new Map<string, string>();
+  for (const [child, parent] of declared) {
+    if (!parents.has(child)) parentOf.set(child, parent);
+  }
+
+  const childrenOf = new Map<string, string[]>();
+  const roots: string[] = [];
+  // Walking the rows in display order gives both lists that order for free.
+  for (const row of sortGanttRows(rows)) {
+    const parent = parentOf.get(row.path);
+    if (parent === undefined) {
+      roots.push(row.path);
+      continue;
+    }
+    const siblings = childrenOf.get(parent);
+    if (siblings) siblings.push(row.path);
+    else childrenOf.set(parent, [row.path]);
+  }
+  return { parentOf, childrenOf, roots };
+}
+
+/** One row of the chart: the stream, where it sits in the tree and how it is drawn. */
+export interface GanttTreeRow {
+  row: StreamRow;
+  /** `0` for a top-level stream, `1` for a nested one. */
+  depth: 0 | 1;
+  /** Whether the row has children **among the rows being drawn** — it gets a chevron. */
+  hasChildren: boolean;
+  /** Whether those children are folded away right now. */
+  collapsed: boolean;
+  /** Last child of its parent — the rail draws an elbow instead of running on. */
+  lastChild: boolean;
+}
+
+/** The rows being drawn, arranged as a forest (see {@link visibleForest}). */
+interface VisibleForest {
+  roots: StreamRow[];
+  childrenOf: Map<string, StreamRow[]>;
+}
+
+/**
+ * The tree cut down to the rows actually being drawn: a child whose parent the streams
+ * filter hides is promoted to a root, so filtering can never orphan a row off the
+ * chart. Both lists keep {@link sortGanttRows} order, so every sibling group is its own
+ * staircase.
+ */
+function visibleForest(rows: readonly StreamRow[], tree: GanttTree): VisibleForest {
+  const visible = new Set(rows.map((row) => row.path));
+  const roots: StreamRow[] = [];
+  const childrenOf = new Map<string, StreamRow[]>();
+  for (const row of sortGanttRows(rows)) {
+    const parent = tree.parentOf.get(row.path);
+    if (parent === undefined || !visible.has(parent)) {
+      roots.push(row);
+      continue;
+    }
+    const siblings = childrenOf.get(parent);
+    if (siblings) siblings.push(row);
+    else childrenOf.set(parent, [row]);
+  }
+  return { roots, childrenOf };
+}
+
+/** Appends a root and — unless it is folded — its children to `out`. */
+function emitSubtree(
+  root: StreamRow,
+  forest: VisibleForest,
+  collapsed: ReadonlySet<string>,
+  out: GanttTreeRow[],
+): void {
+  const children = forest.childrenOf.get(root.path) ?? [];
+  // A fold key left from a stream that has since lost its children folds nothing, so
+  // the row shows no chevron rather than a control that does nothing.
+  const folded = children.length > 0 && collapsed.has(noteBasename(root.path));
+  out.push({
+    row: root,
+    depth: 0,
+    hasChildren: children.length > 0,
+    collapsed: folded,
+    lastChild: false,
+  });
+  if (folded) return;
+  children.forEach((child, index) => {
+    out.push({
+      row: child,
+      depth: 1,
+      hasChildren: false,
+      collapsed: false,
+      lastChild: index === children.length - 1,
+    });
+  });
+}
+
+/**
+ * Display order of a nested chart: the roots in {@link sortGanttRows} order, each
+ * followed by its children, and the children of a folded parent left out. `collapsed`
+ * holds the **note basenames** of the folded parents.
+ */
+export function flattenGanttTree(
+  rows: readonly StreamRow[],
+  tree: GanttTree,
+  collapsed: ReadonlySet<string>,
+): GanttTreeRow[] {
+  const forest = visibleForest(rows, tree);
+  const out: GanttTreeRow[] = [];
+  for (const root of forest.roots) emitSubtree(root, forest, collapsed, out);
+  return out;
+}
+
+/** One section of a grouped nested chart: the priority it stands for and its rows. */
+export interface GanttPriorityTreeGroup {
+  priority: StreamPriority;
+  /** The section's rows in display order — the children of a folded parent left out. */
+  nodes: GanttTreeRow[];
+  /**
+   * Every stream belonging to the section, folded-away children **included**. The view
+   * keeps this to redraw a section that is unfolded later, when the folds may have
+   * moved on (see `ProjectGanttView.toggleSection`).
+   */
+  rows: StreamRow[];
+}
+
+/**
+ * {@link groupGanttRowsByPriority} for a nested chart: the sections are cut by the
+ * priority of the **root**, and a subtree travels to its root's section whole. A
+ * child's own priority still shows in its row's icon, but it does not move the child
+ * away from its parent — the hierarchy is structure, and a grouping is a view of it.
+ */
+export function groupGanttTreeByPriority(
+  rows: readonly StreamRow[],
+  tree: GanttTree,
+  collapsed: ReadonlySet<string>,
+): GanttPriorityTreeGroup[] {
+  const forest = visibleForest(rows, tree);
+  const groups: GanttPriorityTreeGroup[] = [];
+  for (const priority of STREAM_PRIORITIES) {
+    const nodes: GanttTreeRow[] = [];
+    const members: StreamRow[] = [];
+    for (const root of forest.roots) {
+      if (root.priority !== priority) continue;
+      emitSubtree(root, forest, collapsed, nodes);
+      members.push(root, ...(forest.childrenOf.get(root.path) ?? []));
+    }
+    if (nodes.length > 0) groups.push({ priority, nodes, rows: members });
+  }
+  return groups;
+}
+
+/**
+ * Resolves an untrusted value (a persisted state) to the folded parents, dropping junk
+ * entries. The keys are **note basenames** — the identity `parent` and `depends_on`
+ * already use, and the one that survives a note moving between month folders. A key
+ * naming no current stream is kept rather than dropped, so a fold outlives a stream
+ * being filtered away (and a rename stays recoverable by renaming back).
+ */
+export function sanitizeCollapsedParents(raw: unknown): string[] {
+  const keys = Array.isArray(raw)
+    ? raw.filter((key): key is string => typeof key === "string")
+    : [];
+  return [...new Set(keys)];
+}
+
+/** Folds a parent's children away, or brings them back when they are folded. */
+export function toggleCollapsedParent(keys: readonly string[], key: string): string[] {
+  return keys.includes(key) ? keys.filter((other) => other !== key) : [...keys, key];
+}
+
+/**
+ * The span the children of a parent actually occupy: the union of their bars, or
+ * `null` when none of them is scheduled. Drawn under the parent's own bar, and what
+ * «Подогнать сроки под дочерние» writes to the parent's note.
+ */
+export function rollupBar(children: readonly Bar[]): Bar | null {
+  let span: Bar | null = null;
+  for (const bar of children) {
+    span =
+      span === null
+        ? { start: bar.start, end: bar.end }
+        : { start: Math.min(span.start, bar.start), end: Math.max(span.end, bar.end) };
+  }
+  return span;
+}
+
+/**
+ * The parts of the children's span falling outside the parent's own window — at most
+ * one before it and one after it, and none when the children fit or either side is
+ * unscheduled.
+ *
+ * Nothing is clamped or grown on the strength of this. A parent's dates are a plan and
+ * its children's are the work, so the two are allowed to disagree; the chart draws the
+ * disagreement and offers to reconcile it, the way a manually scheduled summary task
+ * does. It is the same rule the dependencies already follow — a violation is drawn, not
+ * silently repaired (see {@link pushSuccessors}) — and it keeps nesting free of any
+ * constraint that a drag would have to satisfy.
+ */
+export function rollupOverflow(own: Bar | null, rollup: Bar | null): Bar[] {
+  if (own === null || rollup === null) return [];
+  const parts: Bar[] = [];
+  if (rollup.start < own.start) {
+    parts.push({ start: rollup.start, end: Math.min(rollup.end, own.start - 1) });
+  }
+  if (rollup.end > own.end) {
+    parts.push({ start: Math.max(rollup.start, own.end + 1), end: rollup.end });
+  }
+  return parts;
+}
+
+/** A subtree move: how far it actually went, and where its members landed. */
+export interface SubtreeShift {
+  /** The delta actually applied, after the dependencies clamped it. */
+  shift: number;
+  /** Every scheduled member at its new place — the ones that did not move included. */
+  bars: Map<string, Bar>;
+}
+
+/**
+ * Moves a parent and its children as one block by `delta` days, keeping every offset
+ * inside it. Moving the block is how a whole phase is rescheduled, and it is the only
+ * thing that writes a child's dates without the child being dragged — which is why it
+ * is an explicit gesture (the parent's bar body) rather than a consequence of anything.
+ *
+ * Dependencies still hold the block back: it may not travel so far left that a member
+ * would start before a predecessor **outside** the block ends. Links inside the block
+ * constrain nothing, because both their ends move together; and a member that already
+ * violates a dependency is not dragged into line here either — violations are drawn,
+ * not repaired (see {@link pushSuccessors}).
+ */
+export function shiftSubtree(
+  members: readonly string[],
+  delta: number,
+  bars: ReadonlyMap<string, Bar>,
+  deps: readonly GanttDependency[],
+): SubtreeShift {
+  const inside = new Set(members);
+  const outside = new Map<string, Bar>();
+  for (const [path, bar] of bars) {
+    if (!inside.has(path)) outside.set(path, bar);
+  }
+
+  let shift = delta;
+  for (const path of members) {
+    const bar = bars.get(path);
+    if (!bar) continue;
+    const floor = earliestStartOf(path, outside, deps);
+    if (floor === null) continue;
+    const slack = bar.start - floor;
+    if (slack < 0) continue;
+    shift = Math.max(shift, -slack);
+  }
+
+  const moved = new Map<string, Bar>();
+  for (const path of members) {
+    const bar = bars.get(path);
+    if (bar) moved.set(path, { start: bar.start + shift, end: bar.end + shift });
+  }
+  return { shift, bars: moved };
 }

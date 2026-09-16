@@ -1434,15 +1434,58 @@
   margin: var(--size-4-3);
 }
 
-/* Ширина дня, колонки названий и высота строки приходят из JS CSS-переменными. */
+/*
+ * Ширина дня, колонки названий, ширина ленты и высота строки приходят из JS
+ * CSS-переменными. Сам холст — обычный блок: гридом с двумя колонками (названия и
+ * лента) является каждая секция — строка шапки и по одной на группу. Один общий грид
+ * не годится: в Chromium липкий элемент грида ограничен контейнером грида, а не своей
+ * грид-областью, поэтому заголовок группы не уходил бы наверх на границе секции.
+ * Колонки у всех секций одинаковые (приходят из переменных), поэтому строки совпадают.
+ */
 .axonite-projects-gantt {
+  --axonite-gantt-header-row: 22px;
+  /* Высота шапки ленты: две строки плюс её нижняя граница. */
+  --axonite-gantt-head: calc(2 * var(--axonite-gantt-header-row) + 1px);
+  /* Длительность сворачивания секции — держать в ногу с `FOLD_MS` в `ProjectGanttView.ts`. */
+  --axonite-gantt-fold: 140ms;
+  /* Ширина одной ступени вложенности в колонке названий. */
+  --axonite-gantt-indent: 14px;
+  /* Высота «колбаски»: от неё отсчитывается и её `top`, и подложка под ней. */
+  --axonite-gantt-bar-h: 22px;
   position: relative;
-  display: grid;
-  grid-auto-rows: minmax(var(--axonite-gantt-row), auto);
   width: max-content;
   min-width: 100%;
   font-size: var(--font-ui-small);
   user-select: none;
+}
+
+.axonite-projects-gantt-head,
+.axonite-projects-gantt-section {
+  display: grid;
+  grid-template-columns: var(--axonite-gantt-label) var(--axonite-gantt-timeline);
+  grid-auto-rows: minmax(var(--axonite-gantt-row), auto);
+}
+
+/*
+ * Сворачивание секции: высота едет от полной высоты к одной полосе заголовка (и
+ * обратно), а строки, которые перестали помещаться, на это время обрезаются.
+ * `overflow: clip`, а не `hidden`: последний делает секцию скролл-контейнером, и
+ * липкие заголовок группы с колонкой названий перестали бы держаться. Высоту ставит
+ * JS (см. `animateFold`), здесь — только переход и обрезка.
+ */
+.axonite-projects-gantt-section.is-folding {
+  overflow: clip;
+  transition: height var(--axonite-gantt-fold) ease-in-out;
+}
+
+/* Шапка ленты липкая целиком, а не каждой своей ячейкой: ограничитель — холст, то
+   есть вся высота грида, поэтому она держится у верхнего края при любой прокрутке
+   (ячейка держалась бы только в пределах строки шапки). Лежит выше заголовков групп,
+   которые подтекают под неё. */
+.axonite-projects-gantt-head {
+  position: sticky;
+  top: 0;
+  z-index: 4;
 }
 
 /*
@@ -1487,12 +1530,12 @@
   background-color: color-mix(in srgb, var(--interactive-accent) 22%, transparent);
 }
 
-/* Угол над колонкой названий: липкий по обеим осям, поверх шапки и названий. */
+/* Угол над колонкой названий: липкий по горизонтали (по вертикали держит шапка
+   целиком), поверх ячеек ленты и колонки названий. */
 .axonite-projects-gantt-corner {
   position: sticky;
-  top: 0;
   left: 0;
-  z-index: 4;
+  z-index: 2;
   background-color: var(--background-primary);
   border-right: 1px solid var(--background-modifier-border);
   border-bottom: 1px solid var(--background-modifier-border);
@@ -1527,18 +1570,26 @@
   background: linear-gradient(to bottom, var(--background-primary), transparent);
 }
 
-/* Шапка ленты: две строки — месяцы и единицы (дни или недели). */
+/* При группировке под шапкой всегда висит заголовок группы, и фейд уходит под него
+   (`.axonite-projects-gantt-group::after`) — иначе он ложился бы поверх заголовка и
+   размывал его верхнюю кромку. */
+.axonite-projects-gantt.is-grouped .axonite-projects-gantt-corner::after,
+.axonite-projects-gantt.is-grouped .axonite-projects-gantt-header::after {
+  display: none;
+}
+
+/* Лента шапки: две строки — месяцы и единицы (дни или недели). */
 .axonite-projects-gantt-header {
-  position: sticky;
-  top: 0;
-  z-index: 3;
+  position: relative;
+  z-index: 1;
   background-color: var(--background-primary);
   border-bottom: 1px solid var(--background-modifier-border);
 }
 
 .axonite-projects-gantt-header-row {
   position: relative;
-  height: 22px;
+  box-sizing: border-box;
+  height: var(--axonite-gantt-header-row);
 }
 
 .axonite-projects-gantt-header-cell {
@@ -1633,21 +1684,73 @@
 }
 
 /*
- * Заголовок группы (режим «По критичности»): одна ячейка на обе колонки грида во всю
- * высоту строки (`align-self: stretch` — иначе под ним просвечивала бы подложка ленты).
- * Подпись липкая по горизонтали, как колонка названий, поэтому не уезжает при
- * прокрутке ленты; сам заголовок непрозрачный и лежит над подложкой.
+ * Заголовок группы (режим «По критичности»): одна ячейка на обе колонки грида секции,
+ * ростом в строку (`align-self: start` — иначе он растянулся бы на всю секцию).
+ * Липкий по вертикали: висит под шапкой ленты, пока прокручиваются стримы его группы,
+ * а на границе секции его выдавливает наверх следующая группа — ограничителем служит
+ * грид секции, её собственный контейнер. Липкий по горизонтали не сам заголовок, а
+ * подпись, поэтому она не уезжает при прокрутке ленты. Заголовок непрозрачный и лежит
+ * над подложкой, дорожками и колонкой названий (`z-index` выше, чем у них). Клик по
+ * полосе сворачивает и разворачивает группу, поэтому вся она — кнопка.
  */
 .axonite-projects-gantt-group {
   grid-column: 1 / -1;
-  position: relative;
-  z-index: 2;
+  position: sticky;
+  top: var(--axonite-gantt-head);
+  z-index: 3;
   display: flex;
-  align-self: stretch;
+  align-self: start;
   align-items: center;
   box-sizing: border-box;
+  height: var(--axonite-gantt-row);
   background-color: var(--background-secondary);
   border-bottom: 1px solid var(--background-modifier-border);
+  cursor: pointer;
+}
+
+/* Подсветка при наведении кладётся слоем поверх непрозрачного фона, а не заменяет
+   его: `--background-modifier-hover` полупрозрачный, и сквозь него просвечивала бы
+   подложка ленты (как и у строк, см. `.axonite-projects-gantt-label:hover`). */
+.axonite-projects-gantt-group:hover {
+  background-image: linear-gradient(
+    var(--background-modifier-hover),
+    var(--background-modifier-hover)
+  );
+}
+
+/* Шеврон сворачивания: одна иконка на оба состояния, у свёрнутой группы повёрнута
+   вправо. Поворот с переходом читается как то же самое управление, а не как другая
+   иконка. */
+.axonite-projects-gantt-group-chevron {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  margin-right: var(--size-4-1);
+  color: var(--text-muted);
+  transition: transform var(--axonite-gantt-fold) ease-in-out;
+}
+
+.axonite-projects-gantt-group-chevron .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
+.axonite-projects-gantt-group.is-collapsed .axonite-projects-gantt-group-chevron,
+.axonite-projects-gantt-label.is-collapsed .axonite-projects-gantt-row-chevron {
+  transform: rotate(-90deg);
+}
+
+/* Тот же фейд, что под шапкой ленты, но от цвета заголовка группы: строки уходят под
+   него мягко, а не обрезаются линией. */
+.axonite-projects-gantt-group::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -13px;
+  height: 12px;
+  background: linear-gradient(to bottom, var(--background-secondary), transparent);
+  pointer-events: none;
 }
 
 .axonite-projects-gantt-group-caption {
@@ -1725,6 +1828,65 @@
     var(--background-modifier-hover),
     var(--background-modifier-hover)
   );
+}
+
+/*
+ * Ступень вложенности подстрима: пустая колонка шириной `--axonite-gantt-indent` с
+ * рельсом от родителя. Именно элемент, а не паддинг ячейки: полоска вида рисуется
+ * inline-стилем `box-shadow: inset 5px` из JS и привязана к краю ячейки, сдвинуть её
+ * паддингом нельзя — дорожка просто встаёт справа от неё. У последнего ребёнка ствол
+ * обрывается на колене, у остальных идёт насквозь к следующему.
+ */
+.axonite-projects-gantt-lane {
+  position: relative;
+  flex: 0 0 var(--axonite-gantt-indent);
+  align-self: stretch;
+}
+
+.axonite-projects-gantt-lane::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background-color: var(--background-modifier-border);
+}
+
+.axonite-projects-gantt-lane.is-last::before {
+  bottom: 50%;
+}
+
+.axonite-projects-gantt-lane::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: calc(var(--axonite-gantt-indent) / 2);
+  height: 1px;
+  background-color: var(--background-modifier-border);
+}
+
+/* Шеврон строки — тот же элемент управления, что у заголовка группы (и тот же поворот
+   выше). Место под него держат все строки, иначе названия поддерева разъезжались бы. */
+.axonite-projects-gantt-row-chevron {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--icon-s);
+  margin-right: var(--size-4-1);
+  color: var(--text-muted);
+  transition: transform var(--axonite-gantt-fold) ease-in-out;
+}
+
+.axonite-projects-gantt-row-chevron .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
+.axonite-projects-gantt-row-chevron:hover {
+  color: var(--text-normal);
 }
 
 /* Метка «давно не менялся» — та же акцентная точка у правого края, что и в таблице
@@ -1818,12 +1980,12 @@
  */
 .axonite-projects-gantt-bar {
   position: absolute;
-  top: calc((var(--axonite-gantt-row) - 22px) / 2);
+  top: calc((var(--axonite-gantt-row) - var(--axonite-gantt-bar-h)) / 2);
   display: flex;
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  height: 22px;
+  height: var(--axonite-gantt-bar-h);
   border: 1px solid color-mix(in srgb, var(--axonite-gantt-bar-color) 55%, transparent);
   border-left: 3px solid var(--axonite-gantt-bar-color);
   border-radius: var(--radius-s);
@@ -1895,6 +2057,114 @@
 }
 
 /*
+ * Подложка родительского стрима: под его «колбаской», в зазоре до нижней границы
+ * строки, размах дочерних стримов — общий пролёт тихим тоном, поверх него насечка на
+ * каждого ребёнка цветом его статуса. Поэтому у свёрнутого родителя форма работы под
+ * ним всё равно видна. Часть, вылезающая за окно родителя, красится цветом
+ * предупреждения — тем же `--color-red`, которым рисуется нарушенная зависимость, так
+ * что словарь предупреждений на странице один. Событий слой не ловит: под ним тянут
+ * «колбаску» и протягивают сроки на пустой дорожке.
+ */
+.axonite-projects-gantt-rollup {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.axonite-projects-gantt-rollup > * {
+  position: absolute;
+  top: calc((var(--axonite-gantt-row) + var(--axonite-gantt-bar-h)) / 2 + 1px);
+  height: 4px;
+  border-radius: 2px;
+}
+
+.axonite-projects-gantt-rollup-span {
+  background-color: var(--background-modifier-border);
+}
+
+.axonite-projects-gantt-rollup-child {
+  background-color: color-mix(in srgb, var(--axonite-gantt-bar-color) 65%, transparent);
+}
+
+.axonite-projects-gantt-rollup-over {
+  background-color: var(--color-red);
+}
+
+/*
+ * Перетаскивание названия — жест вложенности. Ячейка-цель обводится, а не подсвечивается
+ * тенью: `box-shadow` у неё занят inline-полоской вида из JS. Фон — слоем поверх
+ * непрозрачного, как у `:hover`: колонка липкая, и сквозь полупрозрачный цвет
+ * просвечивала бы подложка ленты.
+ */
+.axonite-projects-gantt-label.is-nesting {
+  cursor: grabbing;
+}
+
+/*
+ * Меркнет содержимое ячейки, а не сама ячейка: `opacity` на липкой колонке сделала бы
+ * полупрозрачным и её фон тоже, и сквозь перетаскиваемую строку поехала бы подложка
+ * ленты — ровно то, ради чего непрозрачны и подсветка при наведении, и вспышка
+ * перехода. `::before` (мягкий правый край колонки) остаётся как есть, `::after`
+ * (точка «давно не менялся») меркнет вместе с содержимым.
+ */
+.axonite-projects-gantt-label.is-nesting > *,
+.axonite-projects-gantt-label.is-nesting::after {
+  opacity: 0.45;
+}
+
+.axonite-projects-gantt-label.is-drop-target {
+  outline: 1px solid var(--interactive-accent);
+  outline-offset: -1px;
+  background-image: linear-gradient(
+    var(--background-modifier-hover),
+    var(--background-modifier-hover)
+  );
+}
+
+/* Призрак перетаскиваемого названия — следует за курсором и событий не ловит, иначе
+   он перекрывал бы ячейку под собой при поиске цели (`elementFromPoint`). */
+.axonite-projects-gantt-nest-ghost {
+  position: fixed;
+  z-index: var(--layer-notice);
+  max-width: 240px;
+  padding: var(--size-2-1) var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background-color: var(--background-secondary);
+  box-shadow: var(--shadow-s);
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.axonite-projects-gantt-nest-ghost.is-invalid {
+  border-color: var(--color-red);
+  color: var(--text-muted);
+}
+
+/* Метка рассогласования в колонке названий: лента прокручивается вбок, и красный
+   хвост подложки бывает за экраном, а липкая ячейка названия — нет. */
+.axonite-projects-gantt-warn {
+  flex: 0 0 auto;
+  display: none;
+  align-items: center;
+  margin-right: var(--size-4-1);
+  color: var(--color-red);
+}
+
+.axonite-projects-gantt-warn.is-shown {
+  display: inline-flex;
+}
+
+.axonite-projects-gantt-warn .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
+/*
  * Зависимости стримов (`depends_on`): SVG-слой поверх дорожек и колбасок (после них в
  * DOM при том же z-index), прозрачный для указателя — колбаски под ним тянутся как
  * обычно. Стрелка выходит из правого края предшественника коротким отростком, со
@@ -1912,6 +2182,14 @@
   height: 100%;
   overflow: visible;
   pointer-events: none;
+  transition: opacity var(--axonite-gantt-fold) ease-in-out;
+}
+
+/* Стрелки нарисованы одним слоем на весь холст и за складывающейся секцией не
+   поспевают: на время анимации они гаснут, а по её окончании перерисовываются по
+   новым местам строк и проявляются обратно. */
+.axonite-projects-gantt-deps.is-folding {
+  opacity: 0;
 }
 
 .axonite-projects-gantt-dep {

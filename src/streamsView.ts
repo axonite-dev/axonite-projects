@@ -34,6 +34,12 @@ export interface StreamRow {
   /** Planned end day (`YYYY-MM-DD`, inclusive), or `null` when not scheduled. */
   end: string | null;
   /**
+   * Note basename of the stream this one is nested under (`parent`), unresolved, or
+   * `null` when it is top-level — the Gantt matches it against the project's other
+   * rows (`buildGanttTree`).
+   */
+  parent: string | null;
+  /**
    * Note basenames of the streams this one depends on (`depends_on`), unresolved —
    * the Gantt matches them against the project's other rows (`collectDependencies`).
    */
@@ -178,6 +184,7 @@ export function streamToRow(stream: Stream, kinds: KindDef[] = []): StreamRow {
     path: stream.path,
     start: stream.start ?? null,
     end: stream.end ?? null,
+    parent: stream.parent ?? null,
     dependsOn: [...stream.dependsOn],
     kindColor: resolveKindColor(def?.color),
     kindLabel: def ? def.label || null : (stream.kind ?? null),
