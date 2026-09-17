@@ -1907,6 +1907,33 @@
   color: var(--text-muted);
 }
 
+/* Черновая строка нового подстрима: ячейка имени — текстовое поле, полоса пустая.
+   Ячейка не открывает заметку и не начинает перетаскивание, поэтому без подсветки
+   наведения; `user-select` возвращается, его снимает весь чарт. */
+.axonite-projects-gantt-label.is-draft {
+  cursor: default;
+}
+
+.axonite-projects-gantt-label.is-draft:hover {
+  background-image: none;
+}
+
+.axonite-projects-gantt-draft-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 var(--size-4-1);
+  font-size: var(--font-ui-medium);
+  user-select: text;
+}
+
+.axonite-projects-gantt-label.is-busy .axonite-projects-gantt-draft-input {
+  opacity: 0.6;
+}
+
+.axonite-projects-gantt-track.is-draft {
+  pointer-events: none;
+}
+
 /*
  * Ручка ширины колонки названий: узкая полоска на правой границе колонки во всю
  * высоту грида. Абсолютная (ячейку грида не занимает), `left` выставляет JS при
@@ -1948,6 +1975,14 @@
   touch-action: none;
 }
 
+/* Внутри группы — у развёрнутого родителя и у всех детей, кроме последнего, —
+   разделитель строк приглушён: группа читается одним блоком, который снизу отрезает
+   обычная линия под последним ребёнком. */
+.axonite-projects-gantt-label.is-group-inner,
+.axonite-projects-gantt-track.is-group-inner {
+  border-bottom-color: color-mix(in srgb, var(--background-modifier-border-hover) 35%, transparent);
+}
+
 .axonite-projects-gantt-track.is-unscheduled {
   cursor: copy;
 }
@@ -1976,9 +2011,12 @@
  * «Колбаска» стрима: цвет — цвет статуса (`--axonite-gantt-bar-color` из JS), тело
  * полупрозрачное, левый край — плотная полоса. Тело тянется за курсором целиком,
  * ручки по краям меняют одну границу. `container-type` нужен, чтобы спрятать подпись
- * с датами на узкой колбаске (см. `@container` ниже).
+ * с датами на узкой колбаске (см. `@container` ниже). Рисуется через `--axonite-gantt-bar-tone`
+ * — сейчас это сам цвет статуса на обоих уровнях; уровни разделяет конверт родителя
+ * (ниже), а не тон полосы.
  */
 .axonite-projects-gantt-bar {
+  --axonite-gantt-bar-tone: var(--axonite-gantt-bar-color);
   position: absolute;
   top: calc((var(--axonite-gantt-row) - var(--axonite-gantt-bar-h)) / 2);
   display: flex;
@@ -1986,12 +2024,12 @@
   justify-content: center;
   box-sizing: border-box;
   height: var(--axonite-gantt-bar-h);
-  border: 1px solid color-mix(in srgb, var(--axonite-gantt-bar-color) 55%, transparent);
-  border-left: 3px solid var(--axonite-gantt-bar-color);
+  border: 1px solid color-mix(in srgb, var(--axonite-gantt-bar-tone) 55%, transparent);
+  border-left: 3px solid var(--axonite-gantt-bar-tone);
   border-radius: var(--radius-s);
   background-color: color-mix(
     in srgb,
-    var(--axonite-gantt-bar-color) 26%,
+    var(--axonite-gantt-bar-tone) 26%,
     var(--background-primary)
   );
   overflow: hidden;
@@ -2003,7 +2041,7 @@
 .axonite-projects-gantt-bar:hover {
   background-color: color-mix(
     in srgb,
-    var(--axonite-gantt-bar-color) 36%,
+    var(--axonite-gantt-bar-tone) 36%,
     var(--background-primary)
   );
 }
@@ -2057,37 +2095,37 @@
 }
 
 /*
- * Подложка родительского стрима: под его «колбаской», в зазоре до нижней границы
- * строки, размах дочерних стримов — общий пролёт тихим тоном, поверх него насечка на
- * каждого ребёнка цветом его статуса. Поэтому у свёрнутого родителя форма работы под
- * ним всё равно видна. Часть, вылезающая за окно родителя, красится цветом
- * предупреждения — тем же `--color-red`, которым рисуется нарушенная зависимость, так
- * что словарь предупреждений на странице один. Событий слой не ловит: под ним тянут
- * «колбаску» и протягивают сроки на пустой дорожке.
+ * Конверт развёрнутого родителя: полупрозрачный блок цвета его статуса, свисающий с
+ * «колбаски» на строки детей (`--axonite-gantt-envelope-rows` из JS), с той же плотной
+ * левой кромкой на всю высоту. Сама «колбаска» остаётся сверху обычной непрозрачной
+ * шапкой — за неё тянут, у неё ручки; конверт событий не ловит, чтобы не перекрывать
+ * дорожки детей (там протяжкой ставят сроки). Лежит в дорожке родителя перед
+ * «колбаской», дорожки детей ниже рисуются поверх него — их фон прозрачен.
  */
-.axonite-projects-gantt-rollup {
+.axonite-projects-gantt-envelope {
   position: absolute;
-  inset: 0;
+  top: calc((var(--axonite-gantt-row) - var(--axonite-gantt-bar-h)) / 2);
+  /* Ровно до низа строки последнего ребёнка: нижняя кромка конверта совпадает с
+     разделителем группы, а не добавляет к нему вторую линию. */
+  height: calc(
+    (var(--axonite-gantt-envelope-rows, 0) + 1) * var(--axonite-gantt-row) -
+      (var(--axonite-gantt-row) - var(--axonite-gantt-bar-h)) / 2
+  );
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  box-sizing: border-box;
+  border: 1px solid color-mix(in srgb, var(--axonite-gantt-bar-color) 28%, transparent);
+  border-left: 3px solid var(--axonite-gantt-bar-color);
+  border-radius: var(--radius-s);
+  background-color: color-mix(in srgb, var(--axonite-gantt-bar-color) 9%, transparent);
   pointer-events: none;
 }
 
-.axonite-projects-gantt-rollup > * {
-  position: absolute;
-  top: calc((var(--axonite-gantt-row) + var(--axonite-gantt-bar-h)) / 2 + 1px);
-  height: 4px;
-  border-radius: 2px;
-}
-
-.axonite-projects-gantt-rollup-span {
-  background-color: var(--background-modifier-border);
-}
-
-.axonite-projects-gantt-rollup-child {
-  background-color: color-mix(in srgb, var(--axonite-gantt-bar-color) 65%, transparent);
-}
-
-.axonite-projects-gantt-rollup-over {
-  background-color: var(--color-red);
+/* Шапка над конвертом срастается с ним: нижние углы прямые. */
+.axonite-projects-gantt-track:has(> .axonite-projects-gantt-envelope)
+  > .axonite-projects-gantt-bar {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
 }
 
 /*

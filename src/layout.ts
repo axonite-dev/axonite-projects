@@ -4,18 +4,35 @@
  * ```
  * <root>/<PROJECT>/<PROJECT>.md
  * <root>/<PROJECT>/Streams/<YYYY>/<MM>/<STREAM>/<STREAM>.md
+ * <root>/<PROJECT>/Streams/<YYYY>/<MM>/<PARENT>/Substreams/<STREAM>.md
  * ```
+ *
+ * The third form is a substream created from the Gantt: a flat note (no folder of its
+ * own) under the parent stream's folder, sharing the parent's `<YYYY>/<MM>`. It is a
+ * stream like any other — the nesting itself is the `parent` frontmatter, not the path.
  *
  * Paths passed in are relative to the root folder (the root prefix removed).
  */
 
 export type EntityLayout =
   | { kind: "project"; projectFolder: string }
-  | { kind: "stream"; projectFolder: string; year: string; month: string; streamFolder: string }
+  | {
+      kind: "stream";
+      projectFolder: string;
+      year: string;
+      month: string;
+      /** The stream's own folder name, or its note basename for a substream. */
+      streamFolder: string;
+      /** Folder name of the parent stream when the note is a substream (third form). */
+      parentFolder?: string;
+    }
   | { kind: "other" };
 
 const YEAR = /^\d{4}$/;
 const MONTH = /^\d{2}$/;
+
+/** Folder inside a stream's folder that holds the substreams created from the Gantt. */
+export const SUBSTREAMS_DIR = "Substreams";
 
 /** `true` when `base` is the note file (`<base>.md`) named after `folder`. */
 function isFolderNote(folder: string, fileName: string): boolean {
@@ -48,6 +65,27 @@ export function classifyEntityPath(rootRelativePath: string): EntityLayout {
       year: segments[2],
       month: segments[3],
       streamFolder: segments[4],
+    };
+  }
+
+  // <PROJECT>/Streams/<YYYY>/<MM>/<PARENT>/Substreams/<STREAM>.md
+  if (
+    segments.length === 7 &&
+    segments[1] === "Streams" &&
+    YEAR.test(segments[2]) &&
+    MONTH.test(segments[3]) &&
+    segments[4].length > 0 &&
+    segments[5] === SUBSTREAMS_DIR &&
+    /\.md$/.test(segments[6]) &&
+    segments[6].length > 3
+  ) {
+    return {
+      kind: "stream",
+      projectFolder: segments[0],
+      year: segments[2],
+      month: segments[3],
+      streamFolder: segments[6].slice(0, -3),
+      parentFolder: segments[4],
     };
   }
 
@@ -105,4 +143,20 @@ export function buildStreamPaths(
 ): FolderNote {
   const dir = `${root}/${projectFolder}/Streams/${year}/${month}/${streamFolder}`;
   return { folder: dir, notePath: `${dir}/${streamFolder}.md` };
+}
+
+/**
+ * `<root>/<project>/Streams/<YYYY>/<MM>/<parent>/Substreams/` and the flat `<name>.md`
+ * note of a substream in it (the folder is shared by the parent's substreams).
+ */
+export function buildSubstreamPath(
+  root: string,
+  projectFolder: string,
+  year: string,
+  month: string,
+  parentFolder: string,
+  name: string,
+): FolderNote {
+  const dir = `${root}/${projectFolder}/Streams/${year}/${month}/${parentFolder}/${SUBSTREAMS_DIR}`;
+  return { folder: dir, notePath: `${dir}/${name}.md` };
 }

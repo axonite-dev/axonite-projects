@@ -11,6 +11,7 @@ import { formatDateTime, formatLogTimestamp, pad2, parseLogTimestamp } from "@/d
 import {
   buildProjectPaths,
   buildStreamPaths,
+  buildSubstreamPath,
   classifyEntityPath,
   projectFolderOf,
   sanitizePathName,
@@ -36,6 +37,7 @@ import {
   serializeStreamNote,
   Stream,
   StreamDates,
+  streamWikilink,
 } from "@/model";
 
 /** Thrown when the configured root folder does not exist in the vault. */
@@ -236,6 +238,7 @@ export class ProjectsRepository {
     projects.sort((a, b) => a.name.localeCompare(b.name));
     for (const project of projects) {
       project.streams.sort((a, b) => b.created.localeCompare(a.created));
+      this.resolveStreamLinks(project);
     }
 
     return { projects, orphanStreams };
@@ -264,14 +267,58 @@ export class ProjectsRepository {
    * `<root>/<project>/Streams/<YYYY>/<MM>/<title>/<title>.md`, where `<YYYY>/<MM>`
    * come from today's date and are fixed thereafter.
    *
-   * @throws {EntityCreateError} on an unusable title or a folder collision.
+   * With `parent`, creates a **substream** instead: a flat note at
+   * `<parent folder>/Substreams/<title>.md` (the parent's `<YYYY>/<MM>`), nested via
+   * `parent` frontmatter and inheriting the parent's `kind`, `priority` and `period`.
+   * No dates, status `backlog`. One level only: a parent that is itself a substream
+   * is refused.
+   *
+   * @throws {EntityCreateError} on an unusable title, a collision, or a nested parent.
    */
-  async createStream(project: Project, title: string): Promise<TFile> {
+  async createStream(project: Project, title: string, parent?: Stream): Promise<TFile> {
     const root = this.requireRoot();
     const folder = this.toFolderName(title);
 
     const now = new Date();
     const created = formatDateTime(now);
+
+    if (parent) {
+      const relative = toRootRelative(root, parent.path);
+      const layout = relative === null ? null : classifyEntityPath(relative);
+      const parentFile = this.app.vault.getAbstractFileByPath(parent.path);
+      if (!layout || layout.kind !== "stream" || !(parentFile instanceof TFile)) {
+        throw new EntityCreateError("Родительский стрим не найден.");
+      }
+      if (layout.parentFolder !== undefined) {
+        throw new EntityCreateError("Подстрим нельзя вложить в подстрим.");
+      }
+      const { folder: dir, notePath } = buildSubstreamPath(
+        root,
+        project.folder,
+        layout.year,
+        layout.month,
+        layout.streamFolder,
+        folder,
+      );
+      if (this.app.vault.getAbstractFileByPath(notePath)) {
+        throw new EntityCreateError(`Подстрим «${folder}» у этого стрима уже существует.`);
+      }
+      await this.ensureFolder(dir);
+      const content = serializeStreamNote({
+        title: title.trim(),
+        project: projectWikilink(project.folder, project.name),
+        status: "backlog",
+        priority: parent.priority,
+        created,
+        updated: created,
+        period: parent.period,
+        kind: parent.kind,
+        parent: this.streamLink(parentFile, notePath),
+        dependsOn: [],
+      });
+      return this.app.vault.create(notePath, content);
+    }
+
     const year = now.getFullYear().toString();
     const month = pad2(now.getMonth() + 1);
 
@@ -329,30 +376,53 @@ export class ProjectsRepository {
   }
 
   /**
-   * Writes a stream's `depends_on:` — the wikilinks of the streams it depends on
-   * (see `streamWikilink`) — replacing whatever was there, or removes the field
-   * when `links` is empty. Like priority and kind, a plain frontmatter write with no
-   * change-log entry or `updated` bump: the dependency is a planning relation, not
-   * progress on the stream.
+   * Writes a stream's `depends_on:` — wikilinks to `targets` (see {@link streamLink})
+   * followed by `keepRaw`, the entries that resolved to nothing and are preserved
+   * verbatim — replacing whatever was there, or removes the field when both are
+   * empty. Like priority and kind, a plain frontmatter write with no change-log entry
+   * or `updated` bump: the dependency is a planning relation, not progress on the stream.
    */
-  async setStreamDependencies(file: TFile, links: readonly string[]): Promise<void> {
+  async setStreamDependencies(
+    file: TFile,
+    targets: readonly TFile[],
+    keepRaw: readonly string[] = [],
+  ): Promise<void> {
+    const links = [
+      ...targets.map((target) => this.streamLink(target, file.path)),
+      ...keepRaw.map((raw) => `[[${raw}]]`),
+    ];
     await this.app.fileManager.processFrontMatter(file, (fm) => {
       if (links.length === 0) delete fm.depends_on;
-      else fm.depends_on = [...links];
+      else fm.depends_on = links;
     });
   }
 
   /**
-   * Writes a stream's `parent:` — the wikilink of the stream it is nested under (see
-   * `streamWikilink`) — or removes the field when `link` is `null` (back to
-   * top-level). Like dependencies, a plain frontmatter write with no change-log entry
-   * or `updated` bump: nesting is a planning relation, not progress on the stream.
+   * Writes a stream's `parent:` — a wikilink to `target`, the stream it is nested
+   * under (see {@link streamLink}) — or removes the field when `target` is `null`
+   * (back to top-level). Like dependencies, a plain frontmatter write with no
+   * change-log entry or `updated` bump: nesting is a planning relation, not progress
+   * on the stream.
    */
-  async setStreamParent(file: TFile, link: string | null): Promise<void> {
+  async setStreamParent(file: TFile, target: TFile | null): Promise<void> {
+    const link = target === null ? null : this.streamLink(target, file.path);
     await this.app.fileManager.processFrontMatter(file, (fm) => {
       if (link === null) delete fm.parent;
       else fm.parent = link;
     });
+  }
+
+  /**
+   * The wikilink a note at `sourcePath` stores to point at the stream note `target`:
+   * the shortest link text Obsidian resolves to it unambiguously from there (so two
+   * streams sharing a basename get path-qualified links), aliased with the stream's
+   * title when that differs.
+   */
+  private streamLink(target: TFile, sourcePath: string): string {
+    const title =
+      parseStreamFrontmatter(this.app.metadataCache.getFileCache(target)?.frontmatter)?.title ??
+      target.basename;
+    return streamWikilink(this.app.metadataCache.fileToLinktext(target, sourcePath), title);
   }
 
   /**
@@ -583,6 +653,33 @@ export class ProjectsRepository {
       folder: layout.streamFolder,
       year: layout.year,
       month: layout.month,
+      parentPath: null,
+      dependsOnPaths: [],
+      danglingDependsOn: [],
     };
+  }
+
+  /**
+   * Resolves every stream's `parent` / `depends_on` linkpaths within `project` the way
+   * Obsidian resolves a link written in that note (`getFirstLinkpathDest` from the
+   * stream's own path), accepting only another stream note of the same project. What
+   * does not resolve is kept as-is in `danglingDependsOn` so a rewrite preserves it.
+   */
+  private resolveStreamLinks(project: Project): void {
+    const paths = new Set(project.streams.map((stream) => stream.path));
+    const resolve = (linkpath: string, from: Stream): string | null => {
+      const target = this.app.metadataCache.getFirstLinkpathDest(linkpath, from.path);
+      return target && paths.has(target.path) && target.path !== from.path ? target.path : null;
+    };
+    for (const stream of project.streams) {
+      stream.parentPath = stream.parent ? resolve(stream.parent, stream) : null;
+      stream.dependsOnPaths = [];
+      stream.danglingDependsOn = [];
+      for (const raw of stream.dependsOn) {
+        const path = resolve(raw, stream);
+        if (path === null) stream.danglingDependsOn.push(raw);
+        else if (!stream.dependsOnPaths.includes(path)) stream.dependsOnPaths.push(path);
+      }
+    }
   }
 }

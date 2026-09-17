@@ -382,18 +382,17 @@ export interface GanttDependency {
 }
 
 /**
- * Resolves the rows' `depends_on` basenames to dependencies between the rows of one
- * project. An entry naming a stream outside `rows` (a typo, a deleted stream) or the
- * stream itself is dropped, so the chart never draws a dangling arrow.
+ * Turns the rows' resolved `depends_on` paths into dependencies between the rows of
+ * one project. An entry naming a stream outside `rows` (filtered away by the caller,
+ * gone since the rows were read) or the stream itself is dropped, so the chart never
+ * draws a dangling arrow.
  */
 export function collectDependencies(rows: readonly StreamRow[]): GanttDependency[] {
-  const byName = new Map<string, string>();
-  for (const row of rows) byName.set(noteBasename(row.path), row.path);
+  const known = new Set(rows.map((row) => row.path));
   const deps: GanttDependency[] = [];
   for (const row of rows) {
-    for (const name of row.dependsOn) {
-      const from = byName.get(name);
-      if (from === undefined || from === row.path) continue;
+    for (const from of row.dependsOn) {
+      if (from === row.path || !known.has(from)) continue;
       deps.push({ from, to: row.path });
     }
   }
@@ -544,10 +543,9 @@ export function pushSuccessorsOfMany(
 
 /**
  * One level of nesting between the streams of a project: which stream sits under
- * which. Built from the rows' `parent` basenames the way {@link collectDependencies}
- * builds the dependency edges — a link naming a stream outside the project (a typo, a
- * deleted stream) or the stream itself is dropped, so the chart never draws a dangling
- * branch.
+ * which. Built from the rows' resolved `parent` paths the way {@link collectDependencies}
+ * builds the dependency edges — a link naming a stream outside `rows` or the stream
+ * itself is dropped, so the chart never draws a dangling branch.
  *
  * The hierarchy is kept **exactly one level deep** by a single rule: *a stream that is
  * somebody's parent stays a root, whatever its own `parent` says*. The frontmatter is
@@ -566,17 +564,14 @@ export interface GanttTree {
   roots: string[];
 }
 
-/** Resolves the rows' `parent` basenames into the project's nesting (see {@link GanttTree}). */
+/** Turns the rows' resolved `parent` paths into the project's nesting (see {@link GanttTree}). */
 export function buildGanttTree(rows: readonly StreamRow[]): GanttTree {
-  const byName = new Map<string, string>();
-  for (const row of rows) byName.set(noteBasename(row.path), row.path);
+  const known = new Set(rows.map((row) => row.path));
 
   const declared = new Map<string, string>();
   for (const row of rows) {
-    if (row.parent === null) continue;
-    const parent = byName.get(row.parent);
-    if (parent === undefined || parent === row.path) continue;
-    declared.set(row.path, parent);
+    if (row.parent === null || row.parent === row.path || !known.has(row.parent)) continue;
+    declared.set(row.path, row.parent);
   }
   // The one-level rule: anything pointed at is a parent, and a parent's own link goes
   // unused. What survives can neither nest deeper nor close a cycle.
@@ -654,7 +649,7 @@ function emitSubtree(
   const children = forest.childrenOf.get(root.path) ?? [];
   // A fold key left from a stream that has since lost its children folds nothing, so
   // the row shows no chevron rather than a control that does nothing.
-  const folded = children.length > 0 && collapsed.has(noteBasename(root.path));
+  const folded = children.length > 0 && collapsed.has(root.path);
   out.push({
     row: root,
     depth: 0,
@@ -677,7 +672,7 @@ function emitSubtree(
 /**
  * Display order of a nested chart: the roots in {@link sortGanttRows} order, each
  * followed by its children, and the children of a folded parent left out. `collapsed`
- * holds the **note basenames** of the folded parents.
+ * holds the **vault paths** of the folded parents.
  */
 export function flattenGanttTree(
   rows: readonly StreamRow[],
@@ -731,16 +726,45 @@ export function groupGanttTreeByPriority(
 
 /**
  * Resolves an untrusted value (a persisted state) to the folded parents, dropping junk
- * entries. The keys are **note basenames** — the identity `parent` and `depends_on`
- * already use, and the one that survives a note moving between month folders. A key
- * naming no current stream is kept rather than dropped, so a fold outlives a stream
- * being filtered away (and a rename stays recoverable by renaming back).
+ * entries. The keys are **vault paths** of the parents' notes — the identity every
+ * other Gantt structure uses. A key naming no current stream is kept rather than
+ * dropped, so a fold outlives a stream being filtered away (and a rename or a move
+ * stays recoverable by undoing it). A key from before paths were the identity — a
+ * bare note basename, no `/` — is rewritten by {@link migrateCollapsedParents} once
+ * the rows are known.
  */
 export function sanitizeCollapsedParents(raw: unknown): string[] {
   const keys = Array.isArray(raw)
     ? raw.filter((key): key is string => typeof key === "string")
     : [];
   return [...new Set(keys)];
+}
+
+/**
+ * Rewrites legacy fold keys — note basenames, from before the vault path became the
+ * identity — to the paths of the rows carrying that basename. A path key (anything
+ * with a `/`) passes through; a basename matching several rows folds all of them,
+ * which is the most a basename could ever have meant; one matching nothing is kept
+ * untouched, the same policy {@link sanitizeCollapsedParents} applies to unknown keys.
+ */
+export function migrateCollapsedParents(
+  keys: readonly string[],
+  rows: readonly StreamRow[],
+): string[] {
+  const out: string[] = [];
+  const push = (key: string): void => {
+    if (!out.includes(key)) out.push(key);
+  };
+  for (const key of keys) {
+    if (key.includes("/")) {
+      push(key);
+      continue;
+    }
+    const matches = rows.filter((row) => noteBasename(row.path) === key);
+    if (matches.length === 0) push(key);
+    else for (const row of matches) push(row.path);
+  }
+  return out;
 }
 
 /** Folds a parent's children away, or brings them back when they are folded. */

@@ -86,19 +86,19 @@ export interface StreamFrontmatter {
   /** Planned end date, `YYYY-MM-DD`, inclusive. Optional (see `start`). */
   end?: string;
   /**
-   * The stream this one is nested under, as the **basename** of its note — the
-   * `parent` frontmatter wikilink (`[[STREAM_NAME]]` / `[[STREAM_NAME|Title]]`) with
-   * alias and folder path stripped. Absent for a top-level stream. Resolved against
-   * the streams of the same project by the Gantt (see `buildGanttTree`), which also
-   * keeps the hierarchy exactly one level deep, whatever the notes say.
+   * The stream this one is nested under, as the raw **linkpath** of the `parent`
+   * frontmatter wikilink (`[[STREAM_NAME]]`, `[[path/STREAM_NAME|Title]]`) with the
+   * alias stripped and the path kept — the repository resolves it the way Obsidian
+   * resolves a link written in this note (see `Stream.parentPath`). Absent for a
+   * top-level stream. The Gantt keeps the hierarchy exactly one level deep, whatever
+   * the notes say (see `buildGanttTree`).
    */
   parent?: string;
   /**
    * Streams this one depends on (finish-to-start: it may start only after they
-   * end), as the **basenames** of their notes — the `depends_on` frontmatter list
-   * of wikilinks (`[[STREAM_NAME]]` / `[[STREAM_NAME|Title]]`) with alias and folder
-   * path stripped. Always an array in the parsed shape; empty when absent. Resolved
-   * to streams of the same project by the Gantt (see `collectDependencies`).
+   * end), as the raw **linkpaths** of the `depends_on` frontmatter wikilinks with the
+   * alias stripped and the path kept (see `parent`). Always an array in the parsed
+   * shape; empty when absent. Resolved by the repository (see `Stream.dependsOnPaths`).
    */
   dependsOn: string[];
 }
@@ -122,6 +122,24 @@ export interface Stream extends StreamFrontmatter {
   year: string;
   /** Month segment (zero-padded) of the `Streams/<YYYY>/<MM>/` layout. */
   month: string;
+  /**
+   * Vault path of the stream the `parent` link resolves to — a stream note of the
+   * same project other than this one — or `null`. Filled by the repository, which
+   * resolves the link from this note like Obsidian would, so a duplicate basename
+   * under another parent is no ambiguity.
+   */
+  parentPath: string | null;
+  /**
+   * Vault paths the `depends_on` links resolve to (same rules as `parentPath`),
+   * without duplicates. Filled by the repository.
+   */
+  dependsOnPaths: string[];
+  /**
+   * The raw `depends_on` entries that resolved to nothing usable (a typo, a deleted
+   * stream, a note outside the project). Kept so a rewrite of the list preserves
+   * them for the user to fix by hand.
+   */
+  danglingDependsOn: string[];
 }
 
 /** The full hierarchy returned by the repository. */
@@ -203,9 +221,9 @@ function parseStreamPriority(value: unknown): StreamPriority {
  * Resolves a frontmatter note reference to the linked note's basename. The value
  * may be an Obsidian wikilink (`[[Note]]`, `[[path/Note|Alias]]`) or a bare name;
  * either way the alias, the folder path and a `.md` suffix are stripped. A bare
- * name is returned unchanged. Used for a stream's `project` (matched by
- * {@link buildTree} against a project's name/folder) and for its `depends_on`
- * entries (matched by the Gantt against sibling streams' note basenames).
+ * name is returned unchanged. Used for a stream's `project` only (matched by
+ * {@link buildTree} against a project's name/folder); stream-to-stream links keep
+ * their path — see {@link linkpathOf}.
  */
 export function resolveNoteRef(value: string): string {
   const wikilink = /^\[\[(.+)\]\]$/.exec(value.trim());
@@ -215,9 +233,22 @@ export function resolveNoteRef(value: string): string {
 }
 
 /**
- * Parses a stream's `depends_on:` frontmatter into note basenames (see
- * {@link resolveNoteRef}). Accepts a list or a single scalar; anything that is not
- * a non-empty string is skipped and duplicates are dropped, so a hand-edited list
+ * The linkpath of a frontmatter note reference: the wikilink brackets, the display
+ * alias (`|…`) and the subpath (`#heading`, `^block`) are stripped, the folder path
+ * and any `.md` are **kept** — that is what Obsidian's own link resolution takes
+ * (`metadataCache.getFirstLinkpathDest`), so a path-qualified link to one of two
+ * same-named notes stays unambiguous. A bare name is returned unchanged.
+ */
+export function linkpathOf(value: string): string {
+  const wikilink = /^\[\[(.+)\]\]$/.exec(value.trim());
+  const inner = wikilink ? wikilink[1] : value;
+  return inner.split("|")[0].split("#")[0].trim();
+}
+
+/**
+ * Parses a stream's `depends_on:` frontmatter into raw linkpaths (see
+ * {@link linkpathOf}). Accepts a list or a single scalar; anything that is not a
+ * non-empty string is skipped and duplicates are dropped, so a hand-edited list
  * degrades gracefully. A missing field reads as "no dependencies".
  */
 function parseDependsOn(value: unknown): string[] {
@@ -226,17 +257,17 @@ function parseDependsOn(value: unknown): string[] {
   for (const item of items) {
     const text = asTrimmedString(item);
     if (!text) continue;
-    const name = resolveNoteRef(text);
+    const name = linkpathOf(text);
     if (name.length > 0 && !names.includes(name)) names.push(name);
   }
   return names;
 }
 
 /**
- * Parses a stream's `parent:` frontmatter into a note basename (see
- * {@link resolveNoteRef}). A stream has at most one parent, so a scalar is the
- * expected shape; a hand-edited list degrades to its first usable entry rather than
- * being thrown away. Anything else — a missing field, an empty string — reads as
+ * Parses a stream's `parent:` frontmatter into a raw linkpath (see
+ * {@link linkpathOf}). A stream has at most one parent, so a scalar is the expected
+ * shape; a hand-edited list degrades to its first usable entry rather than being
+ * thrown away. Anything else — a missing field, an empty string — reads as
  * "top-level".
  */
 function parseParent(value: unknown): string | undefined {
@@ -244,19 +275,21 @@ function parseParent(value: unknown): string | undefined {
   for (const item of items) {
     const text = asTrimmedString(item);
     if (!text) continue;
-    const name = resolveNoteRef(text);
+    const name = linkpathOf(text);
     if (name.length > 0) return name;
   }
   return undefined;
 }
 
 /**
- * Builds the wikilink stored in a `depends_on` entry, pointing at a stream's note
- * (basename = its folder name, `STREAM_NAME`). When the human-readable `title`
- * differs from the path-safe name, it is kept as the link's display alias.
+ * Builds the wikilink stored in a `parent` / `depends_on` entry. `linktext` is what
+ * `metadataCache.fileToLinktext` returns for the target note — the shortest text that
+ * resolves to it unambiguously from the writing note, so two streams sharing a
+ * basename get path-qualified links. When the human-readable `title` differs from
+ * it, the title is kept as the link's display alias.
  */
-export function streamWikilink(basename: string, title: string): string {
-  return basename === title ? `[[${basename}]]` : `[[${basename}|${title}]]`;
+export function streamWikilink(linktext: string, title: string): string {
+  return linktext === title ? `[[${linktext}]]` : `[[${linktext}|${title}]]`;
 }
 
 /** Basename of a note's vault path: the file name without its folder and `.md`. */
@@ -1088,6 +1121,8 @@ export function serializeStreamNote(fm: StreamFrontmatter): string {
     `created: ${fm.created}`,
     `updated: ${fm.updated}`,
     `period:${fm.period ? ` ${yamlScalar(fm.period)}` : ""}`,
+    ...(fm.kind ? [`kind: ${yamlScalar(fm.kind)}`] : []),
+    ...(fm.parent ? [`parent: ${yamlScalar(fm.parent)}`] : []),
     "---",
   ];
   const body = STREAM_SECTIONS.filter((heading) =>

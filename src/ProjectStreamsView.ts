@@ -8,6 +8,7 @@ import {
   WorkspaceLeaf,
 } from "obsidian";
 import { openProjectReportTab, PROJECT_REPORT_ICON } from "@/ProjectReportView";
+import { buildGanttTree } from "@/gantt";
 import { openProjectGanttTab, projectGanttIcon } from "@/ProjectGanttView";
 import { PROJECT_BASE_ICON, projectIconId, renderProjectIcon } from "@/projectIcon";
 import { ProjectsRepository } from "@/repository";
@@ -275,7 +276,12 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
       return { rows: null };
     }
     this.notePath = project.path;
-    return { rows: project.streams.map((stream) => streamToRow(stream, project.kinds)) };
+    // Nested streams live on the Gantt (and in the report); the table lists roots only,
+    // by the same one-level rule the chart applies — a stream somebody points at stays a
+    // root, so the two never disagree about who is a child.
+    const rows = project.streams.map((stream) => streamToRow(stream, project.kinds));
+    const { parentOf } = buildGanttTree(rows);
+    return { rows: rows.filter((row) => !parentOf.has(row.path)) };
   }
 }
 

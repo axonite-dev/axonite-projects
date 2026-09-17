@@ -34,16 +34,23 @@ export interface StreamRow {
   /** Planned end day (`YYYY-MM-DD`, inclusive), or `null` when not scheduled. */
   end: string | null;
   /**
-   * Note basename of the stream this one is nested under (`parent`), unresolved, or
-   * `null` when it is top-level — the Gantt matches it against the project's other
-   * rows (`buildGanttTree`).
+   * Vault path of the stream this one is nested under (`parent`, resolved by the
+   * repository to a stream of the same project), or `null` when it is top-level or
+   * the link resolves to nothing usable. The Gantt builds the tree from it
+   * (`buildGanttTree`).
    */
   parent: string | null;
   /**
-   * Note basenames of the streams this one depends on (`depends_on`), unresolved —
-   * the Gantt matches them against the project's other rows (`collectDependencies`).
+   * Vault paths of the streams this one depends on (`depends_on`, resolved by the
+   * repository to streams of the same project) — the Gantt draws the arrows from them
+   * (`collectDependencies`).
    */
   dependsOn: string[];
+  /**
+   * Raw `depends_on` entries that resolved to nothing usable, preserved verbatim when
+   * the Gantt rewrites the list.
+   */
+  danglingDependsOn: string[];
   /**
    * Resolved kind stripe color (CSS) for the table's left stripe — grey when the
    * stream has no kind or one the parent project does not declare.
@@ -184,8 +191,9 @@ export function streamToRow(stream: Stream, kinds: KindDef[] = []): StreamRow {
     path: stream.path,
     start: stream.start ?? null,
     end: stream.end ?? null,
-    parent: stream.parent ?? null,
-    dependsOn: [...stream.dependsOn],
+    parent: stream.parentPath,
+    dependsOn: [...stream.dependsOnPaths],
+    danglingDependsOn: [...stream.danglingDependsOn],
     kindColor: resolveKindColor(def?.color),
     kindLabel: def ? def.label || null : (stream.kind ?? null),
   };

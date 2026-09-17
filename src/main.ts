@@ -283,8 +283,10 @@ export default class AxoniteProjectsPlugin extends Plugin {
           this.ganttStateStore,
           registerHost,
           (path, dates) => this.changeStreamDates(path, dates),
-          (path, links) => this.changeStreamDependencies(path, links),
-          (path, link) => this.changeStreamParent(path, link),
+          (path, predecessors, keepRaw) =>
+            this.changeStreamDependencies(path, predecessors, keepRaw),
+          (path, parentPath) => this.changeStreamParent(path, parentPath),
+          (parentPath, title) => this.createSubstream(parentPath, title),
         ),
     );
     // Вкладки проектов, открытые в прошлой сессии, восстанавливаются сами: Obsidian
@@ -562,6 +564,31 @@ export default class AxoniteProjectsPlugin extends Plugin {
   }
 
   /** Creates a stream and opens its note. Returns `false` on a reported error. */
+  /**
+   * Creates a substream of the stream at `parentPath` (the Gantt's inline draft row).
+   * Unlike {@link createStream} it neither opens the note nor announces it: the chart
+   * draws the new row in the draft's place and flashes it. Resolves to the note's path,
+   * or `null` after reporting the failure.
+   */
+  private async createSubstream(parentPath: string, title: string): Promise<string | null> {
+    try {
+      const { projects } = this.repository.buildTree();
+      const project = projects.find((candidate) =>
+        candidate.streams.some((stream) => stream.path === parentPath),
+      );
+      const parent = project?.streams.find((stream) => stream.path === parentPath);
+      if (!project || !parent) {
+        new Notice("Axonite Projects: родительский стрим не найден.");
+        return null;
+      }
+      const file = await this.repository.createStream(project, title, parent);
+      return file.path;
+    } catch (error) {
+      this.reportCreateError(error, "подстрим");
+      return null;
+    }
+  }
+
   private async createStream(project: Project, title: string): Promise<boolean> {
     try {
       const file = await this.repository.createStream(project, title);
@@ -662,17 +689,26 @@ export default class AxoniteProjectsPlugin extends Plugin {
   }
 
   /**
-   * Writes a stream's `depends_on` wikilinks (an empty list clears the field). A plain
-   * frontmatter write, like priority and kind — no change-log entry. Addressed by path.
+   * Writes a stream's `depends_on`: links to the streams at `predecessors` plus the
+   * `keepRaw` entries preserved verbatim (both empty clears the field). A plain
+   * frontmatter write, like priority and kind — no change-log entry. Addressed by path;
+   * a predecessor whose note is gone is skipped.
    */
-  private async changeStreamDependencies(path: string, links: string[]): Promise<boolean> {
+  private async changeStreamDependencies(
+    path: string,
+    predecessors: string[],
+    keepRaw: string[],
+  ): Promise<boolean> {
     const file = this.app.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile)) {
       new Notice("Axonite Projects: заметка стрима не найдена.");
       return false;
     }
+    const targets = predecessors
+      .map((other) => this.app.vault.getAbstractFileByPath(other))
+      .filter((other): other is TFile => other instanceof TFile);
     try {
-      await this.repository.setStreamDependencies(file, links);
+      await this.repository.setStreamDependencies(file, targets, keepRaw);
       return true;
     } catch (error) {
       console.error("Axonite Projects: не удалось изменить зависимости", error);
@@ -682,17 +718,19 @@ export default class AxoniteProjectsPlugin extends Plugin {
   }
 
   /**
-   * Writes a stream's `parent` wikilink, or clears the field when `link` is `null`. A
-   * plain frontmatter write, like the dependencies — no change-log entry. Addressed by path.
+   * Writes a stream's `parent` as a link to the stream at `parentPath`, or clears the
+   * field when it is `null`. A plain frontmatter write, like the dependencies — no
+   * change-log entry. Addressed by path.
    */
-  private async changeStreamParent(path: string, link: string | null): Promise<boolean> {
+  private async changeStreamParent(path: string, parentPath: string | null): Promise<boolean> {
     const file = this.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile)) {
+    const target = parentPath === null ? null : this.app.vault.getAbstractFileByPath(parentPath);
+    if (!(file instanceof TFile) || (parentPath !== null && !(target instanceof TFile))) {
       new Notice("Axonite Projects: заметка стрима не найдена.");
       return false;
     }
     try {
-      await this.repository.setStreamParent(file, link);
+      await this.repository.setStreamParent(file, target instanceof TFile ? target : null);
       return true;
     } catch (error) {
       console.error("Axonite Projects: не удалось изменить вложенность", error);

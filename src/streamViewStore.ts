@@ -113,7 +113,8 @@ export interface GanttViewState {
   groupBy: GanttGrouping;
   collapsed: GanttCollapsedSections;
   /**
-   * Note basenames of the parents whose children are folded away. A field of its own
+   * Vault paths of the parents whose children are folded away (a fold therefore does
+   * not survive the note moving to another folder). A field of its own
    * rather than a second {@link GanttCollapsedSections}: that one is dropped whenever
    * the grouping changes, because another grouping cuts different sections — but
    * nesting is the same tree under every grouping, so these folds have to survive it.
