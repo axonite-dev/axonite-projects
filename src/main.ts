@@ -11,6 +11,7 @@ import {
   LogEntryError,
   ProjectsRepository,
   RootFolderMissingError,
+  StreamRenameResult,
 } from "@/repository";
 import { projectFolderOf, toRootRelative } from "@/layout";
 import {
@@ -287,6 +288,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
             this.changeStreamDependencies(path, predecessors, keepRaw),
           (path, parentPath) => this.changeStreamParent(path, parentPath),
           (parentPath, title) => this.createSubstream(parentPath, title),
+          (path, title) => this.renameStream(path, title),
         ),
     );
     // Вкладки проектов, открытые в прошлой сессии, восстанавливаются сами: Obsidian
@@ -585,6 +587,29 @@ export default class AxoniteProjectsPlugin extends Plugin {
       return file.path;
     } catch (error) {
       this.reportCreateError(error, "подстрим");
+      return null;
+    }
+  }
+
+  private async renameStream(path: string, title: string): Promise<StreamRenameResult | null> {
+    try {
+      const { projects } = this.repository.buildTree();
+      const project = projects.find((candidate) =>
+        candidate.streams.some((stream) => stream.path === path),
+      );
+      const stream = project?.streams.find((candidate) => candidate.path === path);
+      if (!project || !stream) {
+        new Notice("Axonite Projects: заметка стрима не найдена.");
+        return null;
+      }
+      return await this.repository.renameStream(project, stream, title);
+    } catch (error) {
+      if (error instanceof EntityCreateError || error instanceof RootFolderMissingError) {
+        new Notice(`Axonite Projects: ${error.message}`);
+        return null;
+      }
+      console.error("Axonite Projects: не удалось переименовать стрим", error);
+      new Notice("Axonite Projects: не удалось переименовать стрим. Подробности в консоли.");
       return null;
     }
   }

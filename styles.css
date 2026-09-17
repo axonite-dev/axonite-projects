@@ -1934,6 +1934,16 @@
   pointer-events: none;
 }
 
+/* Строка в режиме переименования: на месте названия — то же поле, что у черновика;
+   бар остаётся живым, поэтому трек не трогаем. */
+.axonite-projects-gantt-label.is-renaming {
+  cursor: default;
+}
+
+.axonite-projects-gantt-label.is-renaming:hover {
+  background-image: none;
+}
+
 /*
  * Ручка ширины колонки названий: узкая полоска на правой границе колонки во всю
  * высоту грида. Абсолютная (ячейку грида не занимает), `left` выставляет JS при

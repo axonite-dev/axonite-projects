@@ -42,6 +42,7 @@ import {
   monthSegments,
   pushSuccessorsOfMany,
   rebaseCollapsedSections,
+  remapRenamedPaths,
   sanitizeLabelWidth,
   SubtreeShift,
   todayDayIndex,
@@ -51,7 +52,7 @@ import {
 } from "@/gantt";
 import { projectGanttIcon } from "@/ganttIcon";
 import { projectIconId } from "@/projectIcon";
-import { ProjectsRepository, RootFolderMissingError } from "@/repository";
+import { ProjectsRepository, RootFolderMissingError, StreamRenameResult } from "@/repository";
 import {
   STREAM_PRIORITY_COLORS,
   STREAM_PRIORITY_ICONS,
@@ -191,6 +192,25 @@ interface GanttDraft {
   timer: number | null;
 }
 
+/** The name cell turned into a text field for a rename (see `ProjectGanttView.beginRename`). */
+interface GanttRename {
+  /**
+   * `editing` while the name is typed; `committing` while the notes are being written;
+   * `awaiting` once they are, until the redraw that has the row under its new path.
+   */
+  phase: "editing" | "committing" | "awaiting";
+  /** Path of the stream being renamed (as of the row drawn). */
+  path: string;
+  label: HTMLElement;
+  /** The title span the field stands in for; shown again on cancel. */
+  titleSpan: HTMLElement;
+  input: HTMLInputElement;
+  /** The note's path after the move while `awaiting`. */
+  awaitingPath: string | null;
+  /** The give-up timer while `awaiting`. */
+  timer: number | null;
+}
+
 interface RowEls {
   label: HTMLElement;
   track: HTMLElement;
@@ -285,6 +305,11 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    * forgets it, since emptying the scroller takes its row away.
    */
   private draft: GanttDraft | null = null;
+  /**
+   * The row whose name is being edited in place, or `null`. Holds a redraw the way the
+   * draft does; `renderChart` forgets it too, since the redraw rebuilds the cell.
+   */
+  private rename: GanttRename | null = null;
   /** Every row of the project (before the filter), as of the last render. */
   private allRows: StreamRow[] = [];
   /** {@link allRows} by path — the envelope and the overflow marker resolve children through it. */
@@ -337,6 +362,15 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
      * the new note's path, or `null` once the plugin has reported the failure to the user.
      */
     private readonly createSubstream: (parentPath: string, title: string) => Promise<string | null>,
+    /**
+     * Renames the stream at `path` to `title` — note, folder and frontmatter, links
+     * included; resolves to where things moved, or `null` once the plugin has reported
+     * the failure to the user.
+     */
+    private readonly renameStream: (
+      path: string,
+      title: string,
+    ) => Promise<StreamRenameResult | null>,
   ) {
     super(leaf);
     // A static view, not a navigable file view: no back/forward history entries.
@@ -417,13 +451,20 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    */
   private refreshHeld(): boolean {
     if (this.dragging || this.committing) return true;
-    const draft = this.draft;
-    if (!draft) return false;
-    if (draft.phase !== "awaiting") return true;
+    for (const pending of [this.draft, this.rename]) {
+      if (!pending) continue;
+      if (pending.phase !== "awaiting") return true;
+      if (!this.hasRow(pending.awaitingPath)) return true;
+    }
+    return false;
+  }
+
+  /** Whether the vault already yields a row at `path` (the note is created/moved *and* parsed). */
+  private hasRow(path: string | null): boolean {
     try {
-      return !(this.collectRows() ?? []).some((row) => row.path === draft.awaitingPath);
+      return (this.collectRows() ?? []).some((row) => row.path === path);
     } catch {
-      return false;
+      return true;
     }
   }
 
@@ -841,8 +882,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    * itself is not drawn (hidden by the filter, its children promoted to roots).
    */
   private beginDraft(parentPath: string, fromRowPath: string): void {
-    if (this.draft) {
-      if (this.draft.phase === "editing") this.draft.input.focus();
+    if (this.draft || this.rename) {
+      this.focusPendingInput();
       return;
     }
     if (this.rowEls.has(parentPath) && this.state.collapsedParents.includes(parentPath)) {
@@ -989,9 +1030,160 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
 
   /** Forgets the draft once a redraw has taken its row away with the scroller's contents. */
   private dropDraftState(): void {
-    if (!this.draft) return;
-    if (this.draft.timer !== null) window.clearTimeout(this.draft.timer);
+    for (const pending of [this.draft, this.rename]) {
+      if (pending?.timer != null) window.clearTimeout(pending.timer);
+    }
     this.draft = null;
+    this.rename = null;
+  }
+
+  /** One name field at a time: puts the caret back into the draft's or the rename's. */
+  private focusPendingInput(): void {
+    const pending = this.draft ?? this.rename;
+    if (pending?.phase === "editing") pending.input.focus();
+  }
+
+  // --- Rename -------------------------------------------------------------------------
+
+  /**
+   * Turns the row's name into a text field holding the current title (from the row's
+   * context menu). Enter renames — note, folder and frontmatter, see
+   * `ProjectsRepository.renameStream` — Escape or an unchanged value puts the name back.
+   * The cell keeps its bar and its gestures; only the field swallows them.
+   */
+  private beginRename(row: StreamRow): void {
+    if (this.draft || this.rename) {
+      this.focusPendingInput();
+      return;
+    }
+    const els = this.rowEls.get(row.path);
+    const titleSpan = els?.label.querySelector<HTMLElement>(".axonite-projects-streams-title-text");
+    if (!els || !titleSpan) return;
+    const label = els.label;
+    label.addClass("is-renaming");
+    const input = document.createElement("input");
+    input.addClass("axonite-projects-gantt-draft-input");
+    input.type = "text";
+    input.value = row.title;
+    titleSpan.style.display = "none";
+    titleSpan.insertAdjacentElement("afterend", input);
+
+    for (const type of ["pointerdown", "click", "contextmenu"] as const) {
+      input.addEventListener(type, (event) => event.stopPropagation());
+    }
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        void this.commitRename();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        this.cancelRename();
+      }
+    });
+    input.addEventListener("blur", () => {
+      if (this.rename?.input !== input || this.rename.phase !== "editing") return;
+      const value = input.value.trim();
+      if (value && value !== row.title) void this.commitRename();
+      else this.cancelRename();
+    });
+
+    this.rename = {
+      phase: "editing",
+      path: row.path,
+      label,
+      titleSpan,
+      input,
+      awaitingPath: null,
+      timer: null,
+    };
+    window.setTimeout(() => {
+      input.focus();
+      input.select();
+    }, 0);
+  }
+
+  /**
+   * Writes the new name. The plugin's refresh is held for the whole batch of writes
+   * (`committing`, as for dates), then — when the note moved — until the rows carry the
+   * new path, so the edited cell is replaced by the row it became and flashed there;
+   * `DRAFT_AWAIT_MS` is the way out should that redraw never come. Paths the view keeps
+   * (folded parents, a pending focus) are rebased through the moves.
+   */
+  private async commitRename(): Promise<void> {
+    const rename = this.rename;
+    if (!rename || rename.phase !== "editing") return;
+    const title = rename.input.value.trim();
+    const current = this.rowByPath.get(rename.path)?.title;
+    if (!title || title === current) {
+      this.cancelRename();
+      return;
+    }
+    rename.phase = "committing";
+    rename.input.disabled = true;
+    rename.label.addClass("is-busy");
+    this.committing = true;
+    let result: StreamRenameResult | null;
+    try {
+      result = await this.renameStream(rename.path, title);
+    } finally {
+      this.committing = false;
+    }
+    if (this.rename !== rename) return;
+    if (result === null) {
+      rename.phase = "editing";
+      rename.input.disabled = false;
+      rename.label.removeClass("is-busy");
+      rename.input.focus();
+      return;
+    }
+    const remapped = remapRenamedPaths(this.state.collapsedParents, result.moved);
+    if (remapped !== this.state.collapsedParents) {
+      this.state.collapsedParents = [...remapped];
+      this.saveViewState();
+    }
+    if (this.pendingFocus !== null) {
+      this.pendingFocus =
+        result.moved.find((move) => move.from === this.pendingFocus)?.to ?? this.pendingFocus;
+    }
+    if (result.path === rename.path) {
+      // Only the title changed: the row stays where it is, the redraw relabels it.
+      this.rename = null;
+      this.removeRenameDom(rename);
+      this.refreshPending = true;
+      this.flushRefresh();
+      return;
+    }
+    rename.phase = "awaiting";
+    rename.awaitingPath = result.path;
+    this.pendingFocus = result.path;
+    rename.timer = window.setTimeout(() => {
+      if (this.rename !== rename) return;
+      this.rename = null;
+      this.removeRenameDom(rename);
+      this.refreshPending = true;
+      this.flushRefresh();
+    }, DRAFT_AWAIT_MS);
+    this.refreshPending = true;
+    this.flushRefresh();
+  }
+
+  /** Puts the name back without writing anything (see {@link beginRename}). */
+  private cancelRename(): void {
+    const rename = this.rename;
+    if (!rename) return;
+    this.rename = null;
+    this.removeRenameDom(rename);
+    this.flushRefresh();
+  }
+
+  /** Takes the field out of the cell and shows the title span again. */
+  private removeRenameDom(rename: GanttRename): void {
+    if (rename.timer !== null) window.clearTimeout(rename.timer);
+    rename.input.remove();
+    rename.titleSpan.style.display = "";
+    rename.label.removeClass("is-renaming", "is-busy");
   }
 
   /**
@@ -2219,6 +2411,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         .setTitle("Открыть стрим")
         .setIcon("file-text")
         .onClick(() => this.openStream(row.path)),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("Переименовать")
+        .setIcon("pencil")
+        .onClick(() => this.beginRename(row)),
     );
     menu.addItem((item) => this.buildDependsOnItem(item, menu, row));
     menu.addItem((item) => this.buildParentItem(item, menu, row));

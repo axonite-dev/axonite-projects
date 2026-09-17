@@ -167,6 +167,26 @@ export function rebaseCollapsedSections(
   return { groupBy, keys: [] };
 }
 
+/**
+ * Rewrites the paths in `paths` that a rename moved (`from` → `to`), keeping order and
+ * dropping duplicates a merge may produce; anything not moved passes through. Returns
+ * the argument itself when nothing changes, so a caller can skip the save.
+ */
+export function remapRenamedPaths(
+  paths: readonly string[],
+  moves: ReadonlyArray<{ from: string; to: string }>,
+): readonly string[] {
+  const byFrom = new Map(moves.map((move) => [move.from, move.to]));
+  let changed = false;
+  const out: string[] = [];
+  for (const path of paths) {
+    const next = byFrom.get(path) ?? path;
+    if (next !== path) changed = true;
+    if (!out.includes(next)) out.push(next);
+  }
+  return changed || out.length !== paths.length ? out : paths;
+}
+
 /** Folds the section `key`, or unfolds it when it is folded, under the current grouping. */
 export function toggleCollapsedSection(
   collapsed: GanttCollapsedSections,

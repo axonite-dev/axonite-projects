@@ -66,6 +66,18 @@ export class EntityCreateError extends Error {
   }
 }
 
+/** Outcome of {@link ProjectsRepository.renameStream}. */
+export interface StreamRenameResult {
+  /** The renamed stream's note path afterwards (unchanged when only the title moved). */
+  path: string;
+  /**
+   * Every note whose path changed, the renamed stream included: with a top-level
+   * stream's folder its substreams move too, and whatever holds a path (the Gantt's
+   * fold state, a pending focus) is rebased through this list.
+   */
+  moved: { from: string; to: string }[];
+}
+
 /** Thrown when a log-entry operation targets an index outside the `## Логи` section. */
 export class LogEntryError extends Error {
   constructor(message: string) {
@@ -341,6 +353,129 @@ export class ProjectsRepository {
   }
 
   /**
+   * Renames a stream: its note (and, for a top-level stream, its folder — the
+   * `Substreams/` inside move with it), then `title` in its frontmatter, then the
+   * alias of every `parent` / `depends_on` link pointing at it from the project's other
+   * streams. The file moves go through `fileManager.renameFile`, so Obsidian rewrites
+   * the links vault-wide as it does for a rename in the file explorer (subject to the
+   * user's «Automatically update internal links»); the plugin's own links are rewritten
+   * regardless, as their alias — the old title — is not something Obsidian touches.
+   * A title whose path-safe form is unchanged moves no file. A stream's `<YYYY>/<MM>`
+   * stays where it is. No change-log entry and no `updated` bump: like nesting and
+   * dependencies, a name is not progress on the stream.
+   *
+   * @throws {EntityCreateError} on an unusable title or a collision.
+   */
+  async renameStream(
+    project: Project,
+    stream: Stream,
+    newTitle: string,
+  ): Promise<StreamRenameResult> {
+    const root = this.requireRoot();
+    const title = newTitle.trim();
+    if (title.length === 0) throw new EntityCreateError("Название не может быть пустым.");
+    const file = this.app.vault.getAbstractFileByPath(stream.path);
+    const relative = toRootRelative(root, stream.path);
+    const layout = relative === null ? null : classifyEntityPath(relative);
+    if (!(file instanceof TFile) || !layout || layout.kind !== "stream") {
+      throw new EntityCreateError("Заметка стрима не найдена.");
+    }
+    if (title === stream.title) return { path: stream.path, moved: [] };
+    const name = this.toFolderName(title);
+
+    const moved: { from: string; to: string }[] = [];
+    let notePath = stream.path;
+    if (name !== layout.streamFolder) {
+      if (layout.parentFolder !== undefined) {
+        const { notePath: next } = buildSubstreamPath(
+          root,
+          layout.projectFolder,
+          layout.year,
+          layout.month,
+          layout.parentFolder,
+          name,
+        );
+        if (this.app.vault.getAbstractFileByPath(next)) {
+          throw new EntityCreateError(`Подстрим «${name}» у этого стрима уже существует.`);
+        }
+        await this.app.fileManager.renameFile(file, next);
+        moved.push({ from: stream.path, to: next });
+        notePath = next;
+      } else {
+        const oldDir = buildStreamPaths(
+          root,
+          layout.projectFolder,
+          layout.year,
+          layout.month,
+          layout.streamFolder,
+        ).folder;
+        const { folder: newDir, notePath: next } = buildStreamPaths(
+          root,
+          layout.projectFolder,
+          layout.year,
+          layout.month,
+          name,
+        );
+        if (this.app.vault.getAbstractFileByPath(newDir)) {
+          throw new EntityCreateError(`Стрим «${name}» в этом периоде уже существует.`);
+        }
+        // The note first, inside its old folder, then the folder: two moves Obsidian
+        // follows one at a time, the second carrying the substreams along.
+        await this.app.fileManager.renameFile(file, `${oldDir}/${name}.md`);
+        const dir = this.app.vault.getAbstractFileByPath(oldDir);
+        if (dir instanceof TFolder) await this.app.fileManager.renameFile(dir, newDir);
+        const prefix = `${oldDir}/`;
+        for (const other of project.streams) {
+          if (other.path === stream.path) continue;
+          if (other.path.startsWith(prefix)) {
+            moved.push({ from: other.path, to: `${newDir}/${other.path.slice(prefix.length)}` });
+          }
+        }
+        moved.push({ from: stream.path, to: next });
+        notePath = next;
+      }
+    }
+
+    const renamed = this.app.vault.getAbstractFileByPath(notePath);
+    if (!(renamed instanceof TFile)) throw new EntityCreateError("Заметка стрима не найдена.");
+    await this.app.fileManager.processFrontMatter(renamed, (fm) => {
+      fm.title = title;
+    });
+
+    // Inbound links carry the title as their alias; rewrite them with the new one. The
+    // project tree still holds the paths from before the move, hence the rebase.
+    const rebase = (path: string): string => moved.find((m) => m.from === path)?.to ?? path;
+    const fileAt = (path: string): TFile | null => {
+      const f = this.app.vault.getAbstractFileByPath(rebase(path));
+      return f instanceof TFile ? f : null;
+    };
+    for (const other of project.streams) {
+      if (other.path === stream.path) continue;
+      const source = fileAt(other.path);
+      if (!source) continue;
+      if (other.parentPath === stream.path) {
+        await this.app.fileManager.processFrontMatter(source, (fm) => {
+          fm.parent = this.streamLink(renamed, source.path, title);
+        });
+      }
+      if (other.dependsOnPaths.includes(stream.path)) {
+        const links = [
+          ...other.dependsOnPaths.flatMap((path) => {
+            const target = fileAt(path);
+            if (!target) return [];
+            return [this.streamLink(target, source.path, path === stream.path ? title : undefined)];
+          }),
+          ...other.danglingDependsOn.map((raw) => `[[${raw}]]`),
+        ];
+        await this.app.fileManager.processFrontMatter(source, (fm) => {
+          fm.depends_on = links;
+        });
+      }
+    }
+    return { path: notePath, moved };
+  }
+
+  /**
    * Writes a new `status` to a stream note's frontmatter. The `updated` field
    * and the change-log entry are reconciled separately by the status watcher,
    * which reacts to the resulting frontmatter change (see {@link recordStatusChange}).
@@ -416,10 +551,11 @@ export class ProjectsRepository {
    * The wikilink a note at `sourcePath` stores to point at the stream note `target`:
    * the shortest link text Obsidian resolves to it unambiguously from there (so two
    * streams sharing a basename get path-qualified links), aliased with the stream's
-   * title when that differs.
+   * title when that differs — `knownTitle` when the cache may still hold an old one.
    */
-  private streamLink(target: TFile, sourcePath: string): string {
+  private streamLink(target: TFile, sourcePath: string, knownTitle?: string): string {
     const title =
+      knownTitle ??
       parseStreamFrontmatter(this.app.metadataCache.getFileCache(target)?.frontmatter)?.title ??
       target.basename;
     return streamWikilink(this.app.metadataCache.fileToLinktext(target, sourcePath), title);
