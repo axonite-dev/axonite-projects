@@ -18,6 +18,8 @@ import {
   constrainBarStart,
   dayOfMonth,
   daySegments,
+  dependencyAllowed,
+  dependencyTargets,
   DEFAULT_LABEL_WIDTH,
   earliestStartOf,
   flattenGanttTree,
@@ -40,6 +42,7 @@ import {
   isWeekend,
   migrateCollapsedParents,
   monthSegments,
+  predecessorsOf,
   pushSuccessorsOfMany,
   rebaseCollapsedSections,
   remapRenamedPaths,
@@ -47,6 +50,7 @@ import {
   SubtreeShift,
   todayDayIndex,
   toggleCollapsedParent,
+  transitiveSuccessors,
   toggleCollapsedSection,
   weekSegments,
 } from "@/gantt";
@@ -119,6 +123,16 @@ const ARROW_RUN_IN = 12;
 const ARROW_STUB = 8;
 /** Radius (px) of the rounded corners of an arrow (shrunk when a segment is too short for it). */
 const ARROW_RADIUS = 5;
+/** Radius (px) around a bar's right end within which the pointer wakes its link port (see `ProjectGanttView.renderBar`). */
+const LINK_RADIUS = 40;
+/** Gap (px) between a bar's edge and its link port. */
+const PORT_GAP = 3;
+/** Diameter (px) of a link port — keep in step with `.axonite-projects-gantt-port` in `styles.css`. */
+const PORT_SIZE = 10;
+/** Distance (px) from the pointer within which a target's port shows up during a link drag. */
+const PORT_NEAR = 56;
+/** Distance (px) from the pointer within which the dragged arrow snaps to a target's port. */
+const PORT_SNAP = 18;
 
 /**
  * An orthogonal polyline as an SVG path with rounded corners: every bend becomes a
@@ -223,6 +237,8 @@ interface RowEls {
   envelope: HTMLElement | null;
   /** Marker shown in a parent's name cell while its children stick out of its window. */
   warn: HTMLElement | null;
+  /** The link port at the bar's right end a dependency is dragged out of (see {@link ProjectGanttView.beginLinkDrag}); `null` without a bar. */
+  port: HTMLElement | null;
 }
 
 /** The DOM of one section of the grouped chart, with the rows that belong to it — what a fold animates. */
@@ -1389,6 +1405,11 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       }
     }
     this.renderDependencyLayer(chart, timelineWidth);
+    // A link port shows while the pointer is within `LINK_RADIUS` of its bar's right
+    // end — a full circle, over neighbouring rows too, which is why the chart listens
+    // rather than each track (see `wakeLinkPorts`).
+    chart.addEventListener("pointermove", (event) => this.wakeLinkPorts(event));
+    chart.addEventListener("pointerleave", () => this.wakeLinkPorts(null));
     this.renderLabelResizer(chart);
 
     this.lastView = { range, dayWidth };
@@ -1658,8 +1679,17 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     // A styling hook for a child's track; the levels are told apart by the parent's
     // envelope, not by the bar itself, so nothing uses it today.
     track.toggleClass("is-child", node.depth > 0);
+    track.dataset.path = row.path;
     track.toggleClass("is-group-inner", inGroup);
-    this.rowEls.set(row.path, { label, track, bar: null, dates: null, warn, envelope: null });
+    this.rowEls.set(row.path, {
+      label,
+      track,
+      bar: null,
+      dates: null,
+      warn,
+      envelope: null,
+      port: null,
+    });
     const bar = barOfRow(row);
     if (bar) {
       this.renderBar(track, row, bar, range, dayWidth);
@@ -1787,13 +1817,27 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const startHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-start" });
     const dates = el.createSpan({ cls: "axonite-projects-gantt-bar-dates" });
     const endHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-end" });
+    // The link port sits outside the bar (the bar clips its overflow), as a sibling on
+    // the track; `positionBar` keeps it at the bar's right end.
+    const port = track.createDiv({ cls: "axonite-projects-gantt-port is-out" });
+    port.style.setProperty("--axonite-gantt-bar-color", STREAM_STATUS_COLORS[row.status]);
+    setTooltip(port, "Потяните к другому стриму, чтобы он зависел от этого");
     this.positionBar(el, bar, range, dayWidth);
     this.labelBar(el, dates, bar);
     const els = this.rowEls.get(row.path);
     if (els) {
       els.bar = el;
       els.dates = dates;
+      els.port = port;
     }
+
+    port.addEventListener("pointerdown", (event) =>
+      this.beginLinkDrag(event, port, row, range, dayWidth),
+    );
+    port.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      this.openBarMenu(event, row);
+    });
 
     el.addEventListener("pointerdown", (event) => {
       const mode: GanttDragMode =
@@ -1820,8 +1864,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
 
   /** Places a bar element on its track from its day indices. */
   private positionBar(el: HTMLElement, bar: Bar, range: GanttRange, dayWidth: number): void {
-    el.style.left = `${(bar.start - range.start) * dayWidth + 1}px`;
-    el.style.width = `${Math.max((bar.end - bar.start + 1) * dayWidth - 2, 4)}px`;
+    el.style.left = `${this.barLeft(bar, range, dayWidth)}px`;
+    el.style.width = `${this.barRight(bar, range, dayWidth) - this.barLeft(bar, range, dayWidth)}px`;
     // A parent's envelope hangs from its bar and follows it, live, through a drag.
     const envelope = el.parentElement?.querySelector<HTMLElement>(
       ":scope > .axonite-projects-gantt-envelope",
@@ -1830,6 +1874,48 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       envelope.style.left = el.style.left;
       envelope.style.width = el.style.width;
     }
+    const port = el.parentElement?.querySelector<HTMLElement>(
+      ":scope > .axonite-projects-gantt-port.is-out",
+    );
+    if (port) port.style.left = `${this.barRight(bar, range, dayWidth) + PORT_GAP}px`;
+  }
+
+  /**
+   * Wakes the link port of every bar whose right end lies within {@link LINK_RADIUS}
+   * of the pointer (`null` puts them all to sleep). Rows farther than the radius are
+   * skipped by their track's offset before any rectangle is measured, so a move over
+   * a long chart touches a handful of rows.
+   */
+  private wakeLinkPorts(event: PointerEvent | null): void {
+    const chart = this.chartEl;
+    if (!chart) return;
+    const chartRect = event ? chart.getBoundingClientRect() : null;
+    for (const els of this.rowEls.values()) {
+      if (!els.port || !els.bar) continue;
+      let hot = false;
+      if (event && chartRect && !this.dragging) {
+        const rowY = els.track.offsetTop + els.track.offsetHeight / 2 + chartRect.top;
+        if (Math.abs(event.clientY - rowY) <= LINK_RADIUS) {
+          const rect = els.bar.getBoundingClientRect();
+          hot =
+            Math.hypot(event.clientX - rect.right, event.clientY - rect.top - rect.height / 2) <=
+            LINK_RADIUS;
+        }
+      }
+      els.port.toggleClass("is-link-hot", hot);
+    }
+  }
+
+  /** Left edge (px on the track) of a bar drawn from `bar` — what {@link positionBar} writes. */
+  private barLeft(bar: Bar, range: GanttRange, dayWidth: number): number {
+    return (bar.start - range.start) * dayWidth + 1;
+  }
+
+  /** Right edge (px on the track) of a bar drawn from `bar`. */
+  private barRight(bar: Bar, range: GanttRange, dayWidth: number): number {
+    return (
+      this.barLeft(bar, range, dayWidth) + Math.max((bar.end - bar.start + 1) * dayWidth - 2, 4)
+    );
   }
 
   /** Writes a bar's `DD.MM – DD.MM` label (a single day shows once) and its tooltip. */
@@ -2207,7 +2293,9 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const svg = this.depsLayer;
     const chart = this.chartEl;
     if (!svg || !chart || !this.lastView) return;
-    for (const path of Array.from(svg.querySelectorAll("path.axonite-projects-gantt-dep"))) {
+    for (const path of Array.from(
+      svg.querySelectorAll("path.axonite-projects-gantt-dep, path.axonite-projects-gantt-dep-hit"),
+    )) {
       path.remove();
     }
     if (chart.offsetHeight === 0) return;
@@ -2223,46 +2311,291 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       const y1 = fromEls.track.offsetTop + fromEls.track.offsetHeight / 2;
       const x2 = x(to.start) + 1;
       const y2 = toEls.track.offsetTop + toEls.track.offsetHeight / 2;
-      const ok = isDependencySatisfied(from, to);
-      const xStub = x1 + ARROW_STUB;
-      let points: { x: number; y: number }[];
-      if (x2 >= xStub + ARROW_RUN_IN) {
-        points = [
-          { x: x1, y: y1 },
-          { x: xStub, y: y1 },
-          { x: xStub, y: y2 },
-          { x: x2, y: y2 },
-        ];
-      } else if (y1 === y2) {
-        // The same row cannot happen (a stream does not depend on itself), but a
-        // degenerate geometry should still draw something sane.
-        points = [
-          { x: x1, y: y1 },
-          { x: x2, y: y2 },
-        ];
-      } else {
-        // Double back through the gap between the rows: the boundary right before
-        // the dependent's row (its top when it lies below, its bottom when above).
-        const gap =
-          y2 > y1 ? toEls.track.offsetTop : toEls.track.offsetTop + toEls.track.offsetHeight;
-        points = [
-          { x: x1, y: y1 },
-          { x: xStub, y: y1 },
-          { x: xStub, y: gap },
-          { x: x2 - ARROW_RUN_IN, y: gap },
-          { x: x2 - ARROW_RUN_IN, y: y2 },
-          { x: x2, y: y2 },
-        ];
-      }
-      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      const path = this.createArrow();
       path.classList.add("axonite-projects-gantt-dep");
-      if (!ok) path.classList.add("is-violated");
+      if (!isDependencySatisfied(from, to)) path.classList.add("is-violated");
       path.dataset.from = dep.from;
       path.dataset.to = dep.to;
-      path.setAttribute("d", roundedPath(points));
-      path.setAttribute("marker-end", `url(#${this.markerId()})`);
+      const d = roundedPath(this.arrowPoints(x1, y1, x2, y2, toEls.track));
+      path.setAttribute("d", d);
       svg.appendChild(path);
+      // The layer is transparent to the pointer so the bars stay draggable; the arrow
+      // itself is reached through an invisible, wider twin of its line (see
+      // `styles.css`): hovering it lights the arrow, a right click offers to drop it.
+      const hit = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      hit.classList.add("axonite-projects-gantt-dep-hit");
+      hit.setAttribute("d", d);
+      hit.addEventListener("pointerenter", () => path.classList.add("is-highlighted"));
+      hit.addEventListener("pointerleave", () => path.classList.remove("is-highlighted"));
+      hit.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        this.openDependencyMenu(event, dep);
+      });
+      svg.appendChild(hit);
     }
+  }
+
+  /** The arrow's context menu: one item, dropping the dependency it draws. */
+  private openDependencyMenu(event: MouseEvent, dep: GanttDependency): void {
+    const menu = new Menu();
+    menu.setUseNativeMenu(false);
+    menu.addItem((item) =>
+      item
+        .setTitle("Удалить связь")
+        .setIcon("unlink")
+        .onClick(() => {
+          const target = this.rowByPath.get(dep.to);
+          if (!target) return;
+          const next = new Set(predecessorsOf(dep.to, this.deps));
+          next.delete(dep.from);
+          void this.commitDependencies(target, next);
+        }),
+    );
+    menu.showAtMouseEvent(event);
+  }
+
+  /** A fresh arrow path with the view's arrowhead, not yet on the layer. */
+  private createArrow(): SVGPathElement {
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("marker-end", `url(#${this.markerId()})`);
+    return path;
+  }
+
+  /**
+   * The corners of an arrow from `(x1, y1)` (the predecessor's right edge, mid-row) to
+   * `(x2, y2)` (the dependent's left edge, mid-row) — see {@link layoutDependencies}
+   * for the shape. `toTrack` is the dependent's track: the double-back runs along its
+   * boundary.
+   */
+  private arrowPoints(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    toTrack: HTMLElement,
+  ): { x: number; y: number }[] {
+    const xStub = x1 + ARROW_STUB;
+    if (x2 >= xStub + ARROW_RUN_IN) {
+      return [
+        { x: x1, y: y1 },
+        { x: xStub, y: y1 },
+        { x: xStub, y: y2 },
+        { x: x2, y: y2 },
+      ];
+    }
+    if (y1 === y2) {
+      // The same row cannot happen (a stream does not depend on itself), but a
+      // degenerate geometry should still draw something sane.
+      return [
+        { x: x1, y: y1 },
+        { x: x2, y: y2 },
+      ];
+    }
+    // Double back through the gap between the rows: the boundary right before
+    // the dependent's row (its top when it lies below, its bottom when above).
+    const gap = y2 > y1 ? toTrack.offsetTop : toTrack.offsetTop + toTrack.offsetHeight;
+    return [
+      { x: x1, y: y1 },
+      { x: xStub, y: y1 },
+      { x: xStub, y: gap },
+      { x: x2 - ARROW_RUN_IN, y: gap },
+      { x: x2 - ARROW_RUN_IN, y: y2 },
+      { x: x2, y: y2 },
+    ];
+  }
+
+  /**
+   * Draws a dependency by hand: the port at a bar's right end is dragged out and the
+   * arrow follows the pointer; every bar this stream may become a predecessor of (see
+   * `dependencyTargets`) grows a port at its left end as the pointer comes within
+   * {@link PORT_NEAR}, and inside {@link PORT_SNAP} — or anywhere over the target's
+   * bar — the arrow snaps to that port and takes its final shape. Releasing while
+   * snapped writes the link into the **target's** `depends_on` (it is the one that
+   * waits); releasing anywhere else, or Escape, draws nothing. The arrow looks like the
+   * one it will become; over a row the rules refuse (a stream outside a substream's
+   * group, kin, a cycle) it turns red instead of snapping. The chart scrolls when the
+   * pointer nears an edge, like a nest drag.
+   */
+  private beginLinkDrag(
+    event: PointerEvent,
+    port: HTMLElement,
+    row: StreamRow,
+    range: GanttRange,
+    dayWidth: number,
+  ): void {
+    if (event.button !== 0) return;
+    const svg = this.depsLayer;
+    const chart = this.chartEl;
+    const from = this.bars.get(row.path);
+    const fromEls = this.rowEls.get(row.path);
+    if (!svg || !chart || !from || !fromEls) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.startDrag();
+    chart.addClass("is-linking");
+    port.addClass("is-dragging");
+    port.setPointerCapture(event.pointerId);
+
+    const x1 = this.barRight(from, range, dayWidth);
+    const y1 = fromEls.track.offsetTop + fromEls.track.offsetHeight / 2;
+    // Everything the rules let this stream become a predecessor of; the drawn ones
+    // (visible, scheduled) get an in-port. Pointing at a row outside `allowed` is
+    // refused visibly: the arrow turns red and snaps to nothing.
+    const allowed = dependencyTargets(row.path, this.allRows, this.deps, this.tree);
+    // The candidate targets with their in-ports, drawn now and dropped on release.
+    const targets: {
+      path: string;
+      port: HTMLElement;
+      bar: HTMLElement;
+      track: HTMLElement;
+      x: number;
+      y: number;
+    }[] = [];
+    for (const path of allowed) {
+      const els = this.rowEls.get(path);
+      const bar = this.bars.get(path);
+      if (!els?.bar || !bar) continue;
+      const left = this.barLeft(bar, range, dayWidth) - PORT_GAP - PORT_SIZE;
+      const inPort = els.track.createDiv({ cls: "axonite-projects-gantt-port is-in" });
+      inPort.style.left = `${left}px`;
+      targets.push({
+        path,
+        port: inPort,
+        bar: els.bar,
+        track: els.track,
+        x: left + PORT_SIZE / 2,
+        y: els.track.offsetTop + els.track.offsetHeight / 2,
+      });
+    }
+    const arrow = this.createArrow();
+    arrow.classList.add("axonite-projects-gantt-dep", "is-drafting");
+    svg.appendChild(arrow);
+
+    let snapped: (typeof targets)[number] | null = null;
+    let last = { x: event.clientX, y: event.clientY };
+    let autoDx = 0;
+    let autoDy = 0;
+    let raf = 0;
+
+    const update = (): void => {
+      const rect = svg.getBoundingClientRect();
+      const px = last.x - rect.left;
+      const py = last.y - rect.top;
+      let best: (typeof targets)[number] | null = null;
+      let bestDist = Infinity;
+      for (const target of targets) {
+        const dist = Math.hypot(target.x - px, target.y - py);
+        target.port.toggleClass("is-near", dist < PORT_NEAR);
+        // Over the target's bar counts as on its port — pointer capture keeps
+        // `:hover` from moving, so the rectangle is tested by hand.
+        const box = target.bar.getBoundingClientRect();
+        const over =
+          last.x >= box.left && last.x <= box.right && last.y >= box.top && last.y <= box.bottom;
+        if (over && bestDist > 0) {
+          best = target;
+          bestDist = 0;
+        } else if (dist < PORT_SNAP && dist < bestDist) {
+          best = target;
+          bestDist = dist;
+        }
+      }
+      if (snapped !== best) {
+        snapped?.port.removeClass("is-snapped");
+        best?.port.addClass("is-snapped");
+        snapped = best;
+      }
+      arrow.classList.toggle("is-snapped", snapped !== null);
+      // The row under the pointer (the ports and the arrow take no events, the
+      // in-ports do — their track is the row too).
+      const hovered = document
+        .elementFromPoint(last.x, last.y)
+        ?.closest<HTMLElement>(".axonite-projects-gantt-track")?.dataset.path;
+      arrow.classList.toggle(
+        "is-refused",
+        snapped === null && hovered !== undefined && hovered !== row.path && !allowed.has(hovered),
+      );
+      const points = snapped
+        ? this.arrowPoints(x1, y1, snapped.x + PORT_SIZE / 2 + PORT_GAP, snapped.y, snapped.track)
+        : [
+            { x: x1, y: y1 },
+            { x: x1 + ARROW_STUB, y: y1 },
+            { x: x1 + ARROW_STUB, y: py },
+            { x: px, y: py },
+          ];
+      arrow.setAttribute("d", roundedPath(points));
+    };
+
+    const pump = (): void => {
+      const scroll = this.scrollEl;
+      if (!scroll || (autoDx === 0 && autoDy === 0)) {
+        raf = 0;
+        return;
+      }
+      scroll.scrollTop += autoDy;
+      scroll.scrollLeft += autoDx;
+      update();
+      raf = requestAnimationFrame(pump);
+    };
+    const trackEdges = (x: number, y: number): void => {
+      const scroll = this.scrollEl;
+      if (!scroll) return;
+      const rect = scroll.getBoundingClientRect();
+      autoDy = y < rect.top + 28 ? -8 : y > rect.bottom - 28 ? 8 : 0;
+      autoDx = x < rect.left + this.state.labelWidth + 28 ? -8 : x > rect.right - 28 ? 8 : 0;
+      if ((autoDx !== 0 || autoDy !== 0) && raf === 0) raf = requestAnimationFrame(pump);
+    };
+
+    const onMove = (move: PointerEvent): void => {
+      last = { x: move.clientX, y: move.clientY };
+      update();
+      trackEdges(move.clientX, move.clientY);
+    };
+    const finish = (): void => {
+      port.removeEventListener("pointermove", onMove);
+      port.removeEventListener("pointerup", onUp);
+      port.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKey, true);
+      if (raf) cancelAnimationFrame(raf);
+      if (port.hasPointerCapture(event.pointerId)) port.releasePointerCapture(event.pointerId);
+      port.removeClass("is-dragging");
+      chart.removeClass("is-linking");
+      arrow.classList.remove("is-refused");
+      for (const target of targets) target.port.remove();
+      this.endDrag();
+    };
+    const onUp = (): void => {
+      const picked = snapped;
+      finish();
+      const target = picked ? this.rowByPath.get(picked.path) : undefined;
+      if (!target) {
+        arrow.remove();
+        return;
+      }
+      // The snapped arrow already has its final shape, so it stays as a stand-in
+      // until the vault change redraws the layer (which drops it with the rest);
+      // taking it away here would blink the link out for the round trip.
+      const next = new Set(predecessorsOf(target.path, this.deps));
+      next.add(row.path);
+      void this.commitDependencies(target, next).then((ok) => {
+        if (!ok) arrow.remove();
+      });
+    };
+    const onCancel = (): void => {
+      snapped = null;
+      finish();
+      arrow.remove();
+    };
+    const onKey = (key: KeyboardEvent): void => {
+      if (key.key !== "Escape") return;
+      key.preventDefault();
+      onCancel();
+    };
+
+    update();
+    port.addEventListener("pointermove", onMove);
+    port.addEventListener("pointerup", onUp);
+    port.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKey, true);
   }
 
   /**
@@ -2464,23 +2797,21 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    */
   private buildDependsOnItem(item: MenuItem, menu: Menu, row: StreamRow): void {
     item.setTitle("Зависит от").setIcon("git-branch");
-    const downstream = this.transitiveSuccessors(row.path);
+    const downstream = transitiveSuccessors(row.path, this.deps);
     const predecessors = new Set(
       this.deps.filter((dep) => dep.to === row.path).map((dep) => dep.from),
     );
     const visible = new Set(this.visibleRows.map((other) => other.path));
-    // A stream and its own parent (or child) run together by construction — a
-    // finish-to-start link between them could never hold, so it is not offered.
-    const kin = new Set<string>(this.tree.childrenOf.get(row.path) ?? []);
-    const ownParent = this.tree.parentOf.get(row.path);
-    if (ownParent !== undefined) kin.add(ownParent);
+    // The nesting rules out kin and, for a substream, anything outside its group (see
+    // `dependencyAllowed`); a predecessor already set is listed anyway so it can be
+    // un-ticked.
     const candidates = this.allRows
       .filter(
         (other) =>
           other.path !== row.path &&
           !downstream.has(other.path) &&
-          !kin.has(other.path) &&
-          (visible.has(other.path) || predecessors.has(other.path)),
+          (predecessors.has(other.path) ||
+            (dependencyAllowed(other.path, row.path, this.tree) && visible.has(other.path))),
       )
       .sort((a, b) => a.title.localeCompare(b.title));
     if (candidates.length === 0) {
@@ -2565,21 +2896,6 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     await this.setParent(row.path, parent);
   }
 
-  /** Paths of every stream that depends on `path`, directly or through others. */
-  private transitiveSuccessors(path: string): Set<string> {
-    const seen = new Set<string>();
-    const queue = [path];
-    while (queue.length > 0) {
-      const node = queue.shift() as string;
-      for (const dep of this.deps) {
-        if (dep.from !== node || seen.has(dep.to)) continue;
-        seen.add(dep.to);
-        queue.push(dep.to);
-      }
-    }
-    return seen;
-  }
-
   /**
    * Writes `row`'s predecessors as `depends_on` links — in the project's row order so
    * the list is stable — keeping the entries that resolved to no stream (a typo the
@@ -2588,11 +2904,11 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   private async commitDependencies(
     row: StreamRow,
     predecessors: ReadonlySet<string>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const ordered = this.allRows
       .filter((other) => predecessors.has(other.path))
       .map((other) => other.path);
-    await this.setDependencies(row.path, ordered, row.danglingDependsOn);
+    return this.setDependencies(row.path, ordered, row.danglingDependsOn);
   }
 
   private openStream(path: string): void {

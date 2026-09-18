@@ -429,6 +429,78 @@ export function successorsOf(path: string, deps: readonly GanttDependency[]): st
   return deps.filter((dep) => dep.from === path).map((dep) => dep.to);
 }
 
+/** Paths of every stream that depends on `path`, directly or through others. */
+export function transitiveSuccessors(path: string, deps: readonly GanttDependency[]): Set<string> {
+  return walkDependencies(path, deps, "from", "to");
+}
+
+/** Paths of every stream `path` depends on, directly or through others. */
+export function transitivePredecessors(
+  path: string,
+  deps: readonly GanttDependency[],
+): Set<string> {
+  return walkDependencies(path, deps, "to", "from");
+}
+
+/** Breadth-first walk over `deps` from `path`, following each edge from `here` to `there`. */
+function walkDependencies(
+  path: string,
+  deps: readonly GanttDependency[],
+  here: keyof GanttDependency,
+  there: keyof GanttDependency,
+): Set<string> {
+  const seen = new Set<string>();
+  const queue = [path];
+  while (queue.length > 0) {
+    const node = queue.shift() as string;
+    for (const dep of deps) {
+      if (dep[here] !== node || seen.has(dep[there])) continue;
+      seen.add(dep[there]);
+      queue.push(dep[there]);
+    }
+  }
+  return seen;
+}
+
+/**
+ * Whether the nesting lets `to` depend on `from` at all. A stream and its own parent
+ * or child run together by construction — a finish-to-start link between them could
+ * never hold. And a substream's work stays inside its phase: from a child, a link may
+ * only go to a sibling (a child of the same parent), never out to a top-level stream
+ * or into another group.
+ */
+export function dependencyAllowed(from: string, to: string, tree: GanttTree): boolean {
+  if (from === to) return false;
+  const fromParent = tree.parentOf.get(from);
+  const toParent = tree.parentOf.get(to);
+  if (fromParent === to || toParent === from) return false;
+  if (fromParent !== undefined) return toParent === fromParent;
+  return true;
+}
+
+/**
+ * The streams a new dependency may be drawn **to** from `from` (the predecessor a
+ * link is dragged out of): everything but `from` itself, its own parent and children
+ * (they run together by construction, a finish-to-start link between them could never
+ * hold), the streams `from` already depends on — directly or through others — since
+ * linking to one would close a cycle, and the streams already depending on it.
+ * Visibility and dates are the view's business: it draws a port only where a bar is.
+ */
+export function dependencyTargets(
+  from: string,
+  rows: readonly StreamRow[],
+  deps: readonly GanttDependency[],
+  tree: GanttTree,
+): Set<string> {
+  const excluded = transitivePredecessors(from, deps);
+  for (const to of successorsOf(from, deps)) excluded.add(to);
+  const targets = new Set<string>();
+  for (const row of rows) {
+    if (!excluded.has(row.path) && dependencyAllowed(from, row.path, tree)) targets.add(row.path);
+  }
+  return targets;
+}
+
 /** Whether a dependency holds for the given bars: the dependent starts after the predecessor ends. */
 export function isDependencySatisfied(from: Bar, to: Bar): boolean {
   return to.start > from.end;

@@ -2266,6 +2266,91 @@
   stroke: var(--color-red);
 }
 
+/*
+ * Порт связи — буллет за краем «колбаски», из которого вытягивается стрелка зависимости
+ * (см. `ProjectGanttView.beginLinkDrag`). Лежит в дорожке соседом колбаски (у той
+ * `overflow: hidden`), по вертикали центрирован на строку. Исходный (`is-out`) у правого
+ * края появляется, когда курсор в радиусе `LINK_RADIUS` от правого конца колбаски
+ * (`is-link-hot`, ставит лента по движению курсора — круг полный, поверх соседних строк) или над самим буллетом. Входные (`is-in`) создаются на время перетаскивания у левого края кандидатов и
+ * проявляются при приближении курсора (`is-near`); примагниченный (`is-snapped`) растёт
+ * и наливается акцентом.
+ */
+.axonite-projects-gantt-port {
+  position: absolute;
+  top: 50%;
+  z-index: 3;
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--axonite-gantt-bar-color, var(--interactive-accent));
+  border-radius: 50%;
+  background-color: var(--background-primary);
+  opacity: 0;
+  translate: 0 -50%;
+  cursor: crosshair;
+  touch-action: none;
+  pointer-events: none;
+  transition:
+    opacity 120ms ease-out,
+    transform 120ms ease-out,
+    background-color 120ms ease-out;
+}
+
+.axonite-projects-gantt-port::before {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+
+/* Скрытый исходный порт событий не ловит, чтобы невидимым не перехватывать
+   протяжку по дорожке; «оживает» от дорожки и дальше держится собственным `:hover`. */
+.axonite-projects-gantt-port.is-out.is-link-hot,
+.axonite-projects-gantt-port.is-out:hover,
+.axonite-projects-gantt-port.is-out.is-dragging {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.axonite-projects-gantt-port.is-in.is-near {
+  opacity: 1;
+}
+
+/* Во время протяжки чужие исходные порты не мешают: цель — входные. */
+.axonite-projects-gantt.is-linking .axonite-projects-gantt-port.is-out:not(.is-dragging) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.axonite-projects-gantt-port.is-snapped {
+  border-color: var(--interactive-accent);
+  background-color: var(--interactive-accent);
+  transform: scale(1.35);
+}
+
+.axonite-projects-gantt.is-linking,
+.axonite-projects-gantt.is-linking .axonite-projects-gantt-bar {
+  cursor: crosshair;
+}
+
+/* Стрелка, которую ещё тянут, выглядит как готовая — над строкой, куда связь
+   запрещена (стрим вне группы подстрима, родня, цикл), краснеет, не примагничиваясь. */
+.axonite-projects-gantt-dep.is-drafting.is-refused {
+  stroke: var(--color-red);
+}
+
+/* Невидимый широкий двойник линии — им стрелка ловит курсор на слое, который сам
+   событий не принимает: наведение подсвечивает стрелку, правая кнопка открывает меню
+   «Удалить связь». Только `stroke`: заливки у ломаной нет, и внутренность её изгибов
+   курсору не мешает. */
+.axonite-projects-gantt-dep-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 9px;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  pointer-events: stroke;
+}
+
 /* Наконечник берёт цвет своей линии (`context-stroke`, Chromium ≥ 110). */
 .axonite-projects-gantt-deps marker path {
   fill: context-stroke;
