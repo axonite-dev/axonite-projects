@@ -1,7 +1,7 @@
 import { pad2 } from "@/datetime";
 import { noteBasename } from "@/model";
 import { STREAM_PRIORITIES, StreamPriority } from "@/settings";
-import { sortStreamRows, StreamRow } from "@/streamsView";
+import { applyStreamsFilter, sortStreamRows, StreamRow, StreamsFilter } from "@/streamsView";
 
 /**
  * Pure layer of the project Gantt page (`ProjectGanttView`): calendar arithmetic on
@@ -687,6 +687,29 @@ export function buildGanttTree(rows: readonly StreamRow[]): GanttTree {
     else childrenOf.set(parent, [row.path]);
   }
   return { parentOf, childrenOf, roots };
+}
+
+/**
+ * The streams filter as the chart applies it: the **status** criterion constrains the
+ * top-level streams only — a substream whose parent is drawn is shown whatever its
+ * status, so a parent's group stays whole (done substreams included). The other
+ * criteria hold for every row. A substream whose parent the filter hides is judged as
+ * the root it then becomes (see {@link visibleForest}), status included.
+ */
+export function applyGanttFilter(
+  rows: readonly StreamRow[],
+  tree: GanttTree,
+  filter: StreamsFilter,
+): StreamRow[] {
+  const passing = new Set(applyStreamsFilter([...rows], filter).map((row) => row.path));
+  const anyStatus = new Set(
+    applyStreamsFilter([...rows], { ...filter, statuses: [] }).map((row) => row.path),
+  );
+  return rows.filter((row) => {
+    const parent = tree.parentOf.get(row.path);
+    if (parent !== undefined && passing.has(parent)) return anyStatus.has(row.path);
+    return passing.has(row.path);
+  });
 }
 
 /** One row of the chart: the stream, where it sits in the tree and how it is drawn. */

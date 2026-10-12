@@ -10,6 +10,7 @@ import {
 } from "obsidian";
 import {
   applyBarDrag,
+  applyGanttFilter,
   Bar,
   barOfRow,
   buildGanttTree,
@@ -72,7 +73,6 @@ import {
 } from "@/settings";
 import { StreamsFilterButton } from "@/StreamsFilterButton";
 import {
-  applyStreamsFilter,
   cloneStreamsFilter,
   EMPTY_STREAMS_FILTER,
   isStreamsFilterActive,
@@ -723,11 +723,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       // redraw comes back here; the last case gives up.
       const row = this.allRows.find((candidate) => candidate.path === path);
       let revealed = false;
-      if (
-        row &&
-        isStreamsFilterActive(this.state.filter) &&
-        applyStreamsFilter([row], this.state.filter).length === 0
-      ) {
+      if (row && isStreamsFilterActive(this.state.filter) && !this.passesFilter(row)) {
         this.state.filter = cloneStreamsFilter(EMPTY_STREAMS_FILTER);
         revealed = true;
       }
@@ -826,6 +822,13 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       this.saveViewState();
     }
     return new Set(collapsed.keys);
+  }
+
+  /** Whether `row` passes the streams filter as the chart applies it ({@link applyGanttFilter}). */
+  private passesFilter(row: StreamRow): boolean {
+    return applyGanttFilter(this.allRows, this.tree, this.state.filter).some(
+      (candidate) => candidate.path === row.path,
+    );
   }
 
   /** The parents whose children are folded away, as vault paths. */
@@ -1436,7 +1439,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.depsLayer = null;
     this.chartEl = null;
 
-    const visible = applyStreamsFilter(rows, this.state.filter);
+    const visible = applyGanttFilter(rows, this.tree, this.state.filter);
     this.visibleRows = visible;
     if (visible.length === 0) {
       this.renderHint(scroll, "Нет стримов, удовлетворяющих условиям.");
@@ -1536,7 +1539,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     if (!follow.ready(row)) return;
     window.clearTimeout(follow.timer);
     this.followChange = null;
-    if (applyStreamsFilter([row], this.state.filter).length === 0) return;
+    if (!this.passesFilter(row)) return;
     if ([...this.rowEls.keys()].indexOf(follow.path) !== follow.index) {
       this.pendingFocus = follow.path;
     }
