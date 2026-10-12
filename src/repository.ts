@@ -39,6 +39,7 @@ import {
   StreamDates,
   streamWikilink,
 } from "@/model";
+import { parseSubstreamMirror, substreamEntryKey, substreamMirrorText } from "@/substreamLog";
 
 /** Thrown when the configured root folder does not exist in the vault. */
 export class RootFolderMissingError extends Error {
@@ -689,6 +690,59 @@ export class ProjectsRepository {
     );
     const entries = messages.map((text) => ({ timestamp, text: text.trim() }));
     return { entries, content };
+  }
+
+  /**
+   * Repeats a change of a substream's log in its parent's log (see `substreamLog.ts`
+   * for the copy's form): an `add` appends a copy under the same timestamp, an
+   * `update` / `delete` rewrites / removes the copy of the previous text — found by
+   * timestamp, text and the link resolving to `child` — and does nothing when there is
+   * none (an entry from before copying existed). Bumps the parent's `updated`, as the
+   * child's activity is the parent's. Returns the change made to the parent's log and
+   * its content, or `null` when nothing was written.
+   */
+  async mirrorSubstreamLog(
+    parent: TFile,
+    child: TFile,
+    change: LogEntryChange,
+  ): Promise<{ change: LogEntryChange; content: string } | null> {
+    const link = this.streamLink(child, parent.path);
+    const target = change.op === "update" ? change.previous : change.entry;
+    if (!target) return null;
+    const key = substreamEntryKey(target.text);
+    const findCopy = (entries: LogEntry[]): number =>
+      entries.findIndex((entry) => {
+        if (entry.timestamp !== target.timestamp) return false;
+        const copy = parseSubstreamMirror(entry.text);
+        if (!copy || copy.key !== key) return false;
+        const dest = this.app.metadataCache.getFirstLinkpathDest(copy.linkpath, parent.path);
+        return dest?.path === child.path;
+      });
+
+    const text = substreamMirrorText(link, change.entry.text);
+    if (change.op === "add") {
+      await this.bumpUpdated(parent);
+      const content = await this.app.vault.process(parent, (c) =>
+        appendLogEntry(c, change.entry.timestamp, text),
+      );
+      return { change: { op: "add", entry: { timestamp: change.entry.timestamp, text } }, content };
+    }
+
+    const entries = await this.readLogEntries(parent);
+    const existing = entries[findCopy(entries)];
+    if (!existing) return null;
+    await this.bumpUpdated(parent);
+    // Located again inside `process`: other copies may have landed since the read.
+    const content = await this.app.vault.process(parent, (c) => {
+      const index = findCopy(parseLogEntries(c));
+      if (index < 0) return c;
+      return change.op === "delete"
+        ? removeLogEntryAt(c, index)
+        : replaceLogEntryAt(c, index, text);
+    });
+    if (change.op === "delete") return { change: { op: "delete", entry: existing }, content };
+    const entry = { timestamp: existing.timestamp, text };
+    return { change: { op: "update", entry, previous: existing }, content };
   }
 
   /** Reads the change-log entries of a stream note from disk, in file order. */

@@ -22,7 +22,7 @@ import {
   StreamRef,
   streamRefOf,
 } from "@/model";
-import { AxoniteProjectsEvents } from "@/events";
+import { AxoniteProjectsEvents, LogEntryEvent } from "@/events";
 import { CreateProjectModal } from "@/CreateProjectModal";
 import { CreateStreamModal } from "@/CreateStreamModal";
 import { PromptStreamTitleModal } from "@/PromptStreamTitleModal";
@@ -99,6 +99,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
   /** Public event bus — other plugins subscribe here (see `docs/log-events-api.md`). */
   readonly events = new AxoniteProjectsEvents();
   private statusWatcher!: StreamStatusWatcher;
+  /** Serializes the copying of substream log changes into parent logs, in event order. */
+  private substreamLogQueue: Promise<void> = Promise.resolve();
   /** Closes the open projects menu, or `null` when none is open. */
   private closeProjectsMenu: (() => void) | null = null;
   /** Persisted streams-view state per block id; loaded from / saved to `data.json`. */
@@ -123,6 +125,12 @@ export default class AxoniteProjectsPlugin extends Plugin {
       this.settings,
       this.repository,
       (event) => this.events.emitLogEntry(event),
+    );
+    // Every change of a substream's log is repeated in its parent's log.
+    this.registerEvent(
+      this.events.onLogEntry((event) => {
+        this.substreamLogQueue = this.substreamLogQueue.then(() => this.mirrorToParent(event));
+      }),
     );
 
     this.addSettingTab(new AxoniteProjectsSettingTab(this.app, this));
@@ -900,6 +908,41 @@ export default class AxoniteProjectsPlugin extends Plugin {
     this.statusWatcher.syncLogSnapshot(file.path, content);
     this.events.emitLogEntry({ op: "delete", stream: this.streamRefOrThrow(file), entry });
     return entry;
+  }
+
+  /**
+   * Repeats a log change of a substream in its parent's log (see
+   * `ProjectsRepository.mirrorSubstreamLog`), then emits it as the parent's own change.
+   * "Substream" by the one-level rule the Gantt applies: a stream somebody points at
+   * stays a root, so the parent's emitted change never travels further up.
+   */
+  private async mirrorToParent(event: LogEntryEvent): Promise<void> {
+    try {
+      const project = this.repository
+        .buildTree()
+        .projects.find((candidate) => candidate.streams.some((s) => s.path === event.stream.path));
+      const child = project?.streams.find((s) => s.path === event.stream.path);
+      if (!project || !child?.parentPath) return;
+      if (project.streams.some((s) => s.parentPath === child.path)) return;
+      const childFile = this.app.vault.getAbstractFileByPath(child.path);
+      const parentFile = this.app.vault.getAbstractFileByPath(child.parentPath);
+      if (!(childFile instanceof TFile) || !(parentFile instanceof TFile)) return;
+
+      const mirrored = await this.repository.mirrorSubstreamLog(parentFile, childFile, event);
+      if (!mirrored) return;
+      this.statusWatcher.syncLogSnapshot(parentFile.path, mirrored.content);
+      const stream = streamRefOf(
+        parentFile.path,
+        this.app.metadataCache.getFileCache(parentFile)?.frontmatter,
+      );
+      if (stream) this.events.emitLogEntry({ ...mirrored.change, stream });
+    } catch (error) {
+      if (error instanceof RootFolderMissingError) return;
+      console.error(
+        "Axonite Projects: не удалось записать событие подстрима в лог родителя",
+        error,
+      );
+    }
   }
 
   /** Asserts `file` is a stream note, throwing a {@link LogEntryError} otherwise. */
