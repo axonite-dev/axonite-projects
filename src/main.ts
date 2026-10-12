@@ -283,7 +283,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
           this.repository,
           this.ganttStateStore,
           registerHost,
-          (path, dates) => this.changeStreamDates(path, dates),
+          (path, dates, reason) => this.changeStreamDates(path, dates, reason),
           (path, predecessors, keepRaw) =>
             this.changeStreamDependencies(path, predecessors, keepRaw),
           (path, parentPath) => this.changeStreamParent(path, parentPath),
@@ -718,11 +718,12 @@ export default class AxoniteProjectsPlugin extends Plugin {
    * the change log (calendar-marked entry, `updated` bump) and emitted as a
    * `log-entry` event — usually `add`, but `update`/`delete` when the change is
    * folded into a 📅 entry younger than an hour (see `setStreamDates`). Addressed
-   * by path — what the Gantt page has.
+   * by path — what the Gantt page has. `reason`, when given, ends the log entry.
    */
   private async changeStreamDates(
     path: string,
     dates: { start: number; end: number } | null,
+    reason?: string | null,
   ): Promise<boolean> {
     const file = this.app.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile)) {
@@ -733,6 +734,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       const logged = await this.repository.setStreamDates(
         file,
         dates ? { start: isoOfDayIndex(dates.start), end: isoOfDayIndex(dates.end) } : null,
+        reason,
       );
       if (logged) {
         // Keep the watcher's baseline ahead of the write so it does not re-emit

@@ -920,12 +920,23 @@ export function formatStreamDates(dates: StreamDates): string {
 /**
  * Renders the change-log line for a change of a stream's planned dates, opening
  * with {@link SCHEDULE_LOG_MARKER}: dates set for the first time, moved, or cleared.
- * `null` when nothing changed (the caller then writes no entry).
+ * A non-empty `reason` (asked on the Gantt page) is appended as `Причина: …`, folded
+ * to one line since a log entry is one. `null` when nothing changed (the caller then
+ * writes no entry). An entry carrying a reason no longer matches
+ * {@link parseScheduleChangeMessage}, so later nudges never fold into it.
  */
 export function scheduleChangeMessage(
   previous: StreamDates | null,
   next: StreamDates | null,
+  reason?: string | null,
 ): string | null {
+  const base = scheduleChangeBase(previous, next);
+  if (base === null) return null;
+  const why = reason?.replace(/\s+/g, " ").trim();
+  return why ? `${base} Причина: ${why}` : base;
+}
+
+function scheduleChangeBase(previous: StreamDates | null, next: StreamDates | null): string | null {
   if (previous === null && next === null) return null;
   if (previous === null && next !== null) {
     return `${SCHEDULE_LOG_MARKER} Сроки установлены: ${formatStreamDates(next)}.`;

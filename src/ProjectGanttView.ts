@@ -57,6 +57,7 @@ import {
 import { projectGanttIcon } from "@/ganttIcon";
 import { projectIconId } from "@/projectIcon";
 import { ProjectsRepository, RootFolderMissingError, StreamRenameResult } from "@/repository";
+import { askScheduleReason } from "@/ScheduleReasonModal";
 import {
   getStreamStatusTransitions,
   STREAM_PRIORITIES,
@@ -383,8 +384,15 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     private readonly store: GanttStateStore,
     /** Joins the plugin's refresh registry; returns the un-registration. */
     private readonly registerHost: (host: StreamsRefreshTarget) => () => void,
-    /** Writes a stream's planned dates (or clears them); the plugin owns the vault write. */
-    private readonly setDates: (path: string, dates: Bar | null) => Promise<boolean>,
+    /**
+     * Writes a stream's planned dates (or clears them), `reason` ending the change-log
+     * entry when given; the plugin owns the vault write.
+     */
+    private readonly setDates: (
+      path: string,
+      dates: Bar | null,
+      reason?: string | null,
+    ) => Promise<boolean>,
     /**
      * Writes a stream's `depends_on`: links to the streams at `predecessors` (paths, in
      * the order given) followed by `keepRaw`, the entries that resolved to nothing and
@@ -2173,7 +2181,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       finish();
       const changes = new Map(pushed);
       if (current.start !== bar.start || current.end !== bar.end) changes.set(row.path, current);
-      if (changes.size > 0) void this.commitDates(changes);
+      if (changes.size > 0) void this.commitDates(changes, row.path);
     };
     const onCancel = (): void => {
       finish();
@@ -2240,7 +2248,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       if (current.shift === 0) return;
       const changes = new Map(pushed);
       for (const [path, moved] of current.bars) changes.set(path, moved);
-      if (changes.size > 0) void this.commitDates(changes);
+      if (changes.size > 0) void this.commitDates(changes, row.path);
     };
     const onCancel = (): void => {
       finish();
@@ -2396,14 +2404,23 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
 
   /**
    * Writes the new dates of every changed bar, one note after another; a failed write
-   * redraws from the vault so the live moves that did not land are undone.
+   * redraws from the vault so the live moves that did not land are undone. When the
+   * change reschedules `subject` (a drag, a resize, a fit to the children — not the
+   * first scheduling of a bar), the reason is asked first ({@link askScheduleReason})
+   * and goes into the log entry of every note written, the streams pushed along
+   * included; skipping it writes the change without one. The bars stay where they
+   * were dropped while the prompt is open: `committing` holds the redraw back.
    */
-  private async commitDates(changes: ReadonlyMap<string, Bar>): Promise<void> {
+  private async commitDates(changes: ReadonlyMap<string, Bar>, subject?: string): Promise<void> {
     let ok = true;
     this.committing = true;
     try {
+      const reason =
+        subject === undefined
+          ? null
+          : await askScheduleReason(this.app, this.reasonSubject(subject, changes.size));
       for (const [path, bar] of changes) {
-        if (!(await this.setDates(path, bar))) ok = false;
+        if (!(await this.setDates(path, bar, reason))) ok = false;
       }
     } finally {
       this.committing = false;
@@ -2416,6 +2433,15 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     // The writes woke the plugin's refresh once per note; it ran into `committing` and
     // parked, so the chart is redrawn once here instead of mid-loop.
     this.flushRefresh();
+  }
+
+  /** The line under the reason prompt's title: which stream moved, and how many went along. */
+  private reasonSubject(path: string, changed: number): string {
+    const title = this.rowByPath.get(path)?.title ?? path;
+    const others = changed - 1;
+    return others > 0
+      ? `Стрим «${title}» · вместе с ним сдвинуто стримов: ${others}`
+      : `Стрим «${title}»`;
   }
 
   // --- Dependencies -----------------------------------------------------------------
@@ -2984,7 +3010,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         item
           .setTitle("Подогнать сроки под дочерние")
           .setIcon("calendar-check")
-          .onClick(() => void this.commitDates(new Map([[row.path, span]]))),
+          .onClick(() => void this.commitDates(new Map([[row.path, span]]), row.path)),
       );
     }
     if (own) {

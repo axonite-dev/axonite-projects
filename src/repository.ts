@@ -572,12 +572,14 @@ export class ProjectsRepository {
    * rewritten to describe the move from the dates it originally started from to
    * the new ones (`update`, its timestamp kept), or removed altogether when the
    * dates are back where they were (`delete`). So a burst of edits within an hour
-   * leaves one entry. Returns the resulting change and note content, or `null`
+   * leaves one entry. A `reason` is appended to the entry (see `scheduleChangeMessage`);
+   * an entry that already carries one is never folded into. Returns the resulting change and note content, or `null`
    * when the dates did not change (then only the frontmatter is rewritten).
    */
   async setStreamDates(
     file: TFile,
     dates: StreamDates | null,
+    reason?: string | null,
   ): Promise<{ change: LogEntryChange; content: string } | null> {
     let previous: StreamDates | null = null;
     await this.app.fileManager.processFrontMatter(file, (fm) => {
@@ -601,7 +603,7 @@ export class ProjectsRepository {
     const recent = last ? this.recentScheduleEntry(last, now) : null;
     if (recent) {
       const index = entries.length - 1;
-      const merged = scheduleChangeMessage(recent.previous, dates);
+      const merged = scheduleChangeMessage(recent.previous, dates, reason);
       if (merged === null) {
         const content = await this.app.vault.process(file, (c) => removeLogEntryAt(c, index));
         return { change: { op: "delete", entry: last }, content };
@@ -613,7 +615,7 @@ export class ProjectsRepository {
       return { change: { op: "update", entry, previous: last }, content };
     }
 
-    const text = scheduleChangeMessage(previous, dates) as string;
+    const text = scheduleChangeMessage(previous, dates, reason) as string;
     const timestamp = formatLogTimestamp(now);
     const content = await this.app.vault.process(file, (c) => appendLogEntry(c, timestamp, text));
     return { change: { op: "add", entry: { timestamp, text } }, content };
