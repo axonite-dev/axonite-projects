@@ -1347,12 +1347,15 @@
   margin-bottom: 0;
 }
 
-/* Переключатель проекта: иконка проекта, название и шеврон одной плоской кнопкой. */
+/* Переключатель проекта (в угловой ячейке над колонкой названий): иконка проекта,
+   название и шеврон одной плоской кнопкой; длинное название обрезается, «+» справа
+   остаётся на месте. */
 .axonite-projects-gantt-project-btn {
   display: inline-flex;
+  flex: 0 1 auto;
   align-items: center;
   gap: var(--size-4-1);
-  max-width: 40%;
+  min-width: 0;
   color: var(--text-normal);
   font-size: var(--font-ui-small);
   font-weight: var(--font-medium);
@@ -1536,6 +1539,11 @@
   position: sticky;
   left: 0;
   z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  min-width: 0;
+  padding: 0 var(--size-4-2);
   background-color: var(--background-primary);
   border-right: 1px solid var(--background-modifier-border);
   border-bottom: 1px solid var(--background-modifier-border);
@@ -1901,6 +1909,64 @@
   margin-top: -3px;
   border-radius: 50%;
   background-color: var(--interactive-accent);
+}
+
+/* Иконки приоритета и статуса в ячейке названия — выпадающие списки: подсветка при
+   наведении, как у плоской `clickable-icon`. Паддинг компенсирован отрицательным
+   отступом, чтобы раскладка строки не сдвигалась. */
+.axonite-projects-gantt-label .is-picker {
+  padding: var(--size-2-1);
+  margin: calc(-1 * var(--size-2-1));
+  margin-right: calc(var(--size-4-1) - var(--size-2-1));
+  border-radius: var(--radius-s);
+}
+
+.axonite-projects-gantt-label .is-picker:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+/* «+» нового стрима в угловой ячейке, сразу за переключателем проекта. */
+.axonite-projects-gantt-add-stream-btn {
+  flex: 0 0 auto;
+}
+
+/*
+ * «+ подстрим» в ячейке названия: справа от названия, прямо перед полосой точки
+ * «давно не менялся» (её держит правый паддинг ячейки). Лежит поверх хвоста названия,
+ * а не в потоке, чтобы при наведении название не переносилось; фон наследуется от
+ * ячейки (вместе со слоем подсветки), поэтому кнопка закрывает текст без заплатки.
+ */
+.axonite-projects-gantt-add-child-btn {
+  position: absolute;
+  top: 50%;
+  right: calc(var(--size-4-6) - var(--size-4-1));
+  display: none;
+  padding: var(--size-2-1);
+  transform: translateY(-50%);
+  background: inherit;
+}
+
+.axonite-projects-gantt-add-child-btn .svg-icon {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}
+
+.axonite-projects-gantt-label:hover .axonite-projects-gantt-add-child-btn {
+  display: inline-flex;
+}
+
+/* Своя подсветка — двойной слой поверх непрозрачного фона: подсветка `clickable-icon`
+   полупрозрачна, и сквозь неё проступал бы хвост названия. */
+.axonite-projects-gantt-label .axonite-projects-gantt-add-child-btn:hover {
+  background-color: var(--background-primary);
+  background-image:
+    linear-gradient(var(--background-modifier-hover), var(--background-modifier-hover)),
+    linear-gradient(var(--background-modifier-hover), var(--background-modifier-hover));
+}
+
+.axonite-projects-gantt-label.is-renaming .axonite-projects-gantt-add-child-btn,
+.axonite-projects-gantt-label.is-nesting .axonite-projects-gantt-add-child-btn {
+  display: none;
 }
 
 .axonite-projects-gantt-label.is-unscheduled .axonite-projects-streams-title-text {

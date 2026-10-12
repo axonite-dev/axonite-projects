@@ -289,6 +289,11 @@ export default class AxoniteProjectsPlugin extends Plugin {
           (path, parentPath) => this.changeStreamParent(path, parentPath),
           (parentPath, title) => this.createSubstream(parentPath, title),
           (path, title) => this.renameStream(path, title),
+          (project, title) => this.createProjectStream(project, title),
+          (path, status) =>
+            this.withStreamFile(path, (file) => this.changeStreamStatus(file, status)),
+          (path, priority) =>
+            this.withStreamFile(path, (file) => this.changeStreamPriority(file, priority)),
         ),
     );
     // Вкладки проектов, открытые в прошлой сессии, восстанавливаются сами: Obsidian
@@ -591,6 +596,27 @@ export default class AxoniteProjectsPlugin extends Plugin {
     }
   }
 
+  /**
+   * Creates a top-level stream titled `title` in the project named `projectName` (the
+   * Gantt corner's «+»). Like {@link createSubstream} it neither opens the note nor
+   * announces it — the chart flashes the new row. Resolves to the note's path, or
+   * `null` after reporting the failure.
+   */
+  private async createProjectStream(projectName: string, title: string): Promise<string | null> {
+    try {
+      const project = this.repository.buildTree().projects.find((p) => p.name === projectName);
+      if (!project) {
+        new Notice("Axonite Projects: проект не найден.");
+        return null;
+      }
+      const file = await this.repository.createStream(project, title);
+      return file.path;
+    } catch (error) {
+      this.reportCreateError(error, "стрим");
+      return null;
+    }
+  }
+
   private async renameStream(path: string, title: string): Promise<StreamRenameResult | null> {
     try {
       const { projects } = this.repository.buildTree();
@@ -635,6 +661,19 @@ export default class AxoniteProjectsPlugin extends Plugin {
     new ChangeStreamStatusModal(this.app, stream.status, (status) =>
       this.changeStreamStatus(stream.file, status),
     ).open();
+  }
+
+  /** Runs `write` on the stream note at `path` (the Gantt addresses streams by path). */
+  private async withStreamFile(
+    path: string,
+    write: (file: TFile) => Promise<boolean>,
+  ): Promise<boolean> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) {
+      new Notice("Axonite Projects: заметка стрима не найдена.");
+      return false;
+    }
+    return write(file);
   }
 
   /** Writes the new status; the watcher reconciles `updated` and the log. */

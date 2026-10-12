@@ -58,10 +58,13 @@ import { projectGanttIcon } from "@/ganttIcon";
 import { projectIconId } from "@/projectIcon";
 import { ProjectsRepository, RootFolderMissingError, StreamRenameResult } from "@/repository";
 import {
+  getStreamStatusTransitions,
+  STREAM_PRIORITIES,
   STREAM_PRIORITY_COLORS,
   STREAM_PRIORITY_ICONS,
   STREAM_PRIORITY_LABELS,
   StreamPriority,
+  StreamStatus,
   STREAM_STATUS_COLORS,
   STREAM_STATUS_ICONS,
   STREAM_STATUS_LABELS,
@@ -184,15 +187,24 @@ const FOLD_MS = 140;
 const FOLD_FALLBACK_MS = FOLD_MS + 120;
 
 /** The DOM of one drawn row: its name cell, its track, and its bar element and label when scheduled. */
-/** The inline draft row a new substream is named in (see `ProjectGanttView.beginDraft`). */
+/**
+ * Tints a menu item's icon. `iconEl` is set by `setIcon` but missing from the public
+ * typings, so it is reached defensively — the icon just stays uncoloured without it.
+ */
+function tintMenuIcon(item: MenuItem, color: string): void {
+  const iconEl = (item as unknown as { iconEl?: HTMLElement }).iconEl;
+  if (iconEl) iconEl.style.color = color;
+}
+
+/** The inline draft row a new stream or substream is named in (see `ProjectGanttView.beginDraft`). */
 interface GanttDraft {
   /**
    * `editing` while the name is typed; `committing` while the note is being created;
    * `awaiting` once it exists, until the redraw that draws the real row in its place.
    */
   phase: "editing" | "committing" | "awaiting";
-  /** Path of the stream the substream goes under. */
-  parentPath: string;
+  /** Path of the stream the substream goes under; `null` for a top-level stream. */
+  parentPath: string | null;
   label: HTMLElement;
   track: HTMLElement;
   input: HTMLInputElement;
@@ -351,6 +363,18 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    * {@link renderChart} (or right away when the chart is already up).
    */
   private pendingFocus: string | null = null;
+  /**
+   * A change of the grouping field (the priority, while grouped) made from this chart,
+   * waiting for the redraw that shows it (`ready`): if the row then stands elsewhere
+   * than at `index` (its place among the drawn rows before the change), it is focused —
+   * scrolled to and flashed — so a stream that jumped to another section is not lost.
+   */
+  private followChange: {
+    path: string;
+    index: number;
+    ready: (row: StreamRow) => boolean;
+    timer: number;
+  } | null = null;
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -387,6 +411,15 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       path: string,
       title: string,
     ) => Promise<StreamRenameResult | null>,
+    /**
+     * Creates a top-level stream titled `title` in the project `project`; resolves to the
+     * new note's path, or `null` once the plugin has reported the failure to the user.
+     */
+    private readonly createStream: (project: string, title: string) => Promise<string | null>,
+    /** Moves the stream at `path` to `status`; the plugin's watcher logs the change. */
+    private readonly setStatus: (path: string, status: StreamStatus) => Promise<boolean>,
+    /** Writes the stream's `priority` (no log entry). */
+    private readonly setPriority: (path: string, priority: StreamPriority) => Promise<boolean>,
   ) {
     super(leaf);
     // A static view, not a navigable file view: no back/forward history entries.
@@ -522,7 +555,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   // --- Header bar --------------------------------------------------------------
 
   /**
-   * The header bar: the zoom switcher («Дни» / «Недели» / «Месяцы»), the «Сегодня»
+   * The header bar (the project switcher and «+» live in the chart's corner cell, see
+   * {@link renderCorner}): the zoom switcher («Дни» / «Недели» / «Месяцы»), the «Сегодня»
    * button that scrolls the timeline to today, and — at the far right — the streams
    * filter button shared with the streams widget. Stays above the chart; only the
    * chart scrolls.
@@ -531,7 +565,6 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const bar = parent.createDiv({
       cls: "axonite-projects-report-filters axonite-projects-gantt-toolbar",
     });
-    this.renderProjectSwitcher(bar);
     bar.createSpan({ cls: "axonite-projects-report-filters-label", text: "Масштаб" });
 
     const scales = bar.createDiv({ cls: "axonite-projects-gantt-scale" });
@@ -573,12 +606,27 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
-   * The project switcher at the toolbar's left: the current project's icon and name
+   * The corner cell over the names column: the project switcher, then a «+» that adds
+   * a top-level stream to the project.
+   */
+  private renderCorner(corner: HTMLElement): void {
+    this.renderProjectSwitcher(corner);
+    const add = corner.createEl("button", {
+      cls: "clickable-icon axonite-projects-gantt-add-stream-btn",
+    });
+    add.type = "button";
+    setIcon(add, "plus");
+    setTooltip(add, "Добавить стрим");
+    add.addEventListener("click", () => this.beginDraft(null));
+  }
+
+  /**
+   * The project switcher in the chart's corner: the current project's icon and name
    * with a chevron; clicking opens a menu of every project in the vault, and picking
    * one re-targets *this* tab (see {@link switchProject}) — the page is not left.
    */
-  private renderProjectSwitcher(bar: HTMLElement): void {
-    const button = bar.createEl("button", {
+  private renderProjectSwitcher(parent: HTMLElement): void {
+    const button = parent.createEl("button", {
       cls: "axonite-projects-report-quick-btn axonite-projects-gantt-project-btn",
     });
     button.type = "button";
@@ -888,58 +936,78 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
-   * Opens the inline draft row a new substream of `parentPath` is named in: a row
-   * under the parent's last visible child (or right under the parent) whose name cell
-   * is a text field. Enter creates the note, Escape drops the row; leaving the field
-   * with a name commits it, leaving it empty drops it. No modal, no dates, no links:
-   * the stage appears where the eye already is, and the rest is the row's own menu.
-   * One draft at a time — asking again refocuses it. A folded parent is unfolded
-   * first. `fromRowPath` is the row the menu was opened on: the anchor when the parent
-   * itself is not drawn (hidden by the filter, its children promoted to roots).
+   * Opens the inline draft row a new stream is named in: a row whose name cell is a
+   * text field. With `parentPath` it is a substream, under the parent's last visible
+   * child (or right under the parent); with `null` a top-level stream of the project,
+   * at the top of the list (the corner's «+»). Enter creates the note, Escape drops the
+   * row; leaving the field with a name commits it, leaving it empty drops it. No
+   * modal, no dates, no links: the stream appears where the eye already is, and the
+   * rest is the row's own menu. One draft at a time — asking again refocuses it. A
+   * folded parent is unfolded first.
    */
-  private beginDraft(parentPath: string, fromRowPath: string): void {
+  private beginDraft(parentPath: string | null): void {
     if (this.draft || this.rename) {
       this.focusPendingInput();
       return;
     }
-    if (this.rowEls.has(parentPath) && this.state.collapsedParents.includes(parentPath)) {
-      this.toggleParent(parentPath);
-    }
-    const parentEls = this.rowEls.get(parentPath);
-    const children = parentEls ? this.visibleChildrenOf(parentPath) : [];
-    const last =
-      children.length > 0 ? this.rowEls.get(children[children.length - 1].path) : undefined;
-    const anchor = last ?? parentEls ?? this.rowEls.get(fromRowPath);
-    const section = anchor?.track.parentElement;
-    if (!anchor || !section) return;
-    const parentRow = this.rowByPath.get(parentPath);
-
     const label = document.createElement("div");
     label.addClass("axonite-projects-gantt-label", "is-draft");
-    // Another stream's name dropped on the draft nests it under the same parent, as a
-    // drop on a sibling would; without a path the cell would read as the unnest zone.
-    label.dataset.path = parentPath;
-    if (parentRow) label.style.boxShadow = `inset 5px 0 0 0 ${parentRow.kindColor}`;
-    label.createSpan({ cls: "axonite-projects-gantt-lane is-last" });
-    label.createSpan({ cls: "axonite-projects-gantt-row-chevron is-empty" });
-    const input = label.createEl("input", { cls: "axonite-projects-gantt-draft-input" });
-    input.type = "text";
-    input.placeholder = "Название подстрима";
     const track = document.createElement("div");
     track.addClass("axonite-projects-gantt-track", "is-draft");
+    let input: HTMLInputElement;
+    let prevLastLane: HTMLElement | null = null;
+    let fadedCells: HTMLElement[] = [];
 
-    // The draft is the last child now: the elbow moves down to it, and the row above it
-    // — the previous last child, or a parent that had no children yet — is inside the
-    // group, so its separator fades.
-    const prevLastLane =
-      last?.label.querySelector<HTMLElement>(".axonite-projects-gantt-lane") ?? null;
-    prevLastLane?.removeClass("is-last");
-    const fadedCells = [anchor.label, anchor.track].filter(
-      (cell) => !cell.hasClass("is-group-inner"),
-    );
-    for (const cell of fadedCells) cell.addClass("is-group-inner");
-    section.insertBefore(label, anchor.track.nextSibling);
-    section.insertBefore(track, label.nextSibling);
+    if (parentPath === null) {
+      // The top of the first unfolded section — under its heading when grouped: the new
+      // stream's own place is known only once its note exists; the redraw moves it there.
+      const sections = Array.from(
+        this.chartEl?.querySelectorAll<HTMLElement>(".axonite-projects-gantt-section") ?? [],
+      );
+      const headingOf = (el: HTMLElement): HTMLElement | null =>
+        el.querySelector<HTMLElement>(":scope > .axonite-projects-gantt-group");
+      const section =
+        sections.find((el) => !headingOf(el)?.hasClass("is-collapsed")) ?? sections[0];
+      if (!section) return;
+      const heading = headingOf(section);
+      label.createSpan({ cls: "axonite-projects-gantt-row-chevron is-empty" });
+      input = label.createEl("input", { cls: "axonite-projects-gantt-draft-input" });
+      input.placeholder = "Название стрима";
+      section.insertBefore(label, heading ? heading.nextSibling : section.firstChild);
+      section.insertBefore(track, label.nextSibling);
+    } else {
+      if (this.rowEls.has(parentPath) && this.state.collapsedParents.includes(parentPath)) {
+        this.toggleParent(parentPath);
+      }
+      const parentEls = this.rowEls.get(parentPath);
+      const children = parentEls ? this.visibleChildrenOf(parentPath) : [];
+      const last =
+        children.length > 0 ? this.rowEls.get(children[children.length - 1].path) : undefined;
+      const anchor = last ?? parentEls;
+      const section = anchor?.track.parentElement;
+      if (!anchor || !section) return;
+      const parentRow = this.rowByPath.get(parentPath);
+
+      // Another stream's name dropped on the draft nests it under the same parent, as a
+      // drop on a sibling would; without a path the cell would read as the unnest zone.
+      label.dataset.path = parentPath;
+      if (parentRow) label.style.boxShadow = `inset 5px 0 0 0 ${parentRow.kindColor}`;
+      label.createSpan({ cls: "axonite-projects-gantt-lane is-last" });
+      label.createSpan({ cls: "axonite-projects-gantt-row-chevron is-empty" });
+      input = label.createEl("input", { cls: "axonite-projects-gantt-draft-input" });
+      input.placeholder = "Название подстрима";
+
+      // The draft is the last child now: the elbow moves down to it, and the row above
+      // it — the previous last child, or a parent that had no children yet — is inside
+      // the group, so its separator fades.
+      prevLastLane = last?.label.querySelector<HTMLElement>(".axonite-projects-gantt-lane") ?? null;
+      prevLastLane?.removeClass("is-last");
+      fadedCells = [anchor.label, anchor.track].filter((cell) => !cell.hasClass("is-group-inner"));
+      for (const cell of fadedCells) cell.addClass("is-group-inner");
+      section.insertBefore(label, anchor.track.nextSibling);
+      section.insertBefore(track, label.nextSibling);
+    }
+    input.type = "text";
 
     // The name cell's own gestures — nest drag, open on click, the menu — stay out.
     for (const type of ["pointerdown", "click", "contextmenu"] as const) {
@@ -977,7 +1045,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       awaitingPath: null,
       timer: null,
     };
-    this.layoutEnvelope(parentPath);
+    if (parentPath !== null) this.layoutEnvelope(parentPath);
     // The arrows are one layer over the whole chart; the rows below just moved.
     this.layoutDependencies(this.bars);
     window.setTimeout(() => input.focus(), 0);
@@ -1002,7 +1070,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     draft.phase = "committing";
     draft.input.disabled = true;
     draft.label.addClass("is-busy");
-    const path = await this.createSubstream(draft.parentPath, title);
+    const path =
+      draft.parentPath === null
+        ? await this.createStream(this.projectName, title)
+        : await this.createSubstream(draft.parentPath, title);
     if (this.draft !== draft) return;
     if (path === null) {
       draft.phase = "editing";
@@ -1041,7 +1112,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     draft.track.remove();
     draft.prevLastLane?.addClass("is-last");
     for (const cell of draft.fadedCells) cell.removeClass("is-group-inner");
-    this.layoutEnvelope(draft.parentPath);
+    if (draft.parentPath !== null) this.layoutEnvelope(draft.parentPath);
   }
 
   /** Forgets the draft once a redraw has taken its row away with the scroller's contents. */
@@ -1304,6 +1375,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const scroll = this.scrollEl;
     if (!scroll) return;
     this.refreshPending = false;
+    // The vertical position is carried over explicitly: emptying the scroller lets the
+    // browser clamp `scrollTop` to the momentarily shorter content as soon as anything
+    // mid-build forces a layout, which reads as a jump on a mere refresh.
+    const top = scroll.scrollTop;
     scroll.empty();
     // The draft row (if any) just went with the scroller's contents: either its stream
     // is among the rows now, or the chart changed under it (zoom, filter, grouping).
@@ -1416,8 +1491,47 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.layoutDependencies(this.bars);
     if (leftEdgeDay === null) this.scrollToToday(false);
     else scroll.scrollLeft = (leftEdgeDay - range.start) * dayWidth;
+    scroll.scrollTop = top;
     this.layoutResizer();
+    this.applyFollowChange();
     this.applyPendingFocus();
+  }
+
+  /**
+   * Starts following the row at `path` through a change of the field it is
+   * grouped by (see {@link followChange}); `ready` tells the redraw that carries the
+   * new value. Given up after {@link DRAFT_AWAIT_MS} — the write may have failed.
+   */
+  private followAfterChange(path: string, ready: (row: StreamRow) => boolean): void {
+    if (this.followChange) window.clearTimeout(this.followChange.timer);
+    const follow = {
+      path,
+      index: [...this.rowEls.keys()].indexOf(path),
+      ready,
+      timer: window.setTimeout(() => {
+        if (this.followChange === follow) this.followChange = null;
+      }, DRAFT_AWAIT_MS),
+    };
+    this.followChange = follow;
+  }
+
+  /**
+   * Consumes {@link followChange} once the drawn rows carry the change: a row that moved
+   * becomes the {@link pendingFocus}. One the streams filter now hides is let go — the
+   * focus would clear the filter to show it, undoing a choice the user made.
+   */
+  private applyFollowChange(): void {
+    const follow = this.followChange;
+    if (!follow) return;
+    const row = this.rowByPath.get(follow.path);
+    if (!row) return;
+    if (!follow.ready(row)) return;
+    window.clearTimeout(follow.timer);
+    this.followChange = null;
+    if (applyStreamsFilter([row], this.state.filter).length === 0) return;
+    if ([...this.rowEls.keys()].indexOf(follow.path) !== follow.index) {
+      this.pendingFocus = follow.path;
+    }
   }
 
   /** The (fractional) day index at the timeline's left edge, or `null` before the first draw. */
@@ -1483,7 +1597,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
 
   /**
    * The sticky header, in its own one-row grid above the sections: a corner cell over
-   * the label column, then two rows over the timeline — months on top, days or weeks
+   * the label column (project switcher and «+», see {@link renderCorner}), then two rows over the timeline — months on top, days or weeks
    * (per the scale) below. Today's cell in the bottom row is marked.
    */
   private renderTimelineHeader(
@@ -1493,7 +1607,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     today: number,
   ): void {
     const head = chart.createDiv({ cls: "axonite-projects-gantt-head" });
-    head.createDiv({ cls: "axonite-projects-gantt-corner" });
+    this.renderCorner(head.createDiv({ cls: "axonite-projects-gantt-corner" }));
     const header = head.createDiv({ cls: "axonite-projects-gantt-header" });
     const months = header.createDiv({ cls: "axonite-projects-gantt-header-row is-months" });
     const dayWidth = GANTT_SCALE_DEFS[this.state.scale].dayWidth;
@@ -1650,12 +1764,36 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     setIcon(statusIcon, STREAM_STATUS_ICONS[row.status]);
     statusIcon.style.color = STREAM_STATUS_COLORS[row.status];
     statusIcon.setAttribute("aria-label", STREAM_STATUS_LABELS[row.status]);
+    // Both icons are pickers: a click opens the same list as the row menu's submenu.
+    this.makeIconPicker(
+      priorityIcon,
+      `Приоритет: ${STREAM_PRIORITY_LABELS[row.priority]}`,
+      (menu) => this.fillPriorityMenu(menu, row),
+    );
+    this.makeIconPicker(statusIcon, `Статус: ${STREAM_STATUS_LABELS[row.status]}`, (menu) =>
+      this.fillStatusMenu(menu, row),
+    );
     // Created for every parent and shown only while its children stick out of its
     // window: the chart scrolls sideways, so the child's bar poking out of the envelope
     // can be off-screen while the name cell — sticky — is not.
     const warn = isParent ? label.createSpan({ cls: "axonite-projects-gantt-warn" }) : null;
     if (warn) setIcon(warn, "triangle-alert");
     const title = label.createSpan({ cls: "axonite-projects-streams-title-text", text: row.title });
+    // «+ подстрим» right of the title, shown on hover (see `styles.css`) — on a
+    // top-level stream only: nesting is one level deep, a substream has no substreams.
+    if (!this.tree.parentOf.has(row.path)) {
+      const addChild = label.createSpan({
+        cls: "clickable-icon axonite-projects-gantt-add-child-btn",
+      });
+      setIcon(addChild, "plus");
+      setTooltip(addChild, "Добавить подстрим");
+      // The name cell's own gestures — nest drag, open on click — stay out.
+      addChild.addEventListener("pointerdown", (event) => event.stopPropagation());
+      addChild.addEventListener("click", (event) => {
+        event.stopPropagation();
+        this.beginDraft(row.path);
+      });
+    }
     // Full title on hover, but only while the column is too narrow to show it whole.
     label.addEventListener("pointerenter", () => {
       setTooltip(title, title.scrollWidth > title.clientWidth ? row.title : "");
@@ -1709,6 +1847,59 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       );
     }
     if (warn) this.layoutOverflowWarn(row.path, this.bars);
+  }
+
+  /**
+   * Turns a name cell's icon into a picker: a click opens a menu under it filled by
+   * `fill`. The cell's own gestures — nest drag, open the note — stay out.
+   */
+  private makeIconPicker(icon: HTMLElement, tooltip: string, fill: (menu: Menu) => void): void {
+    icon.addClass("is-picker");
+    setTooltip(icon, tooltip);
+    icon.addEventListener("pointerdown", (event) => event.stopPropagation());
+    icon.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const menu = new Menu();
+      // Force the DOM menu: the native macOS menu can't render custom Lucide icons.
+      menu.setUseNativeMenu(false);
+      fill(menu);
+      const rect = icon.getBoundingClientRect();
+      menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 });
+    });
+  }
+
+  /** The allowed status transitions of `row`, each tinted with its target status's colour. */
+  private fillStatusMenu(menu: Menu, row: StreamRow): void {
+    for (const { to, label } of getStreamStatusTransitions(row.status)) {
+      menu.addItem((item) => {
+        item
+          .setTitle(label)
+          .setIcon(STREAM_STATUS_ICONS[to])
+          .onClick(() => void this.setStatus(row.path, to));
+        tintMenuIcon(item, STREAM_STATUS_COLORS[to]);
+      });
+    }
+  }
+
+  /** Every priority, the current one ticked, each icon in its colour. */
+  private fillPriorityMenu(menu: Menu, row: StreamRow): void {
+    for (const priority of STREAM_PRIORITIES) {
+      menu.addItem((item) => {
+        item
+          .setTitle(STREAM_PRIORITY_LABELS[priority])
+          .setIcon(STREAM_PRIORITY_ICONS[priority])
+          .setChecked(priority === row.priority)
+          .onClick(() => {
+            if (priority === row.priority) return;
+            // Followed only while it is the grouping field: then the row changes section.
+            if (this.state.groupBy === "priority") {
+              this.followAfterChange(row.path, (next) => next.priority === priority);
+            }
+            void this.setPriority(row.path, priority);
+          });
+        tintMenuIcon(item, STREAM_PRIORITY_COLORS[priority]);
+      });
+    }
   }
 
   /**
@@ -2751,15 +2942,35 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         .setIcon("pencil")
         .onClick(() => this.beginRename(row)),
     );
+    menu.addSeparator();
+    menu.addItem((item) => {
+      item.setTitle("Статус").setIcon(STREAM_STATUS_ICONS[row.status]);
+      tintMenuIcon(item, STREAM_STATUS_COLORS[row.status]);
+      // `setSubmenu` exists at runtime (Obsidian ≥ 1.4) but is missing from the public
+      // typings (see `StreamStatusPanel`).
+      const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
+      submenu.setUseNativeMenu(false);
+      this.fillStatusMenu(submenu, row);
+    });
+    menu.addItem((item) => {
+      item.setTitle("Приоритет").setIcon(STREAM_PRIORITY_ICONS[row.priority]);
+      tintMenuIcon(item, STREAM_PRIORITY_COLORS[row.priority]);
+      const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
+      submenu.setUseNativeMenu(false);
+      this.fillPriorityMenu(submenu, row);
+    });
+    menu.addSeparator();
     menu.addItem((item) => this.buildDependsOnItem(item, menu, row));
     menu.addItem((item) => this.buildParentItem(item, menu, row));
-    // A new stage goes under this stream, or — from a child's row — beside it.
-    menu.addItem((item) =>
-      item
-        .setTitle("Добавить подстрим")
-        .setIcon("plus")
-        .onClick(() => this.beginDraft(this.tree.parentOf.get(row.path) ?? row.path, row.path)),
-    );
+    // A new stage goes under a top-level stream; a substream has none of its own.
+    if (!this.tree.parentOf.has(row.path)) {
+      menu.addItem((item) =>
+        item
+          .setTitle("Добавить подстрим")
+          .setIcon("plus")
+          .onClick(() => this.beginDraft(row.path)),
+      );
+    }
     // Reconciling the plan with the work is a deliberate act, so it is offered rather
     // than applied: the window and its children are allowed to disagree until then.
     const span = rollupBar(
