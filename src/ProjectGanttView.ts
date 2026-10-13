@@ -57,6 +57,7 @@ import {
 } from "@/gantt";
 import { projectGanttIcon } from "@/ganttIcon";
 import { projectIconId } from "@/projectIcon";
+import { openProjectReportTab, PROJECT_REPORT_ICON } from "@/ProjectReportView";
 import { ProjectsRepository, RootFolderMissingError, StreamRenameResult } from "@/repository";
 import { askScheduleReason } from "@/ScheduleReasonModal";
 import {
@@ -614,18 +615,27 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
-   * The corner cell over the names column: the project switcher, then a «+» that adds
-   * a top-level stream to the project.
+   * The corner cell over the names column: the project switcher on the left, and at the
+   * right edge a «+» that adds a top-level stream to the project, then a button opening
+   * the project's report page (see {@link openProjectReportTab}).
    */
   private renderCorner(corner: HTMLElement): void {
     this.renderProjectSwitcher(corner);
-    const add = corner.createEl("button", {
-      cls: "clickable-icon axonite-projects-gantt-add-stream-btn",
-    });
+    const actions = corner.createDiv({ cls: "axonite-projects-gantt-corner-actions" });
+    const add = actions.createEl("button", { cls: "clickable-icon" });
     add.type = "button";
     setIcon(add, "plus");
     setTooltip(add, "Добавить стрим");
     add.addEventListener("click", () => this.beginDraft(null));
+
+    const report = actions.createEl("button", { cls: "clickable-icon" });
+    report.type = "button";
+    setIcon(report, PROJECT_REPORT_ICON);
+    setTooltip(report, "Отчёты");
+    report.addEventListener(
+      "click",
+      () => void openProjectReportTab(this.app.workspace, this.projectName),
+    );
   }
 
   /**

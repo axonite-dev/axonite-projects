@@ -1925,9 +1925,13 @@
   background-color: var(--background-modifier-hover);
 }
 
-/* «+» нового стрима в угловой ячейке, сразу за переключателем проекта. */
-.axonite-projects-gantt-add-stream-btn {
+/* Кнопки угловой ячейки — «+» нового стрима и отчёты — прижаты к её правому краю. */
+.axonite-projects-gantt-corner-actions {
+  display: flex;
   flex: 0 0 auto;
+  align-items: center;
+  gap: var(--size-4-1);
+  margin-left: auto;
 }
 
 /*
