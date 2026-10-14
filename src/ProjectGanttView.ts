@@ -117,6 +117,15 @@ const ROW_HEIGHT = 36;
 const DEFAULT_BAR_DAYS = 7;
 /** Visible slice of a month (px) below which its header label is hidden rather than squeezed. */
 const MIN_MONTH_LABEL_WIDTH = 24;
+
+/** A label kept centered in the visible part of its cell (see `layoutMonthLabels`). */
+interface ScrollLabel {
+  el: HTMLElement;
+  /** The cell's offset and width over the timeline, in pixels. */
+  left: number;
+  width: number;
+  natural?: number;
+}
 /** Pointer travel (px) below which a press-and-release counts as a click, not a drag. */
 const CLICK_SLOP = 3;
 /**
@@ -187,8 +196,6 @@ const DRAFT_AWAIT_MS = 3000;
 
 /** How long (ms) a section takes to fold or unfold — keep in step with `--axonite-gantt-fold` in `styles.css`. */
 const FOLD_MS = 140;
-/** Section key of the «Спринты» pseudo-group (no priority id collides with it). */
-const SPRINTS_SECTION = "sprints";
 /** How long (ms) a fold may run before the timer finishes it, in case `transitionend` never fires. */
 const FOLD_FALLBACK_MS = FOLD_MS + 120;
 
@@ -272,8 +279,6 @@ interface SectionEls {
   rows: StreamRow[];
   /** Drops the listeners of the fold running on this section, if one is (see {@link ProjectGanttView.animateFold}). */
   cancelFold: (() => void) | null;
-  /** Draws the rows of a section that holds no streams (the sprints) when it is unfolded. */
-  drawRows?: () => void;
 }
 
 /**
@@ -325,7 +330,9 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    * Month labels of the current header with their cell geometry (px along the
    * timeline) — re-centered inside the *visible* part of each month on every scroll.
    */
-  private monthLabels: { el: HTMLElement; left: number; width: number; natural?: number }[] = [];
+  private monthLabels: ScrollLabel[] = [];
+  /** The sprint cells' labels, kept centered in their visible part like {@link monthLabels}. */
+  private sprintLabels: ScrollLabel[] = [];
   /** `true` while a bar (or a new-bar ghost) is being dragged — redraws wait for the drop. */
   private dragging = false;
   /** A refresh arrived mid-drag; run it when the drag ends. */
@@ -1033,7 +1040,6 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       label.dataset.path = parentPath;
       if (parentRow) label.style.boxShadow = `inset 5px 0 0 0 ${parentRow.kindColor}`;
       label.createSpan({ cls: "axonite-projects-gantt-lane is-last" });
-      label.createSpan({ cls: "axonite-projects-gantt-row-chevron is-empty" });
       input = label.createEl("input", { cls: "axonite-projects-gantt-draft-input" });
       input.placeholder = "Название подстрима";
 
@@ -1321,14 +1327,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    * been built yet — the toggle simply redraws.
    */
   private toggleSection(key: string): void {
-    let closing: boolean;
-    if (key === SPRINTS_SECTION) {
-      closing = !this.state.sprintsCollapsed;
-      this.state.sprintsCollapsed = closing;
-    } else {
-      closing = !this.foldedSections().has(key);
-      this.state.collapsed = toggleCollapsedSection(this.state.collapsed, this.state.groupBy, key);
-    }
+    const closing = !this.foldedSections().has(key);
+    this.state.collapsed = toggleCollapsedSection(this.state.collapsed, this.state.groupBy, key);
     this.saveViewState();
     const els = this.sectionEls.get(key);
     const view = this.lastView;
@@ -1343,9 +1343,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     // The rows are still there when this unfold interrupts a fold that has not landed
     // yet — drawing them again would double the section.
     const drawn = els.section.querySelector(".axonite-projects-gantt-label") !== null;
-    if (!closing && !drawn && els.drawRows) {
-      els.drawRows();
-    } else if (!closing && !drawn) {
+    if (!closing && !drawn) {
       const now = new Date();
       // Re-flattened rather than replayed: a subtree inside this section may have been
       // folded since it was last drawn, and it must come back folded.
@@ -1690,10 +1688,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
-   * The «Спринты» pseudo-group, first in the chart whatever the grouping: a section
-   * heading like a priority group's (sticky under the timeline header, folding the
-   * section away on a click, the fold remembered per project), then one row per team
-   * of the project. Not part of the streams filter, the dependencies or any drag.
+   * The sprints section, first in the chart whatever the grouping and pinned under the
+   * timeline header: one row per team of the project («Спринты <team>»), no heading
+   * and no fold — it is always there. Not part of the streams filter, the dependencies
+   * or any drag.
    */
   private renderSprintsSection(
     chart: HTMLElement,
@@ -1705,24 +1703,15 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.sprintsObserver?.disconnect();
     this.sprintsObserver = null;
     chart.style.removeProperty("--axonite-gantt-sprints");
+    this.sprintLabels = [];
     if (this.teams.length === 0) return;
     const section = chart.createDiv({ cls: "axonite-projects-gantt-section is-sprints" });
     // The section is pinned under the header and opaque, so it hides the chart's grid
-    // overlay — it carries its own copy, ahead of the heading so a fold keeps it.
+    // overlay — it carries its own copy.
     this.renderGridOverlay(section, range, unit, today, timelineWidth);
-    const closed = this.state.sprintsCollapsed;
-    const { header, caption } = this.renderGroupHeader(section, SPRINTS_SECTION, closed);
-    this.sectionEls.set(SPRINTS_SECTION, {
-      section,
-      header,
-      caption,
-      rows: [],
-      cancelFold: null,
-      drawRows: () => this.renderTeamRows(section, range),
-    });
-    if (!closed) this.renderTeamRows(section, range);
-    // The priority headings hang under the pinned section, whose height changes while
-    // it folds — they follow it through `--axonite-gantt-sprints`.
+    this.renderTeamRows(section, range);
+    // The priority headings hang under the pinned section — they follow its height
+    // through `--axonite-gantt-sprints`.
     this.sprintsObserver = new ResizeObserver(() => {
       chart.style.setProperty("--axonite-gantt-sprints", `${section.offsetHeight}px`);
     });
@@ -1731,25 +1720,35 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
 
   /**
    * One row per team, drawn like a stream's: its name in the names column (a click
-   * opens the team note) and its sprints as neutral bars over the timeline. Hovering a
+   * opens the team note) and its sprints as calendar-like cells over the timeline. Hovering a
    * sprint lays its window over the rows (see {@link showSprintBand}); a click opens
    * the sprint note.
    */
   private renderTeamRows(section: HTMLElement, range: GanttRange): void {
     const dayWidth = GANTT_SCALE_DEFS[this.state.scale].dayWidth;
+    this.sprintLabels = [];
     for (const team of this.teams) {
       const label = section.createDiv({ cls: "axonite-projects-gantt-label is-team" });
-      label.createSpan({ cls: "axonite-projects-streams-title-text", text: team.title });
+      // No heading above the rows: each one says what it is.
+      label.createSpan({
+        cls: "axonite-projects-streams-title-text",
+        text: `Спринты ${team.title}`,
+      });
       label.addEventListener("click", () => this.openStream(team.path));
       const track = section.createDiv({ cls: "axonite-projects-gantt-track is-team" });
 
       for (const segment of sprintSegments(team.sprints, range)) {
         const { sprint } = segment;
-        const bar = track.createDiv({ cls: "axonite-projects-gantt-bar is-sprint" });
-        // The geometry of a stream's bar (see `barLeft` / `barRight`).
-        bar.style.left = `${segment.offset * dayWidth + 1}px`;
-        bar.style.width = `${Math.max(segment.days * dayWidth - 2, 4)}px`;
-        bar.createSpan({ cls: "axonite-projects-gantt-bar-dates", text: sprint.title });
+        // A cell the full height of the row, edge to edge with its neighbours, like the
+        // timeline header's — not a stream's bar: sprints tile the time, they are not work.
+        const bar = track.createDiv({ cls: "axonite-projects-gantt-sprint" });
+        bar.style.left = `${segment.offset * dayWidth}px`;
+        bar.style.width = `${segment.days * dayWidth}px`;
+        this.sprintLabels.push({
+          el: bar.createSpan({ text: sprint.title }),
+          left: segment.offset * dayWidth,
+          width: segment.days * dayWidth,
+        });
         if (sprint.start !== undefined && sprint.end !== undefined) {
           const dates = `${formatShortDay(dayIndexOf(sprint.start))} — ${formatShortDay(dayIndexOf(sprint.end))}`;
           setTooltip(bar, `${team.title} · ${sprint.title}\n${dates}`);
@@ -1759,6 +1758,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         bar.addEventListener("click", () => this.openStream(sprint.path));
       }
     }
+    this.layoutMonthLabels();
   }
 
   /**
@@ -1777,7 +1777,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
-   * Centers each month label inside the part of its cell that is currently visible —
+   * Centers each month (and sprint) label inside the part of its cell that is currently visible —
    * CSS `sticky` can only pin an edge, so the center is computed on every scroll. The
    * visible window of the timeline is the viewport minus the sticky label column. A
    * label wider than the visible slice is squeezed to that slice and ellipsized, so a
@@ -1786,10 +1786,11 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    */
   private layoutMonthLabels(): void {
     const scroll = this.scrollEl;
-    if (!scroll || this.monthLabels.length === 0) return;
+    const labels = [...this.monthLabels, ...this.sprintLabels];
+    if (!scroll || labels.length === 0) return;
     const windowLeft = scroll.scrollLeft;
     const windowRight = windowLeft + Math.max(scroll.clientWidth - this.state.labelWidth, 0);
-    for (const label of this.monthLabels) {
+    for (const label of labels) {
       const { el, left, width } = label;
       const visibleLeft = Math.max(left, windowLeft);
       const visibleRight = Math.min(left + width, windowRight);
@@ -1828,7 +1829,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    */
   private renderGroupHeader(
     section: HTMLElement,
-    key: StreamPriority | typeof SPRINTS_SECTION,
+    key: StreamPriority,
     closed: boolean,
   ): { header: HTMLElement; caption: HTMLElement } {
     const header = section.createDiv({ cls: "axonite-projects-gantt-group" });
@@ -1841,7 +1842,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     setIcon(chevron, "chevron-down");
     caption.createSpan({
       cls: "axonite-projects-gantt-group-title",
-      text: key === SPRINTS_SECTION ? "Спринты" : STREAM_PRIORITY_LABELS[key],
+      text: STREAM_PRIORITY_LABELS[key],
     });
     setTooltip(caption, closed ? "Развернуть группу" : "Свернуть группу");
     header.addEventListener("click", () => this.toggleSection(key));
@@ -1876,40 +1877,47 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     if (streamStaleness(row, now)) label.addClass("is-stale");
     // A nested stream is offset by one rail lane. The lane is an element rather than
     // padding because the kind stripe is an inline `box-shadow` at the cell's own edge,
-    // which no padding can move out of the way — the lane simply sits to its right.
+    // which no padding can move out of the way — the lane simply sits to its right. It
+    // takes the place of a top-level row's chevron and priority icon: a substream has
+    // no substreams to fold and no priority on the chart (its group sits in its parent's
+    // section anyway, so the icon and the menu's «Приоритет» are the root's only), and
+    // the status icons of a subtree line up.
+    const isSubstream = this.tree.parentOf.has(row.path);
     if (node.depth > 0) {
       const lane = label.createSpan({ cls: "axonite-projects-gantt-lane" });
       lane.toggleClass("is-last", node.lastChild);
     }
-    // Both levels reserve the chevron's width, so the titles of a subtree line up.
     const isParent = this.tree.childrenOf.has(row.path);
-    const chevron = label.createSpan({ cls: "axonite-projects-gantt-row-chevron" });
-    if (node.hasChildren) {
-      setIcon(chevron, "chevron-down");
-      label.toggleClass("is-collapsed", node.collapsed);
-      setTooltip(chevron, node.collapsed ? "Развернуть подстримы" : "Свернуть подстримы");
-      chevron.addEventListener("click", (event) => {
-        // The name cell opens the note on click; the chevron must not.
-        event.stopPropagation();
-        this.toggleParent(row.path);
-      });
-    } else {
-      chevron.addClass("is-empty");
+    if (!isSubstream) {
+      // Every top-level row reserves the chevron's width, so the titles line up.
+      const chevron = label.createSpan({ cls: "axonite-projects-gantt-row-chevron" });
+      if (node.hasChildren) {
+        setIcon(chevron, "chevron-down");
+        label.toggleClass("is-collapsed", node.collapsed);
+        setTooltip(chevron, node.collapsed ? "Развернуть подстримы" : "Свернуть подстримы");
+        chevron.addEventListener("click", (event) => {
+          // The name cell opens the note on click; the chevron must not.
+          event.stopPropagation();
+          this.toggleParent(row.path);
+        });
+      } else {
+        chevron.addClass("is-empty");
+      }
+      const priorityIcon = label.createSpan({ cls: "axonite-projects-streams-priority-icon" });
+      setIcon(priorityIcon, STREAM_PRIORITY_ICONS[row.priority]);
+      priorityIcon.style.color = STREAM_PRIORITY_COLORS[row.priority];
+      priorityIcon.setAttribute("aria-label", `Приоритет: ${STREAM_PRIORITY_LABELS[row.priority]}`);
+      this.makeIconPicker(
+        priorityIcon,
+        `Приоритет: ${STREAM_PRIORITY_LABELS[row.priority]}`,
+        (menu) => this.fillPriorityMenu(menu, row),
+      );
     }
-    const priorityIcon = label.createSpan({ cls: "axonite-projects-streams-priority-icon" });
-    setIcon(priorityIcon, STREAM_PRIORITY_ICONS[row.priority]);
-    priorityIcon.style.color = STREAM_PRIORITY_COLORS[row.priority];
-    priorityIcon.setAttribute("aria-label", `Приоритет: ${STREAM_PRIORITY_LABELS[row.priority]}`);
     const statusIcon = label.createSpan({ cls: "axonite-projects-streams-status-icon" });
     setIcon(statusIcon, STREAM_STATUS_ICONS[row.status]);
     statusIcon.style.color = STREAM_STATUS_COLORS[row.status];
     statusIcon.setAttribute("aria-label", STREAM_STATUS_LABELS[row.status]);
     // Both icons are pickers: a click opens the same list as the row menu's submenu.
-    this.makeIconPicker(
-      priorityIcon,
-      `Приоритет: ${STREAM_PRIORITY_LABELS[row.priority]}`,
-      (menu) => this.fillPriorityMenu(menu, row),
-    );
     this.makeIconPicker(statusIcon, `Статус: ${STREAM_STATUS_LABELS[row.status]}`, (menu) =>
       this.fillStatusMenu(menu, row),
     );
@@ -1921,7 +1929,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const title = label.createSpan({ cls: "axonite-projects-streams-title-text", text: row.title });
     // «+ подстрим» right of the title, shown on hover (see `styles.css`) — on a
     // top-level stream only: nesting is one level deep, a substream has no substreams.
-    if (!this.tree.parentOf.has(row.path)) {
+    if (!isSubstream) {
       const addChild = label.createSpan({
         cls: "clickable-icon axonite-projects-gantt-add-child-btn",
       });
@@ -1968,6 +1976,18 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       envelope: null,
       port: null,
     });
+    // The row is highlighted as one: hovering either its name or its track lights both,
+    // so a bar is easy to follow back to its name across the chart and vice versa.
+    for (const cell of [label, track]) {
+      cell.addEventListener("pointerenter", () => {
+        label.addClass("is-hovered");
+        track.addClass("is-hovered");
+      });
+      cell.addEventListener("pointerleave", () => {
+        label.removeClass("is-hovered");
+        track.removeClass("is-hovered");
+      });
+    }
     const bar = barOfRow(row);
     if (bar) {
       this.renderBar(track, row, bar, range, dayWidth);
@@ -3110,13 +3130,16 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       submenu.setUseNativeMenu(false);
       this.fillStatusMenu(submenu, row);
     });
-    menu.addItem((item) => {
-      item.setTitle("Приоритет").setIcon(STREAM_PRIORITY_ICONS[row.priority]);
-      tintMenuIcon(item, STREAM_PRIORITY_COLORS[row.priority]);
-      const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
-      submenu.setUseNativeMenu(false);
-      this.fillPriorityMenu(submenu, row);
-    });
+    // A substream's priority is not shown on the chart, so it is not edited here either.
+    if (!this.tree.parentOf.has(row.path)) {
+      menu.addItem((item) => {
+        item.setTitle("Приоритет").setIcon(STREAM_PRIORITY_ICONS[row.priority]);
+        tintMenuIcon(item, STREAM_PRIORITY_COLORS[row.priority]);
+        const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
+        submenu.setUseNativeMenu(false);
+        this.fillPriorityMenu(submenu, row);
+      });
+    }
     menu.addSeparator();
     menu.addItem((item) => this.buildDependsOnItem(item, menu, row));
     menu.addItem((item) => this.buildParentItem(item, menu, row));

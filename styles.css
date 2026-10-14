@@ -1451,8 +1451,9 @@
   --axonite-gantt-head: calc(2 * var(--axonite-gantt-header-row) + 1px);
   /* Длительность сворачивания секции — держать в ногу с `FOLD_MS` в `ProjectGanttView.ts`. */
   --axonite-gantt-fold: 140ms;
-  /* Ширина одной ступени вложенности в колонке названий. */
-  --axonite-gantt-indent: 14px;
+  /* Ширина ступени вложенности в колонке названий: место шеврона и иконки критичности
+     строки верхнего уровня, чтобы иконки статуса подстрима и стрима стояли друг под другом. */
+  --axonite-gantt-indent: calc(2 * (var(--icon-s) + var(--size-4-1)));
   /* Высота «колбаски»: от неё отсчитывается и её `top`, и подложка под ней. */
   --axonite-gantt-bar-h: 22px;
   position: relative;
@@ -1692,10 +1693,10 @@
 }
 
 /*
- * Псевдогруппа «Спринты» — первая секция холста, приколотая под шапкой ленты при
- * вертикальной прокрутке. Непрозрачная, поэтому несёт свою копию подложки. Заголовки
- * групп критичности висят уже под ней: её высоту (меняется при сворачивании) JS
- * отдаёт в `--axonite-gantt-sprints`. Фейд под приколотой областью переезжает с шапки
+ * Секция спринтов — первая секция холста, приколотая под шапкой ленты при
+ * вертикальной прокрутке; без заголовка и без сворачивания, строка на команду
+ * («Спринты <команда>»). Непрозрачная, поэтому несёт свою копию подложки. Заголовки
+ * групп критичности висят уже под ней: её высоту JS отдаёт в `--axonite-gantt-sprints`. Фейд под приколотой областью переезжает с шапки
  * на секцию; при группировке его, как и раньше, рисуют заголовки групп.
  */
 .axonite-projects-gantt-section.is-sprints {
@@ -1721,21 +1722,58 @@
   pointer-events: none;
 }
 
-/* Заголовок самой секции спринтов не липнет отдельно — секция приколота целиком, — и
-   строки под него не уходят, поэтому и фейд ему не нужен. */
-.axonite-projects-gantt-section.is-sprints .axonite-projects-gantt-group {
-  position: relative;
-  top: 0;
+/* Секция спринтов плотнее остальных: строки на треть ниже, шрифт мельче. Переменная
+   переопределена на секции — от неё считает `grid-auto-rows`. */
+.axonite-projects-gantt-section.is-sprints {
+  --axonite-gantt-row: 24px;
 }
 
-.axonite-projects-gantt-section.is-sprints .axonite-projects-gantt-group::after {
+.axonite-projects-gantt-label.is-team {
+  font-size: var(--font-ui-small);
+}
+
+/* Спринт — ячейка во всю высоту строки, встык с соседними, как ячейки шапки ленты над
+   ней: белый фон, граница только слева (соседняя ячейка не удваивает её), мелкая
+   приглушённая подпись. Подпись, как у месяцев, центрируется по видимой части ячейки
+   (`left` считает `layoutMonthLabels`). Без ручек и перетаскивания; клик открывает
+   заметку спринта. */
+.axonite-projects-gantt-sprint {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  box-sizing: border-box;
+  border-left: 1px solid var(--background-modifier-border);
+  background-color: var(--background-primary);
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.axonite-projects-gantt-sprint span {
+  position: absolute;
+  top: 0;
+  display: block;
+  box-sizing: border-box;
+  height: 100%;
+  padding: 0 var(--size-4-1);
+  line-height: var(--axonite-gantt-row);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transform: translateX(-50%);
+}
+
+.axonite-projects-gantt-sprint span[hidden] {
   display: none;
 }
 
-/* Спринт — обычная «колбаска» нейтрального серого цвета, без ручек и перетаскивания. */
-.axonite-projects-gantt-bar.is-sprint {
-  --axonite-gantt-bar-color: var(--text-faint);
-  cursor: pointer;
+.axonite-projects-gantt-sprint:hover {
+  background-image: linear-gradient(
+    var(--background-modifier-hover),
+    var(--background-modifier-hover)
+  );
+  color: var(--text-normal);
 }
 
 /* Окно наведённого спринта поверх подложки, за строками. */
@@ -1889,7 +1927,8 @@
  * сквозь него просвечивала бы подложка (выходные, линии сетки), над которой стоит
  * липкая колонка названий.
  */
-.axonite-projects-gantt-label:hover {
+.axonite-projects-gantt-label:hover,
+.axonite-projects-gantt-label.is-hovered {
   background-image: linear-gradient(
     var(--background-modifier-hover),
     var(--background-modifier-hover)
@@ -1898,7 +1937,7 @@
 
 /*
  * Ступень вложенности подстрима: пустая колонка шириной `--axonite-gantt-indent` с
- * рельсом от родителя. Именно элемент, а не паддинг ячейки: полоска вида рисуется
+ * рельсом от родителя — под центром его шеврона. Именно элемент, а не паддинг ячейки: полоска вида рисуется
  * inline-стилем `box-shadow: inset 5px` из JS и привязана к краю ячейки, сдвинуть её
  * паддингом нельзя — дорожка просто встаёт справа от неё. У последнего ребёнка ствол
  * обрывается на колене, у остальных идёт насквозь к следующему.
@@ -1912,7 +1951,7 @@
 .axonite-projects-gantt-lane::before {
   content: "";
   position: absolute;
-  left: 50%;
+  left: calc(var(--icon-s) / 2);
   top: 0;
   bottom: 0;
   width: 1px;
@@ -1926,9 +1965,9 @@
 .axonite-projects-gantt-lane::after {
   content: "";
   position: absolute;
-  left: 50%;
+  left: calc(var(--icon-s) / 2);
+  right: var(--size-4-1);
   top: 50%;
-  width: calc(var(--axonite-gantt-indent) / 2);
   height: 1px;
   background-color: var(--background-modifier-border);
 }
@@ -2068,7 +2107,8 @@
   cursor: default;
 }
 
-.axonite-projects-gantt-label.is-renaming:hover {
+.axonite-projects-gantt-label.is-renaming:hover,
+.axonite-projects-gantt-label.is-renaming.is-hovered {
   background-image: none;
 }
 
@@ -2119,6 +2159,13 @@
 .axonite-projects-gantt-label.is-group-inner,
 .axonite-projects-gantt-track.is-group-inner {
   border-bottom-color: color-mix(in srgb, var(--background-modifier-border-hover) 35%, transparent);
+}
+
+/* Строка под курсором подсвечивается целиком: дорожка вместе с названием (класс
+   `is-hovered` JS ставит обеим ячейкам, на какую бы из них ни навели). Слой мягче,
+   чем у названия: сквозь дорожку видны выходные и сетка, их не нужно перекрывать. */
+.axonite-projects-gantt-track.is-hovered {
+  background-color: color-mix(in srgb, var(--background-modifier-hover) 60%, transparent);
 }
 
 .axonite-projects-gantt-track.is-unscheduled {
