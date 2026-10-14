@@ -10,6 +10,7 @@ import {
   WorkspaceLeaf,
 } from "obsidian";
 import { formatDate } from "@/datetime";
+import { buildGanttTree } from "@/gantt";
 import { ProjectsRepository, RootFolderMissingError } from "@/repository";
 import { collectStreamLogGroups } from "@/streamLogs";
 import { renderStreamsLogs, StreamLogGroup, streamLogsToMarkdown } from "@/StreamsLogsView";
@@ -356,7 +357,12 @@ export class ProjectReportView extends ItemView implements StreamsRefreshTarget 
       return null;
     }
     this.notePath = project.path;
-    return project.streams.map((stream) => streamToRow(stream, project.kinds));
+    // Substreams get no group of their own: their entries are already mirrored into the
+    // parent's log, and with the child absent from `rows` those copies are kept. Same
+    // one-level rule as the streams tab and the Gantt.
+    const rows = project.streams.map((stream) => streamToRow(stream, project.kinds));
+    const { parentOf } = buildGanttTree(rows);
+    return rows.filter((row) => !parentOf.has(row.path));
   }
 
   private renderHint(parent: HTMLElement, text: string): void {

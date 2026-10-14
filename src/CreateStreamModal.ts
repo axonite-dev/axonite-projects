@@ -1,10 +1,22 @@
 import { App, ButtonComponent, DropdownComponent, Modal, Setting, TextComponent } from "obsidian";
 import { Project } from "@/model";
 
+/** The texts that tell the modal's entity apart (a stream by default, or a team). */
+export interface CreateInProjectLabels {
+  title: string;
+  placeholder: string;
+}
+
+const STREAM_LABELS: CreateInProjectLabels = {
+  title: "Новый стрим",
+  placeholder: "Например: Переезд поиска на новый бэкенд",
+};
+
 /**
  * Prompts for a stream title and parent project, then creates it via
  * `onSubmit`. When `preselectedFolder` matches a project, it is selected by
- * default — e.g. the project the active note belongs to.
+ * default — e.g. the project the active note belongs to. With other `labels` the
+ * same prompt creates another entity of a project (a team).
  */
 export class CreateStreamModal extends Modal {
   private readonly projects: Project[];
@@ -21,6 +33,7 @@ export class CreateStreamModal extends Modal {
     projects: Project[],
     preselectedFolder: string | null,
     onSubmit: (project: Project, title: string) => Promise<boolean>,
+    private readonly labels: CreateInProjectLabels = STREAM_LABELS,
   ) {
     super(app);
     this.projects = projects;
@@ -30,11 +43,11 @@ export class CreateStreamModal extends Modal {
 
   onOpen(): void {
     const { contentEl } = this;
-    this.setTitle("Новый стрим");
+    this.setTitle(this.labels.title);
 
     new Setting(contentEl).setName("Название").addText((text) => {
       this.titleInput = text;
-      text.setPlaceholder("Например: Переезд поиска на новый бэкенд");
+      text.setPlaceholder(this.labels.placeholder);
       text.inputEl.addEventListener("keydown", (event) => {
         if (event.key === "Enter") {
           event.preventDefault();

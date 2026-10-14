@@ -1692,6 +1692,64 @@
 }
 
 /*
+ * Псевдогруппа «Спринты» — первая секция холста, приколотая под шапкой ленты при
+ * вертикальной прокрутке. Непрозрачная, поэтому несёт свою копию подложки. Заголовки
+ * групп критичности висят уже под ней: её высоту (меняется при сворачивании) JS
+ * отдаёт в `--axonite-gantt-sprints`. Фейд под приколотой областью переезжает с шапки
+ * на секцию; при группировке его, как и раньше, рисуют заголовки групп.
+ */
+.axonite-projects-gantt-section.is-sprints {
+  position: sticky;
+  top: var(--axonite-gantt-head);
+  z-index: 4;
+  background-color: var(--background-primary);
+}
+
+.axonite-projects-gantt.has-sprints .axonite-projects-gantt-corner::after,
+.axonite-projects-gantt.has-sprints .axonite-projects-gantt-header::after {
+  display: none;
+}
+
+.axonite-projects-gantt:not(.is-grouped) .axonite-projects-gantt-section.is-sprints::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -13px;
+  height: 12px;
+  background: linear-gradient(to bottom, var(--background-primary), transparent);
+  pointer-events: none;
+}
+
+/* Заголовок самой секции спринтов не липнет отдельно — секция приколота целиком, — и
+   строки под него не уходят, поэтому и фейд ему не нужен. */
+.axonite-projects-gantt-section.is-sprints .axonite-projects-gantt-group {
+  position: relative;
+  top: 0;
+}
+
+.axonite-projects-gantt-section.is-sprints .axonite-projects-gantt-group::after {
+  display: none;
+}
+
+/* Спринт — обычная «колбаска» нейтрального серого цвета, без ручек и перетаскивания. */
+.axonite-projects-gantt-bar.is-sprint {
+  --axonite-gantt-bar-color: var(--text-faint);
+  cursor: pointer;
+}
+
+/* Окно наведённого спринта поверх подложки, за строками. */
+.axonite-projects-gantt-sprint-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  box-sizing: border-box;
+  border-left: 1px dashed var(--text-faint);
+  border-right: 1px dashed var(--text-faint);
+  background-color: color-mix(in srgb, var(--text-faint) 8%, transparent);
+}
+
+/*
  * Заголовок группы (режим «По критичности»): одна ячейка на обе колонки грида секции,
  * ростом в строку (`align-self: start` — иначе он растянулся бы на всю секцию).
  * Липкий по вертикали: висит под шапкой ленты, пока прокручиваются стримы его группы,
@@ -1704,7 +1762,7 @@
 .axonite-projects-gantt-group {
   grid-column: 1 / -1;
   position: sticky;
-  top: var(--axonite-gantt-head);
+  top: calc(var(--axonite-gantt-head) + var(--axonite-gantt-sprints, 0px));
   z-index: 3;
   display: flex;
   align-self: start;

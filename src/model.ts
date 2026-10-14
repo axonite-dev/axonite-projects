@@ -5,6 +5,7 @@ import {
   StreamPriority,
   StreamStatus,
 } from "@/settings";
+import type { Team } from "@/teams";
 
 /**
  * Data model for the project → stream hierarchy. Entities live in the vault as
@@ -110,6 +111,8 @@ export interface Project extends ProjectFrontmatter {
   /** Path-safe folder name under the root folder. */
   folder: string;
   streams: Stream[];
+  /** The project's teams (`Teams/` next to `Streams/`), by title, each with its sprints. */
+  teams: Team[];
 }
 
 /** A parsed stream, including the `<YYYY>/<MM>` taken from its vault location. */

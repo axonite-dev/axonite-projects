@@ -61,7 +61,6 @@ import {
   sanitizeStoredStreamViews,
   StreamsViewStore,
 } from "@/streamViewStore";
-import { migrateAviasalesStreams } from "@/MigrateAviasalesStreams";
 import { isoOfDayIndex } from "@/gantt";
 
 /**
@@ -101,6 +100,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
   private statusWatcher!: StreamStatusWatcher;
   /** Serializes the copying of substream log changes into parent logs, in event order. */
   private substreamLogQueue: Promise<void> = Promise.resolve();
+  /** Serializes the cadence runs, so overlapping triggers never create a sprint twice. */
+  private cadenceQueue: Promise<void> = Promise.resolve();
   /** Closes the open projects menu, or `null` when none is open. */
   private closeProjectsMenu: (() => void) | null = null;
   /** Persisted streams-view state per block id; loaded from / saved to `data.json`. */
@@ -154,6 +155,30 @@ export default class AxoniteProjectsPlugin extends Plugin {
     });
 
     this.addCommand({
+      id: "create-team",
+      name: "Создать команду",
+      callback: () => this.openCreateTeamModal(),
+    });
+
+    this.addCommand({
+      id: "create-cadence-sprints",
+      name: "Создать спринты по каденсу",
+      callback: () => void this.syncCadenceSprints(true),
+    });
+
+    // Sprint notes due by the teams' cadences: at start-up, hourly (a sprint boundary
+    // passes while Obsidian stays open), and shortly after a team note changes (its
+    // cadence may just have been filled in).
+    this.app.workspace.onLayoutReady(() => void this.syncCadenceSprints());
+    this.registerInterval(window.setInterval(() => void this.syncCadenceSprints(), 60 * 60 * 1000));
+    const syncCadenceSoon = debounce(() => void this.syncCadenceSprints(), 1500, true);
+    this.registerEvent(
+      this.app.metadataCache.on("changed", (file) => {
+        if (this.repository.isTeamPath(file)) syncCadenceSoon();
+      }),
+    );
+
+    this.addCommand({
       id: "change-stream-status",
       name: "Изменить статус стрима",
       callback: () => this.openChangeStatusModal(),
@@ -169,14 +194,6 @@ export default class AxoniteProjectsPlugin extends Plugin {
       id: "add-todo-task",
       name: "Добавить задачу в ToDo стрима",
       editorCallback: (editor) => this.addEmptyTodoTask(editor),
-    });
-
-    // TEMPORARY (remove after running): copies the legacy Aviasales feature notes
-    // into the canonical `aviasales` project layout. Copy-only, never deletes.
-    this.addCommand({
-      id: "migrate-aviasales-streams",
-      name: "Перенести старые стримы Aviasales (временная)",
-      callback: () => void migrateAviasalesStreams(this.app, this.settings, this.repository),
     });
 
     // Reconcile `updated`/the change log on status changes, and emit log events
@@ -488,27 +505,49 @@ export default class AxoniteProjectsPlugin extends Plugin {
   }
 
   private openCreateStreamModal(): void {
+    const projects = this.projectsForPicker();
+    if (!projects) return;
+    new CreateStreamModal(this.app, projects, this.activeProjectFolder(), (project, title) =>
+      this.createStream(project, title),
+    ).open();
+  }
+
+  /** Opens the name + project prompt that creates a team note (`Teams/` of the project). */
+  private openCreateTeamModal(): void {
+    const projects = this.projectsForPicker();
+    if (!projects) return;
+    new CreateStreamModal(
+      this.app,
+      projects,
+      this.activeProjectFolder(),
+      (project, title) => this.createTeam(project, title),
+      { title: "Новая команда", placeholder: "Например: Платёжная команда" },
+    ).open();
+  }
+
+  /**
+   * The projects a creation prompt picks from, or `null` (with a notice) when there
+   * are none or the tree cannot be read.
+   */
+  private projectsForPicker(): Project[] | null {
     let projects: Project[];
     try {
       projects = this.repository.buildTree().projects;
     } catch (error) {
       if (error instanceof RootFolderMissingError) {
         new Notice(`Axonite Projects: ${error.message} Укажите её в настройках.`);
-        return;
+        return null;
       }
       console.error("Axonite Projects: не удалось прочитать проекты", error);
       new Notice("Axonite Projects: не удалось прочитать проекты. Подробности в консоли.");
-      return;
+      return null;
     }
 
     if (projects.length === 0) {
       new Notice("Axonite Projects: сначала создайте проект.");
-      return;
+      return null;
     }
-
-    new CreateStreamModal(this.app, projects, this.activeProjectFolder(), (project, title) =>
-      this.createStream(project, title),
-    ).open();
+    return projects;
   }
 
   /**
@@ -658,6 +697,44 @@ export default class AxoniteProjectsPlugin extends Plugin {
       this.reportCreateError(error, "стрим");
       return false;
     }
+  }
+
+  private async createTeam(project: Project, title: string): Promise<boolean> {
+    try {
+      const file = await this.repository.createTeam(project, title);
+      await this.openNote(file);
+      new Notice(`Команда создана: ${file.path}`);
+      return true;
+    } catch (error) {
+      this.reportCreateError(error, "команду");
+      return false;
+    }
+  }
+
+  /**
+   * Creates the sprint notes the teams' cadences are due (see
+   * `ProjectsRepository.ensureCadenceSprints`). Runs are chained, so two triggers
+   * close together never race to create the same note. `notify` reports the outcome
+   * (the command); the background runs stay silent and only log failures.
+   */
+  private syncCadenceSprints(notify = false): Promise<void> {
+    this.cadenceQueue = this.cadenceQueue.then(async () => {
+      try {
+        const created = await this.repository.ensureCadenceSprints();
+        if (notify) {
+          new Notice(
+            created > 0
+              ? `Axonite Projects: создано спринтов — ${created}.`
+              : "Axonite Projects: все спринты по каденсу уже созданы.",
+          );
+        }
+      } catch (error) {
+        console.error("Axonite Projects: не удалось создать спринты по каденсу", error);
+        if (notify)
+          new Notice("Axonite Projects: не удалось создать спринты. Подробности в консоли.");
+      }
+    });
+    return this.cadenceQueue;
   }
 
   private openChangeStatusModal(): void {

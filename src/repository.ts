@@ -11,7 +11,9 @@ import { formatDateTime, formatLogTimestamp, pad2, parseLogTimestamp } from "@/d
 import {
   buildProjectPaths,
   buildStreamPaths,
+  buildSprintPath,
   buildSubstreamPath,
+  buildTeamPaths,
   classifyEntityPath,
   projectFolderOf,
   sanitizePathName,
@@ -39,6 +41,16 @@ import {
   StreamDates,
   streamWikilink,
 } from "@/model";
+import {
+  cadenceSprintsDue,
+  parseSprintFrontmatter,
+  parseTeamFrontmatter,
+  serializeSprintNote,
+  serializeTeamNote,
+  Sprint,
+  Team,
+} from "@/teams";
+import { todayDayIndex } from "@/gantt";
 import { parseSubstreamMirror, substreamEntryKey, substreamMirrorText } from "@/substreamLog";
 
 /** Thrown when the configured root folder does not exist in the vault. */
@@ -125,6 +137,12 @@ export class ProjectsRepository {
   projectFolderForPath(path: string): string | null {
     const relative = toRootRelative(this.settings.rootFolder.trim(), path);
     return relative === null ? null : projectFolderOf(relative);
+  }
+
+  /** `true` when `file` sits at a team note's path (`<root>/<project>/Teams/<team>/<team>.md`). Layout-only. */
+  isTeamPath(file: TFile): boolean {
+    const relative = toRootRelative(this.settings.rootFolder.trim(), file.path);
+    return relative !== null && classifyEntityPath(relative).kind === "team";
   }
 
   /**
@@ -219,6 +237,9 @@ export class ProjectsRepository {
     const byFolder = new Map<string, Project>();
     const byName = new Map<string, Project>();
     const streams: Stream[] = [];
+    // Teams by `<project>/<team>` folder key; sprints join them by the same key.
+    const teams = new Map<string, Team>();
+    const sprints: { key: string; sprint: Sprint }[] = [];
 
     for (const file of this.app.vault.getMarkdownFiles()) {
       const relative = toRootRelative(root, file.path);
@@ -234,7 +255,21 @@ export class ProjectsRepository {
       } else if (layout.kind === "stream") {
         const stream = this.readStream(file, layout);
         if (stream) streams.push(stream);
+      } else if (layout.kind === "team") {
+        const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+        const team = parseTeamFrontmatter(fm, file.path, layout.teamFolder);
+        if (team) teams.set(`${layout.projectFolder}/${layout.teamFolder}`, team);
+      } else if (layout.kind === "sprint") {
+        const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+        const sprint = parseSprintFrontmatter(fm, file.path, file.basename);
+        if (sprint) sprints.push({ key: `${layout.projectFolder}/${layout.teamFolder}`, sprint });
       }
+    }
+
+    for (const { key, sprint } of sprints) teams.get(key)?.sprints.push(sprint);
+    for (const [key, team] of teams) {
+      team.sprints.sort((a, b) => (a.start ?? "").localeCompare(b.start ?? ""));
+      byFolder.get(key.slice(0, key.lastIndexOf("/")))?.teams.push(team);
     }
 
     const orphanStreams: Stream[] = [];
@@ -251,6 +286,7 @@ export class ProjectsRepository {
     projects.sort((a, b) => a.name.localeCompare(b.name));
     for (const project of projects) {
       project.streams.sort((a, b) => b.created.localeCompare(a.created));
+      project.teams.sort((a, b) => a.title.localeCompare(b.title));
       this.resolveStreamLinks(project);
     }
 
@@ -273,6 +309,63 @@ export class ProjectsRepository {
 
     await this.ensureFolder(dir);
     return this.app.vault.create(notePath, serializeProjectNote(name.trim()));
+  }
+
+  /**
+   * Creates a team note at `<root>/<project>/Teams/<name>/<name>.md`, its cadence
+   * fields present but without a start day (see `serializeTeamNote`).
+   *
+   * @throws {EntityCreateError} on an unusable name or a folder collision.
+   */
+  async createTeam(project: Project, name: string): Promise<TFile> {
+    const root = this.requireRoot();
+    const folder = this.toFolderName(name);
+    const { folder: dir, notePath } = buildTeamPaths(root, project.folder, folder);
+    if (this.app.vault.getAbstractFileByPath(dir)) {
+      throw new EntityCreateError(`Команда «${folder}» в этом проекте уже существует.`);
+    }
+    await this.ensureFolder(dir);
+    return this.app.vault.create(notePath, serializeTeamNote(name.trim()));
+  }
+
+  /**
+   * Creates the sprint notes the teams' cadences call for today (see
+   * `cadenceSprintsDue`): a team's sprint is known by its `number`, and a note whose
+   * path is taken is left alone — existing notes are never rewritten. Returns how
+   * many notes were created. A missing root folder creates nothing.
+   */
+  async ensureCadenceSprints(today: number = todayDayIndex()): Promise<number> {
+    const root = this.settings.rootFolder.trim();
+    if (!this.getRootFolder()) return 0;
+    let created = 0;
+    for (const project of this.buildTree().projects) {
+      for (const team of project.teams) {
+        if (!team.cadence) continue;
+        const teamFile = this.app.vault.getAbstractFileByPath(team.path);
+        if (!(teamFile instanceof TFile)) continue;
+        const existing = new Set(
+          team.sprints.flatMap((s) => (s.number === undefined ? [] : [s.number])),
+        );
+        for (const sprint of cadenceSprintsDue(team.cadence, today, existing)) {
+          const name = sanitizePathName(sprint.title);
+          if (name.length === 0) continue;
+          const year = sprint.start.slice(0, 4);
+          const { folder: dir, notePath } = buildSprintPath(
+            root,
+            project.folder,
+            team.folder,
+            year,
+            name,
+          );
+          if (this.app.vault.getAbstractFileByPath(notePath)) continue;
+          await this.ensureFolder(dir);
+          const link = `[[${this.app.metadataCache.fileToLinktext(teamFile, notePath)}]]`;
+          await this.app.vault.create(notePath, serializeSprintNote(sprint, link));
+          created++;
+        }
+      }
+    }
+    return created;
   }
 
   /**
@@ -829,7 +922,7 @@ export class ProjectsRepository {
     const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
     const parsed = parseProjectFrontmatter(fm, folder);
     if (!parsed) return null;
-    return { ...parsed, path: file.path, folder, streams: [] };
+    return { ...parsed, path: file.path, folder, streams: [], teams: [] };
   }
 
   private readStream(

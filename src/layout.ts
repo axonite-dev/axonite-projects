@@ -5,6 +5,8 @@
  * <root>/<PROJECT>/<PROJECT>.md
  * <root>/<PROJECT>/Streams/<YYYY>/<MM>/<STREAM>/<STREAM>.md
  * <root>/<PROJECT>/Streams/<YYYY>/<MM>/<PARENT>/Substreams/<STREAM>.md
+ * <root>/<PROJECT>/Teams/<TEAM>/<TEAM>.md
+ * <root>/<PROJECT>/Teams/<TEAM>/Sprints/<YYYY>/<SPRINT>.md
  * ```
  *
  * The third form is a substream created from the Gantt: a flat note (no folder of its
@@ -26,6 +28,8 @@ export type EntityLayout =
       /** Folder name of the parent stream when the note is a substream (third form). */
       parentFolder?: string;
     }
+  | { kind: "team"; projectFolder: string; teamFolder: string }
+  | { kind: "sprint"; projectFolder: string; teamFolder: string; year: string }
   | { kind: "other" };
 
 const YEAR = /^\d{4}$/;
@@ -33,6 +37,12 @@ const MONTH = /^\d{2}$/;
 
 /** Folder inside a stream's folder that holds the substreams created from the Gantt. */
 export const SUBSTREAMS_DIR = "Substreams";
+
+/** Folder of a project that holds its teams, next to `Streams/`. */
+export const TEAMS_DIR = "Teams";
+
+/** Folder inside a team's folder that holds its sprint notes, by year. */
+export const SPRINTS_DIR = "Sprints";
 
 /** `true` when `base` is the note file (`<base>.md`) named after `folder`. */
 function isFolderNote(folder: string, fileName: string): boolean {
@@ -86,6 +96,33 @@ export function classifyEntityPath(rootRelativePath: string): EntityLayout {
       month: segments[3],
       streamFolder: segments[6].slice(0, -3),
       parentFolder: segments[4],
+    };
+  }
+
+  // <PROJECT>/Teams/<TEAM>/<TEAM>.md
+  if (
+    segments.length === 4 &&
+    segments[1] === TEAMS_DIR &&
+    isFolderNote(segments[2], segments[3])
+  ) {
+    return { kind: "team", projectFolder: segments[0], teamFolder: segments[2] };
+  }
+
+  // <PROJECT>/Teams/<TEAM>/Sprints/<YYYY>/<SPRINT>.md
+  if (
+    segments.length === 6 &&
+    segments[1] === TEAMS_DIR &&
+    segments[2].length > 0 &&
+    segments[3] === SPRINTS_DIR &&
+    YEAR.test(segments[4]) &&
+    /\.md$/.test(segments[5]) &&
+    segments[5].length > 3
+  ) {
+    return {
+      kind: "sprint",
+      projectFolder: segments[0],
+      teamFolder: segments[2],
+      year: segments[4],
     };
   }
 
@@ -158,5 +195,27 @@ export function buildSubstreamPath(
   name: string,
 ): FolderNote {
   const dir = `${root}/${projectFolder}/Streams/${year}/${month}/${parentFolder}/${SUBSTREAMS_DIR}`;
+  return { folder: dir, notePath: `${dir}/${name}.md` };
+}
+
+/** `<root>/<project>/Teams/<team>/` and its `<team>.md` note. */
+export function buildTeamPaths(
+  root: string,
+  projectFolder: string,
+  teamFolder: string,
+): FolderNote {
+  const dir = `${root}/${projectFolder}/${TEAMS_DIR}/${teamFolder}`;
+  return { folder: dir, notePath: `${dir}/${teamFolder}.md` };
+}
+
+/** `<root>/<project>/Teams/<team>/Sprints/<YYYY>/` and the flat `<name>.md` sprint note in it. */
+export function buildSprintPath(
+  root: string,
+  projectFolder: string,
+  teamFolder: string,
+  year: string,
+  name: string,
+): FolderNote {
+  const dir = `${root}/${projectFolder}/${TEAMS_DIR}/${teamFolder}/${SPRINTS_DIR}/${year}`;
   return { folder: dir, notePath: `${dir}/${name}.md` };
 }
