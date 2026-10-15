@@ -9,6 +9,8 @@ import {
 } from "@/settings";
 import { formatDateTime, formatLogTimestamp, pad2, parseLogTimestamp } from "@/datetime";
 import {
+  buildAbsencePath,
+  buildPersonPaths,
   buildProjectPaths,
   buildStreamPaths,
   buildSprintPath,
@@ -50,6 +52,18 @@ import {
   Sprint,
   Team,
 } from "@/teams";
+import {
+  absenceNoteName,
+  NewAbsence,
+  parseAbsenceFrontmatter,
+  parsePersonFrontmatter,
+  Absence,
+  Person,
+  PersonName,
+  personFullName,
+  serializeAbsenceNote,
+  serializePersonNote,
+} from "@/persons";
 import { todayDayIndex } from "@/gantt";
 import { parseSubstreamMirror, substreamEntryKey, substreamMirrorText } from "@/substreamLog";
 
@@ -139,6 +153,28 @@ export class ProjectsRepository {
     return relative === null ? null : projectFolderOf(relative);
   }
 
+  /** The absence kinds declared by a project note, or `[]` when it declares none. */
+  readProjectAbsenceKinds(file: TFile): KindDef[] {
+    const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+    return parseProjectFrontmatter(fm, file.basename)?.absenceKinds ?? [];
+  }
+
+  /** Writes the project note's `absence_kinds:` frontmatter; an empty list removes the field. */
+  async setProjectAbsenceKinds(file: TFile, kinds: KindDef[]): Promise<void> {
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      if (kinds.length === 0) {
+        delete fm.absence_kinds;
+        return;
+      }
+      fm.absence_kinds = kinds.map((kind) => ({
+        key: kind.key,
+        label: kind.label,
+        color: kind.color,
+        ...(kind.icon ? { icon: kind.icon } : {}),
+      }));
+    });
+  }
+
   /** `true` when `file` sits at a team note's path (`<root>/<project>/Teams/<team>/<team>.md`). Layout-only. */
   isTeamPath(file: TFile): boolean {
     const relative = toRootRelative(this.settings.rootFolder.trim(), file.path);
@@ -217,6 +253,43 @@ export class ProjectsRepository {
     }
   }
 
+  /** Writes an absence note's `start` / `end` (`YYYY-MM-DD`, inclusive). */
+  async setAbsenceDates(path: string, start: string, end: string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) throw new Error(`Заметка отсутствия не найдена: ${path}`);
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      fm.start = start;
+      fm.end = end;
+    });
+  }
+
+  /** Writes an absence note's `kind` (a key of the project's absence kinds); `null` removes it. */
+  async setAbsenceKind(path: string, kind: string | null): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) throw new Error(`Заметка отсутствия не найдена: ${path}`);
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      if (kind === null) delete fm.kind;
+      else fm.kind = kind;
+    });
+  }
+
+  /** Clears the `kind` of every absence under `projectFolder` whose kind is one of `keys`. */
+  async clearAbsencesKinds(projectFolder: string, keys: string[]): Promise<void> {
+    if (keys.length === 0) return;
+    const keySet = new Set(keys);
+    const project = this.buildTree().projects.find((p) => p.folder === projectFolder);
+    if (!project) return;
+    for (const absence of project.persons.flatMap((person) => person.absences)) {
+      if (!absence.kind || !keySet.has(absence.kind)) continue;
+      const file = this.app.vault.getAbstractFileByPath(absence.path);
+      if (file instanceof TFile) {
+        await this.app.fileManager.processFrontMatter(file, (fm) => {
+          delete fm.kind;
+        });
+      }
+    }
+  }
+
   /** `true` when `file` is a valid stream note (right layout and frontmatter). */
   isStreamNote(file: TFile): boolean {
     if (!this.isStreamPath(file)) return false;
@@ -240,6 +313,9 @@ export class ProjectsRepository {
     // Teams by `<project>/<team>` folder key; sprints join them by the same key.
     const teams = new Map<string, Team>();
     const sprints: { key: string; sprint: Sprint }[] = [];
+    // Persons by `<project>/<person>` folder key; absences join them the same way.
+    const persons = new Map<string, Person>();
+    const absences: { key: string; absence: Absence }[] = [];
 
     for (const file of this.app.vault.getMarkdownFiles()) {
       const relative = toRootRelative(root, file.path);
@@ -263,6 +339,16 @@ export class ProjectsRepository {
         const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
         const sprint = parseSprintFrontmatter(fm, file.path, file.basename);
         if (sprint) sprints.push({ key: `${layout.projectFolder}/${layout.teamFolder}`, sprint });
+      } else if (layout.kind === "person") {
+        const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+        const person = parsePersonFrontmatter(fm, file.path, layout.personFolder);
+        if (person) persons.set(`${layout.projectFolder}/${layout.personFolder}`, person);
+      } else if (layout.kind === "absence") {
+        const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+        const absence = parseAbsenceFrontmatter(fm, file.path);
+        if (absence) {
+          absences.push({ key: `${layout.projectFolder}/${layout.personFolder}`, absence });
+        }
       }
     }
 
@@ -270,6 +356,11 @@ export class ProjectsRepository {
     for (const [key, team] of teams) {
       team.sprints.sort((a, b) => (a.start ?? "").localeCompare(b.start ?? ""));
       byFolder.get(key.slice(0, key.lastIndexOf("/")))?.teams.push(team);
+    }
+    for (const { key, absence } of absences) persons.get(key)?.absences.push(absence);
+    for (const [key, person] of persons) {
+      person.absences.sort((a, b) => (a.start ?? "").localeCompare(b.start ?? ""));
+      byFolder.get(key.slice(0, key.lastIndexOf("/")))?.persons.push(person);
     }
 
     const orphanStreams: Stream[] = [];
@@ -287,7 +378,9 @@ export class ProjectsRepository {
     for (const project of projects) {
       project.streams.sort((a, b) => b.created.localeCompare(a.created));
       project.teams.sort((a, b) => a.title.localeCompare(b.title));
+      project.persons.sort((a, b) => a.title.localeCompare(b.title));
       this.resolveStreamLinks(project);
+      this.resolveTeamMembers(project);
     }
 
     return { projects, orphanStreams };
@@ -326,6 +419,51 @@ export class ProjectsRepository {
     }
     await this.ensureFolder(dir);
     return this.app.vault.create(notePath, serializeTeamNote(name.trim()));
+  }
+
+  /**
+   * Creates a person note at `<root>/<project>/Persons/<Имя Фамилия>/<Имя Фамилия>.md`
+   * with `first_name` / `last_name` frontmatter.
+   *
+   * @throws {EntityCreateError} on an unusable name or a folder collision.
+   */
+  async createPerson(project: Project, name: PersonName): Promise<TFile> {
+    const root = this.requireRoot();
+    const folder = this.toFolderName(personFullName(name));
+    const { folder: dir, notePath } = buildPersonPaths(root, project.folder, folder);
+    if (this.app.vault.getAbstractFileByPath(dir)) {
+      throw new EntityCreateError(`Сотрудник «${folder}» в этом проекте уже есть.`);
+    }
+    await this.ensureFolder(dir);
+    return this.app.vault.create(notePath, serializePersonNote(name));
+  }
+
+  /**
+   * Creates an absence note of `person` at
+   * `<root>/<project>/Persons/<person>/Absences/<YYYY>/<start> <kind>.md` (the year of
+   * its first day), numbering the name when it is taken.
+   *
+   * @throws {EntityCreateError} on a window that ends before it starts.
+   */
+  async createAbsence(project: Project, person: Person, absence: NewAbsence): Promise<TFile> {
+    const root = this.requireRoot();
+    if (absence.end < absence.start) {
+      throw new EntityCreateError("Отсутствие не может закончиться раньше, чем началось.");
+    }
+    const personFile = this.app.vault.getAbstractFileByPath(person.path);
+    if (!(personFile instanceof TFile)) {
+      throw new EntityCreateError(`Заметка сотрудника «${person.title}» не найдена.`);
+    }
+    const kind = project.absenceKinds.find((candidate) => candidate.key === absence.kind);
+    const base = sanitizePathName(absenceNoteName(absence.start, kind)) || absence.start;
+    const year = absence.start.slice(0, 4);
+    let paths = buildAbsencePath(root, project.folder, person.folder, year, base);
+    for (let n = 2; this.app.vault.getAbstractFileByPath(paths.notePath); n++) {
+      paths = buildAbsencePath(root, project.folder, person.folder, year, `${base} ${n}`);
+    }
+    await this.ensureFolder(paths.folder);
+    const link = `[[${this.app.metadataCache.fileToLinktext(personFile, paths.notePath)}]]`;
+    return this.app.vault.create(paths.notePath, serializeAbsenceNote(absence, link));
   }
 
   /**
@@ -918,11 +1056,29 @@ export class ProjectsRepository {
     await this.app.vault.createFolder(path);
   }
 
+  /**
+   * Resolves every team's `members` links from the team note, the way Obsidian would,
+   * keeping only those that land on a person of the same project.
+   */
+  private resolveTeamMembers(project: Project): void {
+    const personPaths = new Set(project.persons.map((person) => person.path));
+    for (const team of project.teams) {
+      const paths: string[] = [];
+      for (const linkpath of team.members) {
+        const target = this.app.metadataCache.getFirstLinkpathDest(linkpath, team.path);
+        if (target && personPaths.has(target.path) && !paths.includes(target.path)) {
+          paths.push(target.path);
+        }
+      }
+      team.memberPaths = paths;
+    }
+  }
+
   private readProject(file: TFile, folder: string): Project | null {
     const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
     const parsed = parseProjectFrontmatter(fm, folder);
     if (!parsed) return null;
-    return { ...parsed, path: file.path, folder, streams: [], teams: [] };
+    return { ...parsed, path: file.path, folder, streams: [], teams: [], persons: [] };
   }
 
   private readStream(

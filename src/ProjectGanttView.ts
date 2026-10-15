@@ -2,8 +2,10 @@ import {
   ItemView,
   Menu,
   MenuItem,
+  Notice,
   setIcon,
   setTooltip,
+  TFile,
   ViewStateResult,
   Workspace,
   WorkspaceLeaf,
@@ -59,10 +61,16 @@ import {
 import { projectGanttIcon } from "@/ganttIcon";
 import { projectIconId } from "@/projectIcon";
 import { openProjectReportTab, PROJECT_REPORT_ICON } from "@/ProjectReportView";
-import { ProjectsRepository, RootFolderMissingError, StreamRenameResult } from "@/repository";
+import {
+  EntityCreateError,
+  ProjectsRepository,
+  RootFolderMissingError,
+  StreamRenameResult,
+} from "@/repository";
 import { askScheduleReason } from "@/ScheduleReasonModal";
 import {
   getStreamStatusTransitions,
+  resolveKindColor,
   STREAM_PRIORITIES,
   STREAM_PRIORITY_COLORS,
   STREAM_PRIORITY_ICONS,
@@ -83,7 +91,18 @@ import {
   streamToRow,
 } from "@/streamsView";
 import { StreamsRefreshTarget } from "@/StreamsWidget";
-import { SprintSegment, sprintSegments, Team } from "@/teams";
+import { sprintSegments, Team } from "@/teams";
+import {
+  Absence,
+  absenceLabel,
+  AbsenceSegment,
+  absenceSegments,
+  firstFreeWorkday,
+  Person,
+} from "@/persons";
+import { KindDef, Project } from "@/model";
+import { ABSENCE_KIND_ICONS, absenceKindsDeleteMessage, resolveKindIcon } from "@/kindIcons";
+import { openKindsManagerPopup } from "@/KindsManagerPopup";
 import {
   cloneGanttViewState,
   emptyGanttViewState,
@@ -201,6 +220,15 @@ const FOLD_FALLBACK_MS = FOLD_MS + 120;
 
 /** The DOM of one drawn row: its name cell, its track, and its bar element and label when scheduled. */
 /**
+ * The menu icon of an absence kind: its own icon, else a dot (tinted with the kind's
+ * colour by the caller) — «no kind» is an empty circle.
+ */
+function absenceKindIcon(kind: KindDef | undefined): string {
+  if (!kind) return "circle-dashed";
+  return resolveKindIcon(kind.icon) ?? "circle";
+}
+
+/**
  * Tints a menu item's icon. `iconEl` is set by `setIcon` but missing from the public
  * typings, so it is reached defensively — the icon just stays uncoloured without it.
  */
@@ -267,6 +295,24 @@ interface RowEls {
 }
 
 /** The DOM of one section of the grouped chart, with the rows that belong to it — what a fold animates. */
+/** The hover marks of one drawn chart (see `ProjectGanttView.showHoverDay`). */
+interface DayHover {
+  /** The grid overlays a hovered day's column is drawn in. */
+  hosts: HTMLElement[];
+  /** The header's units row, where a week-scale pill goes. */
+  units: HTMLElement | null;
+  /** The header's day cells by day index (the day scale only). */
+  cells: Map<number, HTMLElement>;
+  /** The hovered day, or `null`. */
+  day: number | null;
+  /** The elements drawn for it, removed when the day changes. */
+  marks: HTMLElement[];
+}
+
+function emptyDayHover(): DayHover {
+  return { hosts: [], units: null, cells: new Map(), day: null, marks: [] };
+}
+
 interface SectionEls {
   section: HTMLElement;
   header: HTMLElement;
@@ -301,6 +347,19 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   private notePath = "";
   /** The project's teams, refreshed with the rows — their sprints are the header's lanes. */
   private teams: Team[] = [];
+  /** The charted project as last read, refreshed with the rows. */
+  private currentProject: Project | null = null;
+  /** Path-safe folder of the project, refreshed with the rows. */
+  private projectFolder = "";
+  /** The project's persons and absence kinds, refreshed with the rows (the «Отсутствия» section). */
+  private persons: Person[] = [];
+  private absenceKinds: KindDef[] = [];
+  /** The hovered day's column and header mark (see {@link showHoverDay}). */
+  private dayHover: DayHover = emptyDayHover();
+  /** Closes the open absence kinds manager (see {@link toggleAbsenceKinds}), or `null`. */
+  private closeKindsPopup: (() => void) | null = null;
+  /** The drawn «Отсутствия» section, or `null` when the chart has none. */
+  private absencesEls: SectionEls | null = null;
   /** The grid overlay of the current chart, where a hovered sprint lays its band. */
   private gridEl: HTMLElement | null = null;
   /** The band of the hovered sprint in {@link gridEl}, or `null`. */
@@ -450,6 +509,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     private readonly setStatus: (path: string, status: StreamStatus) => Promise<boolean>,
     /** Writes the stream's `priority` (no log entry). */
     private readonly setPriority: (path: string, priority: StreamPriority) => Promise<boolean>,
+    /** Opens the absence prompt for the project, with the person at `personPath` preselected. */
+    private readonly addAbsence: (projectFolder: string, personPath: string | null) => void,
   ) {
     super(leaf);
     // A static view, not a navigable file view: no back/forward history entries.
@@ -501,6 +562,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   protected async onClose(): Promise<void> {
     this.opened = false;
     this.filterButton.close();
+    this.closeKindsPopup?.();
     this.sprintsObserver?.disconnect();
     this.sprintsObserver = null;
   }
@@ -648,8 +710,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const add = actions.createEl("button", { cls: "clickable-icon" });
     add.type = "button";
     setIcon(add, "plus");
-    setTooltip(add, "Добавить стрим");
-    add.addEventListener("click", () => this.beginDraft(null));
+    setTooltip(add, "Добавить");
+    add.addEventListener("click", () => this.openAddMenu(add, null));
 
     const report = actions.createEl("button", { cls: "clickable-icon" });
     report.type = "button";
@@ -659,6 +721,36 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       "click",
       () => void openProjectReportTab(this.app.workspace, this.projectName),
     );
+  }
+
+  /**
+   * The «+» menu: what can be added to the project from the chart — the corner's
+   * (`parentPath` `null`) and a top-level stream's name cell (its path) share it. The
+   * stream item opens the inline draft row, at the top of the list or under the parent
+   * as a substream; an absence (the corner's menu only) opens the plugin's prompt with
+   * this project preselected.
+   */
+  private openAddMenu(anchor: HTMLElement, parentPath: string | null): void {
+    const menu = new Menu();
+    // Force the DOM menu: the native macOS menu can't render custom Lucide icons.
+    menu.setUseNativeMenu(false);
+    menu.addItem((item) =>
+      item
+        .setTitle(parentPath === null ? "Добавить стрим" : "Добавить подстрим")
+        .setIcon("square-plus")
+        .onClick(() => this.beginDraft(parentPath)),
+    );
+    // Absences belong to the project, not to a stream: offered from the corner only.
+    if (parentPath === null) {
+      menu.addItem((item) =>
+        item
+          .setTitle("Добавить отсутствие")
+          .setIcon("calendar-plus")
+          .onClick(() => this.addAbsence(this.projectFolder, null)),
+      );
+    }
+    const rect = anchor.getBoundingClientRect();
+    menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 });
   }
 
   /**
@@ -1494,6 +1586,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     chart.style.setProperty("--axonite-gantt-timeline", `${timelineWidth}px`);
     this.applyLabelWidth(chart);
 
+    this.dayHover = emptyDayHover();
     this.gridEl = this.renderGridOverlay(chart, range, unit, today, timelineWidth);
     this.sprintBandEl = null;
     this.renderTimelineHeader(chart, range, unit, today);
@@ -1504,6 +1597,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     chart.toggleClass("is-grouped", grouped);
     chart.toggleClass("has-sprints", this.teams.length > 0);
     this.renderSprintsSection(chart, range, unit, today, timelineWidth);
+    this.renderAbsencesSection(chart, range);
     const foldedParents = this.foldedParents();
     if (grouped) {
       const folded = this.foldedSections();
@@ -1533,8 +1627,14 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     // A link port shows while the pointer is within `LINK_RADIUS` of its bar's right
     // end — a full circle, over neighbouring rows too, which is why the chart listens
     // rather than each track (see `wakeLinkPorts`).
-    chart.addEventListener("pointermove", (event) => this.wakeLinkPorts(event));
-    chart.addEventListener("pointerleave", () => this.wakeLinkPorts(null));
+    chart.addEventListener("pointermove", (event) => {
+      this.wakeLinkPorts(event);
+      this.showHoverDay(event);
+    });
+    chart.addEventListener("pointerleave", () => {
+      this.wakeLinkPorts(null);
+      this.showHoverDay(null);
+    });
     this.renderLabelResizer(chart);
 
     this.lastView = { range, dayWidth };
@@ -1617,6 +1717,9 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   ): HTMLElement {
     const overlay = chart.createDiv({ cls: "axonite-projects-gantt-grid" });
     overlay.style.width = `${timelineWidth}px`;
+    // Every copy of the overlay (the chart's and the pinned sprints section's) shows
+    // the hovered day's column (see `showHoverDay`).
+    this.dayHover.hosts.push(overlay);
     const dayWidth = GANTT_SCALE_DEFS[this.state.scale].dayWidth;
     const x = (day: number): string => `${(day - range.start) * dayWidth}px`;
 
@@ -1647,6 +1750,51 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
+   * Marks the day under the pointer across the whole chart: a column over every row
+   * (in each grid overlay) and its day in the header — the day's own cell on the day
+   * scale, a pill with its date on the week-based ones (where a cell is a week), like
+   * today's. Only over the timeline: the names column and outside the range clear it.
+   */
+  private showHoverDay(event: PointerEvent | null): void {
+    const hover = this.dayHover;
+    const scroll = this.scrollEl;
+    let day: number | null = null;
+    if (event && scroll && this.gridEl && this.lastView) {
+      const { range, dayWidth } = this.lastView;
+      const namesRight = scroll.getBoundingClientRect().left + this.state.labelWidth;
+      if (event.clientX >= namesRight) {
+        const left = this.gridEl.getBoundingClientRect().left;
+        const candidate = range.start + Math.floor((event.clientX - left) / dayWidth);
+        if (candidate >= range.start && candidate < range.end) day = candidate;
+      }
+    }
+    if (day === hover.day) return;
+    for (const el of hover.marks) el.remove();
+    hover.marks = [];
+    if (hover.day !== null) hover.cells.get(hover.day)?.removeClass("is-hover-day");
+    hover.day = day;
+    if (day === null || !this.lastView) return;
+    const offset = day - this.lastView.range.start;
+    for (const host of hover.hosts) {
+      const column = host.createDiv({ cls: "axonite-projects-gantt-day-hover" });
+      column.style.left = `calc(${offset} * var(--axonite-gantt-day))`;
+      column.style.width = "var(--axonite-gantt-day)";
+      hover.marks.push(column);
+    }
+    const cell = hover.cells.get(day);
+    if (cell) {
+      cell.addClass("is-hover-day");
+    } else if (hover.units && day !== todayDayIndex()) {
+      const pill = hover.units.createDiv({
+        cls: "axonite-projects-gantt-header-hover",
+        text: dayOfMonth(day),
+      });
+      pill.style.left = `calc(${offset + 0.5} * var(--axonite-gantt-day))`;
+      hover.marks.push(pill);
+    }
+  }
+
+  /**
    * The sticky header, in its own one-row grid above the sections: a corner cell over
    * the label column (project switcher and «+», see {@link renderCorner}), then two rows over the timeline — months on top, days or weeks
    * (per the scale) below. Today's cell in the bottom row is marked.
@@ -1673,11 +1821,13 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       const cell = this.renderHeaderCell(units, segment);
       const day = range.start + segment.offset;
       if (unit !== "day") continue;
+      this.dayHover.cells.set(day, cell);
       if (isWeekend(day)) cell.addClass("is-weekend");
       if (day === today) cell.addClass("is-today");
     }
     // On the week-based scales a cell spans seven days, so marking it would read as
     // "today is Monday the 31st"; a pill with today's date over its own column instead.
+    this.dayHover.units = units;
     if (unit !== "day" && today >= range.start && today < range.end) {
       const pill = units.createDiv({
         cls: "axonite-projects-gantt-header-today",
@@ -1762,11 +1912,494 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
+   * The «Отсутствия» section, under the sprints and above the streams: a foldable
+   * heading and one row per person of the project with an absence within the chart's
+   * range — the range, not the scrolled window, so rows do not come and go while
+   * scrolling. Not pinned, and not part of the filter, the dependencies or any drag.
+   */
+  private renderAbsencesSection(chart: HTMLElement, range: GanttRange): void {
+    this.absencesEls = null;
+    const people = this.absentPersons(range);
+    if (people.length === 0) return;
+    const section = chart.createDiv({ cls: "axonite-projects-gantt-section is-absences" });
+    const closed = this.state.absencesCollapsed;
+    const header = section.createDiv({ cls: "axonite-projects-gantt-group" });
+    header.toggleClass("is-collapsed", closed);
+    header.setAttribute("aria-expanded", String(!closed));
+    const caption = header.createDiv({ cls: "axonite-projects-gantt-group-caption" });
+    const chevron = caption.createSpan({ cls: "axonite-projects-gantt-group-chevron" });
+    setIcon(chevron, "chevron-down");
+    caption.createSpan({ cls: "axonite-projects-gantt-group-title", text: "Отсутствия" });
+    setTooltip(caption, closed ? "Развернуть группу" : "Свернуть группу");
+    // The heading's actions, at the right edge of the names column — where a stream's
+    // «+» sits: a quick absence, then the kinds manager. Their clicks stay off the
+    // heading, which would fold the section.
+    const actions = caption.createSpan({ cls: "axonite-projects-gantt-group-actions" });
+    const add = actions.createSpan({ cls: "clickable-icon" });
+    setIcon(add, "plus");
+    setTooltip(add, "Добавить отсутствие");
+    add.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.openQuickAbsenceMenu(add);
+    });
+    const settings = actions.createSpan({ cls: "clickable-icon" });
+    setIcon(settings, "settings");
+    setTooltip(settings, "Типы отсутствий");
+    settings.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.toggleAbsenceKinds(settings);
+    });
+    header.addEventListener("click", () => this.toggleAbsences());
+    this.absencesEls = { section, header, caption, rows: [], cancelFold: null };
+    if (!closed) this.renderPersonRows(section, people, range);
+  }
+
+  /**
+   * The heading's «+»: a menu of the project's persons; picking one adds a one-day
+   * absence of the project's first kind on their first free workday (see
+   * {@link firstFreeWorkday}) — the note is not opened, the bar shows up on the chart.
+   */
+  private openQuickAbsenceMenu(anchor: HTMLElement): void {
+    const menu = new Menu();
+    menu.setUseNativeMenu(false);
+    for (const person of this.persons) {
+      menu.addItem((item) =>
+        item
+          .setTitle(person.title)
+          .setIcon("user")
+          .onClick(() => void this.addQuickAbsence(person)),
+      );
+    }
+    const rect = anchor.getBoundingClientRect();
+    menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 });
+  }
+
+  /** Creates the one-day absence of {@link openQuickAbsenceMenu}. */
+  private async addQuickAbsence(person: Person): Promise<void> {
+    const project = this.currentProject;
+    if (!project) return;
+    const day = isoOfDayIndex(firstFreeWorkday(person.absences, todayDayIndex()));
+    try {
+      await this.repository.createAbsence(project, person, {
+        kind: project.absenceKinds[0]?.key ?? null,
+        start: day,
+        end: day,
+      });
+      if (this.state.absencesCollapsed) this.toggleAbsences();
+    } catch (error) {
+      if (error instanceof EntityCreateError) {
+        new Notice(`Axonite Projects: ${error.message}`);
+        return;
+      }
+      console.error("Axonite Projects: не удалось создать отсутствие", error);
+      new Notice("Axonite Projects: не удалось создать отсутствие. Подробности в консоли.");
+    }
+  }
+
+  /**
+   * Opens the project's absence kinds manager under `anchor` — the same popup as the
+   * project note toolbar's «Типы отсутствий» — or closes it when it is open.
+   */
+  private toggleAbsenceKinds(anchor: HTMLElement): void {
+    if (this.closeKindsPopup) {
+      this.closeKindsPopup();
+      return;
+    }
+    const file = this.app.vault.getAbstractFileByPath(this.notePath);
+    if (!(file instanceof TFile)) return;
+    const folder = this.projectFolder;
+    const report = (what: string) => (error: unknown) => {
+      console.error(`Axonite Projects: не удалось ${what}`, error);
+      new Notice(`Axonite Projects: не удалось ${what}. Подробности в консоли.`);
+    };
+    this.closeKindsPopup = openKindsManagerPopup(
+      anchor,
+      this.app,
+      this.repository.readProjectAbsenceKinds(file),
+      {
+        onPersist: (kinds) =>
+          void this.repository
+            .setProjectAbsenceKinds(file, kinds)
+            .catch(report("сохранить типы отсутствий")),
+        onResetStreams: (keys) =>
+          void this.repository
+            .clearAbsencesKinds(folder, keys)
+            .catch(report("сбросить тип у отсутствий")),
+        onClose: () => {
+          this.closeKindsPopup = null;
+        },
+        icons: ABSENCE_KIND_ICONS,
+        deleteMessage: absenceKindsDeleteMessage,
+      },
+    );
+  }
+
+  /** The persons with an absence touching `range`, each with its segments, by title. */
+  private absentPersons(range: GanttRange): { person: Person; segments: AbsenceSegment[] }[] {
+    return this.persons
+      .map((person) => ({ person, segments: absenceSegments(person.absences, range) }))
+      .filter((entry) => entry.segments.length > 0);
+  }
+
+  /**
+   * One row per person: the name (a click opens the person note, the context menu adds
+   * an absence) and the absences as bars tinted by their kind. Hovering an absence lays
+   * its window over the rows like a sprint's; a click opens the absence note.
+   */
+  private renderPersonRows(
+    section: HTMLElement,
+    people: { person: Person; segments: AbsenceSegment[] }[],
+    range: GanttRange,
+  ): void {
+    for (const { person, segments } of people) {
+      const label = section.createDiv({ cls: "axonite-projects-gantt-label is-person" });
+      // Where a stream shows its status, a person shows who they are.
+      const icon = label.createSpan({ cls: "axonite-projects-streams-status-icon" });
+      setIcon(icon, "user");
+      icon.style.color = "var(--text-muted)";
+      label.createSpan({ cls: "axonite-projects-streams-title-text", text: person.title });
+      const teams = this.teams
+        .filter((team) => team.memberPaths.includes(person.path))
+        .map((team) => team.title);
+      if (teams.length > 0) setTooltip(label, `Команды: ${teams.join(", ")}`);
+      label.addEventListener("click", () => this.openStream(person.path));
+      label.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        const menu = new Menu();
+        menu.addItem((item) =>
+          item
+            .setTitle("Добавить отсутствие")
+            .setIcon("calendar-plus")
+            .onClick(() => this.addAbsence(this.projectFolder, person.path)),
+        );
+        menu.addItem((item) =>
+          item
+            .setTitle("Открыть заметку сотрудника")
+            .setIcon("file-text")
+            .onClick(() => this.openStream(person.path)),
+        );
+        menu.showAtMouseEvent(event);
+      });
+      const track = section.createDiv({ cls: "axonite-projects-gantt-track is-person" });
+      // Highlighted as one row, like a stream's: name and track light together.
+      for (const cell of [label, track]) {
+        cell.addEventListener("pointerenter", () => {
+          label.addClass("is-hovered");
+          track.addClass("is-hovered");
+        });
+        cell.addEventListener("pointerleave", () => {
+          label.removeClass("is-hovered");
+          track.removeClass("is-hovered");
+        });
+      }
+      for (const { absence } of segments) this.renderAbsenceBar(track, person, absence, range);
+      // The empty part of the track adds an absence, like an unscheduled stream's track
+      // schedules it; a press on a bar is the bar's own gesture.
+      track.addEventListener("pointerdown", (event) => {
+        if (event.target === track) this.beginAbsenceCreateDrag(event, track, person, range);
+      });
+    }
+  }
+
+  /**
+   * An absence drawn like a stream's bar, in its kind's colour, with the same gestures:
+   * the body moves it, the handles move one edge, in whole days; the dates are written
+   * to the absence note on release (no log — an absence has none). A press without
+   * travel opens the note. Hovering lays its window over the rows like a sprint's.
+   */
+  private renderAbsenceBar(
+    track: HTMLElement,
+    person: Person,
+    absence: Absence,
+    range: GanttRange,
+  ): void {
+    if (absence.start === undefined || absence.end === undefined) return;
+    const dayWidth = GANTT_SCALE_DEFS[this.state.scale].dayWidth;
+    const bar: Bar = { start: dayIndexOf(absence.start), end: dayIndexOf(absence.end) };
+    const kindLabel = absenceLabel(absence, this.absenceKinds);
+    const kind = this.absenceKinds.find((candidate) => candidate.key === absence.kind);
+    const el = track.createDiv({ cls: "axonite-projects-gantt-bar is-absence" });
+    el.style.setProperty(
+      "--axonite-gantt-bar-color",
+      kind?.color ? resolveKindColor(kind.color) : "var(--text-faint)",
+    );
+    const startHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-start" });
+    const iconId = resolveKindIcon(kind?.icon);
+    if (iconId) setIcon(el.createSpan({ cls: "axonite-projects-gantt-bar-icon" }), iconId);
+    const text = el.createSpan({ cls: "axonite-projects-gantt-bar-dates" });
+    const endHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-end" });
+    const band = (shown: Bar): { offset: number; days: number } => ({
+      offset: shown.start - range.start,
+      days: shown.end - shown.start + 1,
+    });
+    const place = (shown: Bar): void => {
+      el.style.left = `${this.barLeft(shown, range, dayWidth)}px`;
+      el.style.width = `${this.barRight(shown, range, dayWidth) - this.barLeft(shown, range, dayWidth)}px`;
+      // The bar says what the absence is; the dates are in its tooltip only.
+      setTooltip(
+        el,
+        `${person.title} · ${kindLabel}\n${isoOfDayIndex(shown.start)} — ${isoOfDayIndex(shown.end)} (${shown.end - shown.start + 1} дн.)`,
+      );
+    };
+    text.setText(kindLabel);
+    place(bar);
+
+    el.addEventListener("pointerenter", () => this.showSprintBand(band(bar)));
+    el.addEventListener("pointerleave", () => {
+      if (!el.hasClass("is-dragging")) this.showSprintBand(null);
+    });
+    el.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      const menu = new Menu();
+      // Force the DOM menu: the native macOS menu can't render custom Lucide icons.
+      menu.setUseNativeMenu(false);
+      menu.addItem((item) =>
+        item
+          .setTitle("Открыть отсутствие")
+          .setIcon("file-text")
+          .onClick(() => this.openStream(absence.path)),
+      );
+      menu.addItem((item) => {
+        item.setTitle("Тип").setIcon(absenceKindIcon(kind));
+        if (kind) tintMenuIcon(item, resolveKindColor(kind.color));
+        const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
+        submenu.setUseNativeMenu(false);
+        this.fillAbsenceKindMenu(submenu, absence);
+      });
+      menu.addSeparator();
+      menu.addItem((item) => {
+        item
+          .setTitle("Удалить отсутствие")
+          .setIcon("trash-2")
+          .onClick(() => void this.deleteAbsence(absence.path));
+        tintMenuIcon(item, "var(--text-error)");
+      });
+      menu.showAtMouseEvent(event);
+    });
+    el.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const mode: GanttDragMode =
+        event.target === startHandle
+          ? "resize-start"
+          : event.target === endHandle
+            ? "resize-end"
+            : "move";
+      const originX = event.clientX;
+      let current = bar;
+      let travelled = false;
+      this.startDrag();
+      el.addClass("is-dragging");
+      el.setPointerCapture(event.pointerId);
+      const onMove = (move: PointerEvent): void => {
+        if (Math.abs(move.clientX - originX) > CLICK_SLOP) travelled = true;
+        const next = applyBarDrag(bar, mode, Math.round((move.clientX - originX) / dayWidth));
+        if (next.start === current.start && next.end === current.end) return;
+        current = next;
+        place(next);
+        this.showSprintBand(band(next));
+      };
+      const finish = (): void => {
+        el.removeEventListener("pointermove", onMove);
+        el.removeEventListener("pointerup", onUp);
+        el.removeEventListener("pointercancel", onCancel);
+        el.removeClass("is-dragging");
+        if (el.hasPointerCapture(event.pointerId)) el.releasePointerCapture(event.pointerId);
+        this.endDrag();
+      };
+      const onUp = (): void => {
+        finish();
+        if (current.start !== bar.start || current.end !== bar.end) {
+          void this.commitAbsenceDates(absence.path, current);
+        } else if (!travelled) {
+          this.showSprintBand(null);
+          this.openStream(absence.path);
+        }
+      };
+      const onCancel = (): void => {
+        finish();
+        place(bar);
+        this.showSprintBand(null);
+      };
+      el.addEventListener("pointermove", onMove);
+      el.addEventListener("pointerup", onUp);
+      el.addEventListener("pointercancel", onCancel);
+    });
+  }
+
+  /**
+   * Adds an absence from the empty part of a person's track: a plain click makes a
+   * one-day absence on the clicked day, a press-drag one spanning the pressed and
+   * released days; either of the project's first absence kind. A ghost bar follows the
+   * pointer and stays as a stand-in until the new note redraws the row.
+   */
+  private beginAbsenceCreateDrag(
+    event: PointerEvent,
+    track: HTMLElement,
+    person: Person,
+    range: GanttRange,
+  ): void {
+    const project = this.currentProject;
+    if (event.button !== 0 || !project) return;
+    event.preventDefault();
+    const dayWidth = GANTT_SCALE_DEFS[this.state.scale].dayWidth;
+    const rect = track.getBoundingClientRect();
+    const dayAt = (clientX: number): number =>
+      Math.min(
+        range.end - 1,
+        Math.max(range.start, range.start + Math.floor((clientX - rect.left) / dayWidth)),
+      );
+    const anchor = dayAt(event.clientX);
+    let current: Bar = { start: anchor, end: anchor };
+    const kind = project.absenceKinds[0];
+    this.startDrag();
+    track.setPointerCapture(event.pointerId);
+    const ghost = track.createDiv({ cls: "axonite-projects-gantt-bar is-ghost" });
+    ghost.createSpan({
+      cls: "axonite-projects-gantt-bar-dates",
+      text: kind?.label || "Отсутствие",
+    });
+    this.positionBar(ghost, current, range, dayWidth);
+
+    const onMove = (move: PointerEvent): void => {
+      const day = dayAt(move.clientX);
+      const next = { start: Math.min(anchor, day), end: Math.max(anchor, day) };
+      if (next.start === current.start && next.end === current.end) return;
+      current = next;
+      this.positionBar(ghost, next, range, dayWidth);
+    };
+    const finish = (): void => {
+      track.removeEventListener("pointermove", onMove);
+      track.removeEventListener("pointerup", onUp);
+      track.removeEventListener("pointercancel", onCancel);
+      if (track.hasPointerCapture(event.pointerId)) track.releasePointerCapture(event.pointerId);
+      this.endDrag();
+    };
+    const onUp = (): void => {
+      finish();
+      void this.createAbsenceAt(project, person, current, ghost);
+    };
+    const onCancel = (): void => {
+      finish();
+      ghost.remove();
+    };
+    track.addEventListener("pointermove", onMove);
+    track.addEventListener("pointerup", onUp);
+    track.addEventListener("pointercancel", onCancel);
+  }
+
+  /** Creates the absence {@link beginAbsenceCreateDrag} drew, holding the redraw until it lands. */
+  private async createAbsenceAt(
+    project: Project,
+    person: Person,
+    bar: Bar,
+    ghost: HTMLElement,
+  ): Promise<void> {
+    this.committing = true;
+    try {
+      await this.repository.createAbsence(project, person, {
+        kind: project.absenceKinds[0]?.key ?? null,
+        start: isoOfDayIndex(bar.start),
+        end: isoOfDayIndex(bar.end),
+      });
+    } catch (error) {
+      ghost.remove();
+      if (error instanceof EntityCreateError) {
+        new Notice(`Axonite Projects: ${error.message}`);
+      } else {
+        console.error("Axonite Projects: не удалось создать отсутствие", error);
+        new Notice("Axonite Projects: не удалось создать отсутствие. Подробности в консоли.");
+      }
+    } finally {
+      this.committing = false;
+    }
+    this.flushRefresh();
+  }
+
+  /** Moves an absence note to the trash (Obsidian's or the system's, per the vault settings). */
+  private async deleteAbsence(path: string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return;
+    try {
+      await this.app.fileManager.trashFile(file);
+    } catch (error) {
+      console.error("Axonite Projects: не удалось удалить отсутствие", error);
+      new Notice("Axonite Projects: не удалось удалить отсутствие. Подробности в консоли.");
+    }
+  }
+
+  /** The absence kinds as a pick list — like {@link fillPriorityMenu}, «Без типа» first. */
+  private fillAbsenceKindMenu(menu: Menu, absence: Absence): void {
+    const current = this.absenceKinds.find((kind) => kind.key === absence.kind);
+    const options: (KindDef | null)[] = [null, ...this.absenceKinds];
+    for (const kind of options) {
+      menu.addItem((item) => {
+        item
+          .setTitle(kind ? kind.label || "Без названия" : "Без типа")
+          .setIcon(absenceKindIcon(kind ?? undefined))
+          .setChecked(kind === null ? current === undefined : kind.key === current?.key)
+          .onClick(() => {
+            const key = kind?.key ?? null;
+            if (key === (current?.key ?? null)) return;
+            void this.repository.setAbsenceKind(absence.path, key).catch((error: unknown) => {
+              console.error("Axonite Projects: не удалось сменить тип отсутствия", error);
+              new Notice(
+                "Axonite Projects: не удалось сменить тип отсутствия. Подробности в консоли.",
+              );
+            });
+          });
+        if (kind) tintMenuIcon(item, resolveKindColor(kind.color));
+      });
+    }
+  }
+
+  /** Writes an absence's new window, holding the redraw until the write lands. */
+  private async commitAbsenceDates(path: string, bar: Bar): Promise<void> {
+    this.committing = true;
+    try {
+      await this.repository.setAbsenceDates(path, isoOfDayIndex(bar.start), isoOfDayIndex(bar.end));
+    } catch (error) {
+      console.error("Axonite Projects: не удалось сохранить даты отсутствия", error);
+      new Notice("Axonite Projects: не удалось сохранить даты отсутствия. Подробности в консоли.");
+      this.refreshPending = true;
+    } finally {
+      this.committing = false;
+    }
+    this.flushRefresh();
+  }
+
+  /**
+   * Folds the «Отсутствия» section down to its heading, or unfolds it — remembered per
+   * project, and animated like a priority section (see {@link animateFold}).
+   */
+  private toggleAbsences(): void {
+    const closing = !this.state.absencesCollapsed;
+    this.state.absencesCollapsed = closing;
+    this.saveViewState();
+    const els = this.absencesEls;
+    const view = this.lastView;
+    if (!els || !view) {
+      this.renderChart();
+      return;
+    }
+    els.header.toggleClass("is-collapsed", closing);
+    els.header.setAttribute("aria-expanded", String(!closing));
+    setTooltip(els.caption, closing ? "Развернуть группу" : "Свернуть группу");
+    const from = closing ? els.section.offsetHeight : els.header.offsetHeight;
+    const drawn = els.section.querySelector(".axonite-projects-gantt-label") !== null;
+    if (!closing && !drawn) {
+      this.renderPersonRows(els.section, this.absentPersons(view.range), view.range);
+    }
+    const to = closing ? els.header.offsetHeight : els.section.offsetHeight;
+    this.animateFold(els, from, to, closing);
+  }
+
+  /**
    * Shows the window of the hovered sprint as a translucent band over the rows, in the
    * grid overlay behind them, or removes it (`null`). Only one band at a time: the
    * lanes of several teams drawn at once would bury the chart under their stripes.
    */
-  private showSprintBand(segment: SprintSegment | null): void {
+  private showSprintBand(segment: { offset: number; days: number } | null): void {
     this.sprintBandEl?.remove();
     this.sprintBandEl = null;
     if (!segment || !this.gridEl) return;
@@ -1934,12 +2567,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         cls: "clickable-icon axonite-projects-gantt-add-child-btn",
       });
       setIcon(addChild, "plus");
-      setTooltip(addChild, "Добавить подстрим");
+      setTooltip(addChild, "Добавить");
       // The name cell's own gestures — nest drag, open on click — stay out.
       addChild.addEventListener("pointerdown", (event) => event.stopPropagation());
       addChild.addEventListener("click", (event) => {
         event.stopPropagation();
-        this.beginDraft(row.path);
+        this.openAddMenu(addChild, row.path);
       });
     }
     // Full title on hover, but only while the column is too narrow to show it whole.
@@ -3318,11 +3951,18 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const project = projects.find((candidate) => candidate.name === this.projectName);
     if (!project) {
       this.notePath = "";
+      this.currentProject = null;
       this.teams = [];
+      this.persons = [];
+      this.absenceKinds = [];
       return null;
     }
     this.notePath = project.path;
+    this.currentProject = project;
     this.teams = project.teams;
+    this.projectFolder = project.folder;
+    this.persons = project.persons;
+    this.absenceKinds = project.absenceKinds;
     return project.streams.map((stream) => streamToRow(stream, project.kinds));
   }
 

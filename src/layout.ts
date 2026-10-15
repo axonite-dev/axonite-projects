@@ -7,6 +7,8 @@
  * <root>/<PROJECT>/Streams/<YYYY>/<MM>/<PARENT>/Substreams/<STREAM>.md
  * <root>/<PROJECT>/Teams/<TEAM>/<TEAM>.md
  * <root>/<PROJECT>/Teams/<TEAM>/Sprints/<YYYY>/<SPRINT>.md
+ * <root>/<PROJECT>/Persons/<PERSON>/<PERSON>.md
+ * <root>/<PROJECT>/Persons/<PERSON>/Absences/<YYYY>/<ABSENCE>.md
  * ```
  *
  * The third form is a substream created from the Gantt: a flat note (no folder of its
@@ -30,6 +32,8 @@ export type EntityLayout =
     }
   | { kind: "team"; projectFolder: string; teamFolder: string }
   | { kind: "sprint"; projectFolder: string; teamFolder: string; year: string }
+  | { kind: "person"; projectFolder: string; personFolder: string }
+  | { kind: "absence"; projectFolder: string; personFolder: string; year: string }
   | { kind: "other" };
 
 const YEAR = /^\d{4}$/;
@@ -43,6 +47,12 @@ export const TEAMS_DIR = "Teams";
 
 /** Folder inside a team's folder that holds its sprint notes, by year. */
 export const SPRINTS_DIR = "Sprints";
+
+/** Folder of a project that holds its persons, next to `Teams/`. */
+export const PERSONS_DIR = "Persons";
+
+/** Folder inside a person's folder that holds their absence notes, by year. */
+export const ABSENCES_DIR = "Absences";
 
 /** `true` when `base` is the note file (`<base>.md`) named after `folder`. */
 function isFolderNote(folder: string, fileName: string): boolean {
@@ -122,6 +132,33 @@ export function classifyEntityPath(rootRelativePath: string): EntityLayout {
       kind: "sprint",
       projectFolder: segments[0],
       teamFolder: segments[2],
+      year: segments[4],
+    };
+  }
+
+  // <PROJECT>/Persons/<PERSON>/<PERSON>.md
+  if (
+    segments.length === 4 &&
+    segments[1] === PERSONS_DIR &&
+    isFolderNote(segments[2], segments[3])
+  ) {
+    return { kind: "person", projectFolder: segments[0], personFolder: segments[2] };
+  }
+
+  // <PROJECT>/Persons/<PERSON>/Absences/<YYYY>/<ABSENCE>.md
+  if (
+    segments.length === 6 &&
+    segments[1] === PERSONS_DIR &&
+    segments[2].length > 0 &&
+    segments[3] === ABSENCES_DIR &&
+    YEAR.test(segments[4]) &&
+    /\.md$/.test(segments[5]) &&
+    segments[5].length > 3
+  ) {
+    return {
+      kind: "absence",
+      projectFolder: segments[0],
+      personFolder: segments[2],
       year: segments[4],
     };
   }
@@ -217,5 +254,27 @@ export function buildSprintPath(
   name: string,
 ): FolderNote {
   const dir = `${root}/${projectFolder}/${TEAMS_DIR}/${teamFolder}/${SPRINTS_DIR}/${year}`;
+  return { folder: dir, notePath: `${dir}/${name}.md` };
+}
+
+/** `<root>/<project>/Persons/<person>/` and its `<person>.md` note. */
+export function buildPersonPaths(
+  root: string,
+  projectFolder: string,
+  personFolder: string,
+): FolderNote {
+  const dir = `${root}/${projectFolder}/${PERSONS_DIR}/${personFolder}`;
+  return { folder: dir, notePath: `${dir}/${personFolder}.md` };
+}
+
+/** `<root>/<project>/Persons/<person>/Absences/<YYYY>/` and the flat `<name>.md` absence note in it. */
+export function buildAbsencePath(
+  root: string,
+  projectFolder: string,
+  personFolder: string,
+  year: string,
+  name: string,
+): FolderNote {
+  const dir = `${root}/${projectFolder}/${PERSONS_DIR}/${personFolder}/${ABSENCES_DIR}/${year}`;
   return { folder: dir, notePath: `${dir}/${name}.md` };
 }

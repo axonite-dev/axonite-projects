@@ -35,6 +35,9 @@ import {
 } from "@/LogEntryButton";
 import { streamStatusPanelExtension } from "@/StreamStatusPanel";
 import { projectToolbarPanelExtension } from "@/ProjectToolbarPanel";
+import { CreateAbsenceModal } from "@/CreateAbsenceModal";
+import { CreatePersonModal } from "@/CreatePersonModal";
+import { NewAbsence, Person, PersonName } from "@/persons";
 import { streamLinkIconExtension, streamLinkIconProcessor } from "@/StreamLinkIcon";
 import { streamLogEventIconExtension, streamLogEventIconProcessor } from "@/StreamLogEventIcon";
 import { linkServiceIconExtension, linkServiceIconProcessor } from "@/LinkServiceIcon";
@@ -161,6 +164,18 @@ export default class AxoniteProjectsPlugin extends Plugin {
     });
 
     this.addCommand({
+      id: "create-person",
+      name: "Создать сотрудника",
+      callback: () => this.openCreatePersonModal(),
+    });
+
+    this.addCommand({
+      id: "add-absence",
+      name: "Добавить отсутствие",
+      callback: () => this.openCreateAbsenceModal(),
+    });
+
+    this.addCommand({
       id: "create-cadence-sprints",
       name: "Создать спринты по каденсу",
       callback: () => void this.syncCadenceSprints(true),
@@ -231,6 +246,9 @@ export default class AxoniteProjectsPlugin extends Plugin {
         loadKinds: (file) => this.repository.readProjectKinds(file),
         persistKinds: (file, kinds) => void this.saveProjectKinds(file, kinds),
         resetStreamsOfKinds: (file, keys) => void this.resetStreamsOfKinds(file, keys),
+        loadAbsenceKinds: (file) => this.repository.readProjectAbsenceKinds(file),
+        persistAbsenceKinds: (file, kinds) => void this.saveProjectAbsenceKinds(file, kinds),
+        resetAbsencesOfKinds: (file, keys) => void this.resetAbsencesOfKinds(file, keys),
         createStream: (file) => this.openCreateStreamForProject(file),
       }),
     );
@@ -319,6 +337,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
             this.withStreamFile(path, (file) => this.changeStreamStatus(file, status)),
           (path, priority) =>
             this.withStreamFile(path, (file) => this.changeStreamPriority(file, priority)),
+          (projectFolder, personPath) => this.openCreateAbsenceModal(projectFolder, personPath),
         ),
     );
     // Вкладки проектов, открытые в прошлой сессии, восстанавливаются сами: Obsidian
@@ -525,6 +544,53 @@ export default class AxoniteProjectsPlugin extends Plugin {
     ).open();
   }
 
+  /** Opens the name + project prompt that creates a person note (`Persons/` of the project). */
+  private openCreatePersonModal(): void {
+    const projects = this.projectsForPicker();
+    if (!projects) return;
+    new CreatePersonModal(this.app, projects, this.activeProjectFolder(), (project, name) =>
+      this.createPerson(project, name),
+    ).open();
+  }
+
+  /**
+   * Opens the absence prompt: preselects `projectFolder` / `personPath` when given (the
+   * Gantt's person row), else the project of the active note — and its person, when the
+   * note is a person's or one of their absences.
+   */
+  private openCreateAbsenceModal(projectFolder?: string, personPath?: string | null): void {
+    const all = this.projectsForPicker();
+    if (!all) return;
+    const projects = all.filter((project) => project.persons.length > 0);
+    const target = projectFolder === undefined ? null : all.find((p) => p.folder === projectFolder);
+    if (projects.length === 0 || (target && target.persons.length === 0)) {
+      new Notice(
+        target
+          ? `Axonite Projects: в проекте «${target.name}» пока нет сотрудников — создайте их командой «Создать сотрудника».`
+          : "Axonite Projects: сначала создайте сотрудника.",
+      );
+      return;
+    }
+    let person = personPath ?? null;
+    if (projectFolder === undefined) {
+      const active = this.app.workspace.getActiveFile()?.path ?? "";
+      person =
+        projects
+          .flatMap((project) => project.persons)
+          .find(
+            (candidate) =>
+              candidate.path === active ||
+              candidate.absences.some((absence) => absence.path === active),
+          )?.path ?? null;
+    }
+    new CreateAbsenceModal(
+      this.app,
+      projects,
+      { projectFolder: projectFolder ?? this.activeProjectFolder(), personPath: person },
+      (project, target, absence) => this.createAbsence(project, target, absence),
+    ).open();
+  }
+
   /**
    * The projects a creation prompt picks from, or `null` (with a notice) when there
    * are none or the tree cannot be read.
@@ -707,6 +773,33 @@ export default class AxoniteProjectsPlugin extends Plugin {
       return true;
     } catch (error) {
       this.reportCreateError(error, "команду");
+      return false;
+    }
+  }
+
+  private async createPerson(project: Project, name: PersonName): Promise<boolean> {
+    try {
+      const file = await this.repository.createPerson(project, name);
+      await this.openNote(file);
+      new Notice(`Сотрудник создан: ${file.path}`);
+      return true;
+    } catch (error) {
+      this.reportCreateError(error, "сотрудника");
+      return false;
+    }
+  }
+
+  private async createAbsence(
+    project: Project,
+    person: Person,
+    absence: NewAbsence,
+  ): Promise<boolean> {
+    try {
+      const file = await this.repository.createAbsence(project, person, absence);
+      new Notice(`Отсутствие создано: ${file.path}`);
+      return true;
+    } catch (error) {
+      this.reportCreateError(error, "отсутствие");
       return false;
     }
   }
@@ -897,6 +990,26 @@ export default class AxoniteProjectsPlugin extends Plugin {
     } catch (error) {
       console.error("Axonite Projects: не удалось сохранить типы стримов", error);
       new Notice("Axonite Projects: не удалось сохранить типы стримов. Подробности в консоли.");
+    }
+  }
+
+  private async saveProjectAbsenceKinds(file: TFile, kinds: KindDef[]): Promise<void> {
+    try {
+      await this.repository.setProjectAbsenceKinds(file, kinds);
+    } catch (error) {
+      console.error("Axonite Projects: не удалось сохранить типы отсутствий", error);
+      new Notice("Axonite Projects: не удалось сохранить типы отсутствий. Подробности в консоли.");
+    }
+  }
+
+  /** Resets the `kind` of every absence of `file`'s project that uses one of `keys`. */
+  private async resetAbsencesOfKinds(file: TFile, keys: string[]): Promise<void> {
+    try {
+      const folder = this.repository.projectFolderForPath(file.path);
+      if (folder) await this.repository.clearAbsencesKinds(folder, keys);
+    } catch (error) {
+      console.error("Axonite Projects: не удалось сбросить тип у отсутствий", error);
+      new Notice("Axonite Projects: не удалось сбросить тип у отсутствий. Подробности в консоли.");
     }
   }
 

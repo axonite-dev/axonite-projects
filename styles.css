@@ -378,6 +378,52 @@
   cursor: pointer;
 }
 
+/* Ячейка иконки типа отсутствия: иконка или пустой пунктирный квадрат «без иконки». */
+.axonite-projects-kinds-icon,
+.axonite-projects-kinds-icon-cell {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border-radius: var(--radius-s);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.axonite-projects-kinds-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
+.axonite-projects-kinds-icon .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
+.axonite-projects-kinds-icon.is-empty,
+.axonite-projects-kinds-icon-cell.is-empty {
+  border: 1px dashed var(--background-modifier-border-hover);
+}
+
+.axonite-projects-kinds-icon:hover {
+  color: var(--text-normal);
+}
+
+.axonite-projects-kinds-icon-cell {
+  width: var(--icon-l);
+  height: var(--icon-l);
+}
+
+.axonite-projects-kinds-icon-cell:hover {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.axonite-projects-kinds-icon-cell.is-current {
+  outline: 2px solid var(--interactive-accent);
+}
+
 .axonite-projects-kinds-name {
   flex: 1 1 auto;
   color: var(--text-normal);
@@ -407,12 +453,13 @@
   border-top: 1px solid var(--background-modifier-border);
 }
 
+.axonite-projects-kinds-rename.is-disabled,
 .axonite-projects-kinds-delete.is-disabled {
   opacity: 0.4;
   pointer-events: none;
 }
 
-/* Color picker grid opened by double-clicking a swatch. */
+/* Color picker grid opened by clicking a swatch (the icon grid shares it). */
 .axonite-projects-kinds-color-grid {
   position: fixed;
   z-index: var(--layer-menu);
@@ -1534,6 +1581,16 @@
   background-color: color-mix(in srgb, var(--interactive-accent) 22%, transparent);
 }
 
+/* Столбец дня под курсором — тот же мягкий слой, что у строки под курсором, поперёк
+   всех строк (в каждой копии подложки: и в чарте, и в приколотой секции спринтов). */
+.axonite-projects-gantt-day-hover {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background-color: color-mix(in srgb, var(--background-modifier-hover) 60%, transparent);
+  pointer-events: none;
+}
+
 /* Угол над колонкой названий: липкий по горизонтали (по вертикали держит шапка
    целиком), поверх ячеек ленты и колонки названий. */
 .axonite-projects-gantt-corner {
@@ -1680,6 +1737,29 @@
   padding: 0;
 }
 
+/* День под курсором в шапке: на шкале дней — его собственная ячейка, на недельных —
+   плашка с числом над его столбцом, как у сегодняшнего дня, но нейтральная. */
+.axonite-projects-gantt-header-cell.is-hover-day {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.axonite-projects-gantt-header-hover {
+  position: absolute;
+  top: 2px;
+  z-index: 1;
+  height: 18px;
+  padding: 0 var(--size-4-2);
+  border-radius: var(--radius-s);
+  background-color: var(--background-modifier-border);
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller);
+  line-height: 18px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
 .axonite-projects-gantt-header-cell.is-weekend {
   color: var(--text-faint);
 }
@@ -1785,6 +1865,38 @@
   border-left: 1px dashed var(--text-faint);
   border-right: 1px dashed var(--text-faint);
   background-color: color-mix(in srgb, var(--text-faint) 8%, transparent);
+}
+
+/*
+ * Секция «Отсутствия» — под спринтами, над стримами: заголовок со сворачиванием (тот
+ * же, что у групп критичности) и строка на сотрудника, обычной высоты. Отсутствие —
+ * та же колбаска, что у стрима (`.axonite-projects-gantt-bar.is-absence`), в цвете
+ * своего типа, с подписью типа (даты — только во всплывающей подсказке); перетаскивается и тянется за края так же.
+ */
+/* Шкала строится по стримам, и отсутствие может выходить за её края — обрезаем по дорожке. */
+.axonite-projects-gantt-track.is-person {
+  overflow: clip;
+  /* Пустая часть дорожки добавляет отсутствие кликом или протяжкой — как у стрима без дат. */
+  cursor: copy;
+}
+
+/* Иконка типа перед подписью; на узкой колбаске подпись прячется, а иконка остаётся. */
+.axonite-projects-gantt-bar-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  margin-right: var(--size-2-2);
+  color: var(--axonite-gantt-bar-tone);
+}
+
+.axonite-projects-gantt-bar-icon .svg-icon {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}
+
+.axonite-projects-gantt-bar.is-absence .axonite-projects-gantt-bar-dates {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /*
@@ -2063,6 +2175,39 @@
   background-image:
     linear-gradient(var(--background-modifier-hover), var(--background-modifier-hover)),
     linear-gradient(var(--background-modifier-hover), var(--background-modifier-hover));
+}
+
+/* Кнопки в заголовке группы «Отсутствия» («+» быстрого отсутствия и шестерёнка
+   типов) — в той же колонке, что «+» у стримов: подпись заголовка растянута на ширину
+   колонки названий, и кнопки прижаты к её правому краю. Видны при наведении, как и «+». */
+.axonite-projects-gantt-section.is-absences .axonite-projects-gantt-group-caption {
+  box-sizing: border-box;
+  width: var(--axonite-gantt-label);
+}
+
+.axonite-projects-gantt-group-actions {
+  position: absolute;
+  top: 50%;
+  right: calc(var(--size-4-6) - var(--size-4-1));
+  display: none;
+  transform: translateY(-50%);
+}
+
+.axonite-projects-gantt-group:hover .axonite-projects-gantt-group-actions {
+  display: inline-flex;
+}
+
+.axonite-projects-gantt-group-actions .clickable-icon {
+  padding: var(--size-2-1);
+}
+
+.axonite-projects-gantt-group-actions .svg-icon {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}
+
+.axonite-projects-gantt-group-actions .clickable-icon:hover {
+  background-color: var(--background-modifier-hover);
 }
 
 .axonite-projects-gantt-label.is-renaming .axonite-projects-gantt-add-child-btn,

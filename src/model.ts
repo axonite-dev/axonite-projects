@@ -6,6 +6,7 @@ import {
   StreamStatus,
 } from "@/settings";
 import type { Team } from "@/teams";
+import type { Person } from "@/persons";
 
 /**
  * Data model for the project → stream hierarchy. Entities live in the vault as
@@ -28,6 +29,8 @@ export interface KindDef {
   label: string;
   /** Palette color name (e.g. `blue`); empty/unknown renders as the faint default. */
   color: string;
+  /** Lucide icon id (absence kinds only, see `ABSENCE_KIND_ICONS`); absent means no icon. */
+  icon?: string;
 }
 
 /** A fresh, unique kind key not colliding with `existingKeys`. */
@@ -50,6 +53,11 @@ export interface ProjectFrontmatter {
    * array in the parsed shape — empty when the note declares no `kinds:`.
    */
   kinds: KindDef[];
+  /**
+   * Absence kinds (отпуск, больничный, …) of the project's persons, from the note's
+   * `absence_kinds:` frontmatter — same shape as {@link kinds}, empty when absent.
+   */
+  absenceKinds: KindDef[];
 }
 
 /** Frontmatter of a stream note (see `docs/stream-format.md`). */
@@ -113,6 +121,8 @@ export interface Project extends ProjectFrontmatter {
   streams: Stream[];
   /** The project's teams (`Teams/` next to `Streams/`), by title, each with its sprints. */
   teams: Team[];
+  /** The project's persons (`Persons/` next to `Teams/`), by title, each with their absences. */
+  persons: Person[];
 }
 
 /** A parsed stream, including the `<YYYY>/<MM>` taken from its vault location. */
@@ -316,7 +326,7 @@ export function projectWikilink(folder: string, name: string): string {
  * *name* (resolved to CSS only at the view layer). A non-array value yields an empty
  * list, so a note without (or with a malformed) `kinds:` reads as "no kinds".
  */
-function parseProjectKinds(value: unknown): KindDef[] {
+export function parseProjectKinds(value: unknown): KindDef[] {
   if (!Array.isArray(value)) return [];
   const kinds: KindDef[] = [];
   for (const item of value) {
@@ -324,10 +334,12 @@ function parseProjectKinds(value: unknown): KindDef[] {
     const record = item as RawFrontmatter;
     const key = asTrimmedString(record.key);
     if (!key) continue;
+    const icon = asTrimmedString(record.icon);
     kinds.push({
       key,
       label: asTrimmedString(record.label) ?? "",
       color: asTrimmedString(record.color) ?? "",
+      ...(icon === undefined ? {} : { icon }),
     });
   }
   return kinds;
@@ -347,7 +359,12 @@ export function parseProjectFrontmatter(
   if (!fm || fm.type !== "project") return null;
   const name = asTrimmedString(fm.name) ?? asTrimmedString(fallbackName);
   if (!name) return null;
-  return { type: "project", name, kinds: parseProjectKinds(fm.kinds) };
+  return {
+    type: "project",
+    name,
+    kinds: parseProjectKinds(fm.kinds),
+    absenceKinds: parseProjectKinds(fm.absence_kinds),
+  };
 }
 
 /**

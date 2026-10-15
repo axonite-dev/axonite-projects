@@ -1,6 +1,7 @@
 import { App, Modal, setIcon, setTooltip } from "obsidian";
 import { generateKindKey, KindDef } from "@/model";
 import { KIND_COLOR_NAMES, resolveKindColor } from "@/settings";
+import { KindIconDef, resolveKindIcon } from "@/kindIcons";
 
 /** Callbacks the kinds-manager popup reports back to its host (the project panel). */
 export interface KindsManagerHandlers {
@@ -10,6 +11,16 @@ export interface KindsManagerHandlers {
   onResetStreams: (keys: string[]) => void;
   /** The popup closed (outside click / Escape) — clear the host's handle. */
   onClose: () => void;
+  /**
+   * The delete confirmation for `count` kinds, the first labelled `label`; by default
+   * it speaks of streams (the absence kinds reuse the popup with their own wording).
+   */
+  deleteMessage?: (count: number, label: string) => string;
+  /**
+   * The icons a kind may pick from (the first being «no icon»); when given, each row
+   * gets an icon slot next to its swatch. Stream kinds have none.
+   */
+  icons?: readonly KindIconDef[];
 }
 
 /**
@@ -21,9 +32,11 @@ export interface KindsManagerHandlers {
  *   empty name, then drops straight into inline name editing.
  * - **Delete** (enabled only with a selection): asks for confirmation, then removes
  *   the selected kinds and resets the `kind` of every stream that used them.
- * - **Rename**: double-click a name (or the just-added row) edits it inline; Enter
- *   or blur commits.
- * - **Recolor**: double-click a swatch opens a palette grid; clicking a square applies.
+ * - **Rename** (enabled with exactly one selected), or a double-click on a name (the
+ *   just-added row starts this way): edits it inline; Enter or blur commits.
+ * - **Recolor**: a click on a swatch opens a palette grid; clicking a square applies.
+ * - **Icon** (when `handlers.icons` is given — absence kinds): a click on the icon slot
+ *   opens the icon grid; its first cell is «no icon».
  *
  * Every mutation persists immediately via `handlers.onPersist`. Returns a `close()`
  * the host can call; the popup also self-closes on an outside click or Escape, firing
@@ -43,7 +56,7 @@ export function openKindsManagerPopup(
   // While a child overlay (confirm modal or color grid) is open, an outside click
   // lands on it, not the popup — suppress the popup's self-close in that window.
   let suppressClose = false;
-  let closeColorGrid: (() => void) | null = null;
+  let closeGrid: (() => void) | null = null;
 
   const popup = document.body.createDiv({ cls: "axonite-projects-kinds-popup" });
 
@@ -55,6 +68,16 @@ export function openKindsManagerPopup(
   setTooltip(addBtn, "Добавить тип");
   addBtn.setAttribute("aria-label", "Добавить тип");
   addBtn.addEventListener("click", () => addKind());
+
+  const renameBtn = footer.createEl("button", {
+    cls: "axonite-projects-kinds-rename clickable-icon",
+  });
+  setIcon(renameBtn, "pencil");
+  setTooltip(renameBtn, "Переименовать выбранный тип");
+  renameBtn.setAttribute("aria-label", "Переименовать выбранный тип");
+  renameBtn.addEventListener("click", () => {
+    if (selected.size === 1) render([...selected][0]);
+  });
 
   const deleteBtn = footer.createEl("button", {
     cls: "axonite-projects-kinds-delete clickable-icon",
@@ -69,6 +92,8 @@ export function openKindsManagerPopup(
   function refreshDeleteState(): void {
     deleteBtn.toggleClass("is-disabled", selected.size === 0);
     deleteBtn.disabled = selected.size === 0;
+    renameBtn.toggleClass("is-disabled", selected.size !== 1);
+    renameBtn.disabled = selected.size !== 1;
   }
 
   /** Rebuilds the list. When `editKey` is given, that row renders an inline input. */
@@ -91,16 +116,27 @@ export function openKindsManagerPopup(
       const swatchColor = resolveKindColor(kind.color);
       swatch.style.backgroundColor = swatchColor;
       swatch.style.borderColor = `color-mix(in srgb, ${swatchColor}, black 30%)`;
-      setTooltip(swatch, "Двойной клик — выбрать цвет");
-      // Swallow single clicks so they don't bubble to the row's selection handler:
-      // a re-render between the two clicks would detach this swatch, leaving the
-      // dblclick to anchor the grid off a stale (zero-rect) element.
-      swatch.addEventListener("click", (event) => event.stopPropagation());
-      swatch.addEventListener("dblclick", (event) => {
+      setTooltip(swatch, "Выбрать цвет");
+      // A click of its own, kept from the row's selection handler (whose re-render
+      // would detach the swatch the grid is anchored to).
+      swatch.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
         openColorGrid(swatch, kind.key);
       });
+
+      if (handlers.icons) {
+        const slot = row.createSpan({ cls: "axonite-projects-kinds-icon" });
+        const iconId = resolveKindIcon(kind.icon);
+        if (iconId) setIcon(slot, iconId);
+        else slot.addClass("is-empty");
+        setTooltip(slot, "Выбрать иконку");
+        slot.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          openIconGrid(slot, kind.key);
+        });
+      }
 
       if (editingKey === kind.key) {
         const input = row.createEl("input", { cls: "axonite-projects-kinds-name-input" });
@@ -192,8 +228,9 @@ export function openKindsManagerPopup(
     const labels = kinds
       .filter((kind) => selected.has(kind.key))
       .map((kind) => kind.label || "Без названия");
-    const message =
-      keys.length === 1
+    const message = handlers.deleteMessage
+      ? handlers.deleteMessage(keys.length, labels[0])
+      : keys.length === 1
         ? `Удалить тип «${labels[0]}»? У стримов этого типа тип будет сброшен.`
         : `Удалить выбранные типы (${keys.length})? У стримов этих типов тип будет сброшен.`;
 
@@ -217,11 +254,10 @@ export function openKindsManagerPopup(
 
   /** Opens the palette grid anchored to `swatch`; a click applies and closes it. */
   function openColorGrid(swatch: HTMLElement, key: string): void {
-    closeColorGrid?.();
+    closeGrid?.();
     const kind = kinds.find((existing) => existing.key === key);
     if (!kind) return;
 
-    suppressClose = true;
     const grid = document.body.createDiv({ cls: "axonite-projects-kinds-color-grid" });
     for (const name of KIND_COLOR_NAMES) {
       const cell = grid.createSpan({ cls: "axonite-projects-kinds-color-cell" });
@@ -234,12 +270,45 @@ export function openKindsManagerPopup(
         event.stopPropagation();
         kind.color = name;
         persist();
-        closeColorGrid?.();
+        closeGrid?.();
         render();
       });
     }
+    showGrid(grid, swatch);
+  }
 
-    const rect = swatch.getBoundingClientRect();
+  /** Opens the icon grid anchored to `slot`; a click applies and closes it. */
+  function openIconGrid(slot: HTMLElement, key: string): void {
+    closeGrid?.();
+    const kind = kinds.find((existing) => existing.key === key);
+    if (!kind || !handlers.icons) return;
+
+    const grid = document.body.createDiv({
+      cls: "axonite-projects-kinds-color-grid axonite-projects-kinds-icon-grid",
+    });
+    for (const option of handlers.icons) {
+      const cell = grid.createSpan({ cls: "axonite-projects-kinds-icon-cell" });
+      const iconId = resolveKindIcon(option.id);
+      if (iconId) setIcon(cell, iconId);
+      else cell.addClass("is-empty");
+      cell.toggleClass("is-current", option.id === (kind.icon ?? ""));
+      setTooltip(cell, option.label);
+      cell.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (option.id === "") delete kind.icon;
+        else kind.icon = option.id;
+        persist();
+        closeGrid?.();
+        render();
+      });
+    }
+    showGrid(grid, slot);
+  }
+
+  /** Places a picker grid under `anchor` and wires its dismissal. */
+  function showGrid(grid: HTMLElement, anchor: HTMLElement): void {
+    suppressClose = true;
+    const rect = anchor.getBoundingClientRect();
     grid.style.top = `${rect.bottom + 4}px`;
     grid.style.left = `${rect.left}px`;
     const box = grid.getBoundingClientRect();
@@ -249,15 +318,15 @@ export function openKindsManagerPopup(
 
     const onGridMouseDown = (event: MouseEvent): void => {
       if (grid.contains(event.target as Node)) return;
-      closeColorGrid?.();
+      closeGrid?.();
     };
-    closeColorGrid = (): void => {
+    closeGrid = (): void => {
       document.removeEventListener("mousedown", onGridMouseDown, true);
       grid.remove();
-      closeColorGrid = null;
+      closeGrid = null;
       suppressClose = false;
     };
-    // Defer so the opening double-click doesn't immediately dismiss it.
+    // Defer so the opening click doesn't immediately dismiss it.
     window.setTimeout(() => document.addEventListener("mousedown", onGridMouseDown, true), 0);
   }
 
@@ -279,7 +348,7 @@ export function openKindsManagerPopup(
   const close = (): void => {
     if (closed) return;
     closed = true;
-    closeColorGrid?.();
+    closeGrid?.();
     document.removeEventListener("mousedown", onDocMouseDown, true);
     document.removeEventListener("keydown", onKeyDown, true);
     popup.remove();
@@ -297,8 +366,8 @@ export function openKindsManagerPopup(
     // Let Escape close an open color grid first, then defer to any child overlay
     // (the confirm modal handles its own Escape), the inline editor, then the popup.
     if (event.key !== "Escape") return;
-    if (closeColorGrid) {
-      closeColorGrid();
+    if (closeGrid) {
+      closeGrid();
       return;
     }
     if (suppressClose) return; // confirm modal open — it handles Escape itself

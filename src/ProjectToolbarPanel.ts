@@ -4,6 +4,7 @@ import { EditorView, Panel, showPanel } from "@codemirror/view";
 import { KindDef } from "@/model";
 import { ProjectsRepository } from "@/repository";
 import { openKindsManagerPopup } from "@/KindsManagerPopup";
+import { ABSENCE_KIND_ICONS, absenceKindsDeleteMessage } from "@/kindIcons";
 
 /** The data the project panel needs: just the project note it sits on. */
 interface ProjectPanelData {
@@ -18,6 +19,12 @@ export interface ProjectToolbarHandlers {
   persistKinds: (file: TFile, kinds: KindDef[]) => void;
   /** Reset to "no kind" every stream of the project referencing one of `keys`. */
   resetStreamsOfKinds: (file: TFile, keys: string[]) => void;
+  /** Current absence kinds declared by the project note. */
+  loadAbsenceKinds: (file: TFile) => KindDef[];
+  /** Persist the full absence kinds list to the project note. */
+  persistAbsenceKinds: (file: TFile, kinds: KindDef[]) => void;
+  /** Reset to "no kind" every absence of the project referencing one of `keys`. */
+  resetAbsencesOfKinds: (file: TFile, keys: string[]) => void;
   /** Prompt for a title and create a new stream under this project note. */
   createStream: (file: TFile) => void;
 }
@@ -111,6 +118,20 @@ class ProjectToolbarPanel implements Panel {
       this.toggleKindsPopup(button);
     });
 
+    const absenceButton = panel.createEl("button", { cls: "axonite-projects-kinds-btn" });
+    absenceButton.type = "button";
+    const absenceIcon = absenceButton.createSpan({ cls: "axonite-projects-kinds-btn-icon" });
+    setIcon(absenceIcon, "calendar-off");
+    absenceButton.createSpan({ text: "Типы отсутствий" });
+    setTooltip(absenceButton, "Управление типами отсутствий сотрудников проекта");
+    absenceButton.setAttribute("aria-label", "Управление типами отсутствий сотрудников проекта");
+    absenceButton.addEventListener("mousedown", (event) => event.preventDefault());
+    absenceButton.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.toggleAbsenceKindsPopup(absenceButton);
+    });
+
     panel.createSpan({ cls: "axonite-projects-panel-spacer" });
     return panel;
   }
@@ -128,6 +149,28 @@ class ProjectToolbarPanel implements Panel {
         this.closePopup = null;
       },
     });
+  }
+
+  private toggleAbsenceKindsPopup(anchor: HTMLElement): void {
+    if (this.closePopup) {
+      this.closePopup();
+      return;
+    }
+    const file = this.data.file;
+    this.closePopup = openKindsManagerPopup(
+      anchor,
+      this.app,
+      this.handlers.loadAbsenceKinds(file),
+      {
+        onPersist: (kinds) => this.handlers.persistAbsenceKinds(file, kinds),
+        onResetStreams: (keys) => this.handlers.resetAbsencesOfKinds(file, keys),
+        onClose: () => {
+          this.closePopup = null;
+        },
+        icons: ABSENCE_KIND_ICONS,
+        deleteMessage: absenceKindsDeleteMessage,
+      },
+    );
   }
 
   destroy(): void {

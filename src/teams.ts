@@ -1,5 +1,5 @@
 import { dayIndexOf, GanttRange, isoOfDayIndex } from "@/gantt";
-import { asIsoDate, RawFrontmatter } from "@/model";
+import { asIsoDate, linkpathOf, RawFrontmatter } from "@/model";
 
 /**
  * Teams and their sprints — a project's second branch next to `Streams/`:
@@ -54,6 +54,10 @@ export interface Team {
   title: string;
   cadence: TeamCadence | null;
   sprints: Sprint[];
+  /** Raw linkpaths of the `members` frontmatter links (persons of the project). */
+  members: string[];
+  /** Vault paths of the person notes `members` resolves to. Filled by the repository. */
+  memberPaths: string[];
 }
 
 export const DEFAULT_SPRINT_DAYS = 14;
@@ -90,6 +94,18 @@ export function parseTeamCadence(fm: RawFrontmatter): TeamCadence | null {
   };
 }
 
+/** A team's `members:` as raw linkpaths: a list (or a single link), blanks and repeats dropped. */
+function parseMembers(value: unknown): string[] {
+  const items = Array.isArray(value) ? value : value === undefined || value === null ? [] : [value];
+  const members: string[] = [];
+  for (const item of items) {
+    const text = asTrimmedString(item);
+    const linkpath = text === undefined ? "" : linkpathOf(text);
+    if (linkpath.length > 0 && !members.includes(linkpath)) members.push(linkpath);
+  }
+  return members;
+}
+
 /** Parses a team note (`type: team`); `null` for anything else. Sprints are filled by the repository. */
 export function parseTeamFrontmatter(
   fm: RawFrontmatter | undefined,
@@ -103,6 +119,8 @@ export function parseTeamFrontmatter(
     title: asTrimmedString(fm.title) ?? folder,
     cadence: parseTeamCadence(fm),
     sprints: [],
+    members: parseMembers(fm.members),
+    memberPaths: [],
   };
 }
 
@@ -203,6 +221,7 @@ export function serializeTeamNote(title: string): string {
     "sprint_first_number: 1",
     `sprint_name: ${JSON.stringify(DEFAULT_SPRINT_NAME)}`,
     `sprint_horizon: ${DEFAULT_SPRINT_HORIZON}`,
+    "members: []",
     "---",
     "",
   ].join("\n");

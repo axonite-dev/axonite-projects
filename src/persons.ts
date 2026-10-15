@@ -1,0 +1,189 @@
+import { dayIndexOf, GanttRange, isWeekend } from "@/gantt";
+import { asIsoDate, KindDef, RawFrontmatter } from "@/model";
+
+/**
+ * Persons and their absences — a project's third branch next to `Streams/` and `Teams/`:
+ *
+ * ```
+ * <root>/<PROJECT>/Persons/<PERSON>/<PERSON>.md                    type: person
+ * <root>/<PROJECT>/Persons/<PERSON>/Absences/<YYYY>/<ABSENCE>.md   type: absence
+ * ```
+ *
+ * The project stands in for the organisation: a person belongs to one project and may
+ * be a member of several of its teams (the team note's `members` links). An absence
+ * belongs to the person whose folder holds it; its `person` frontmatter link is there
+ * for Obsidian (backlinks, Dataview), not for the plugin. Its `kind` is the key of one
+ * of the project's `absence_kinds` (same shape as the stream `kinds`).
+ */
+
+/** An absence note. Drawn only when it has both dates. */
+export interface Absence {
+  /** Vault path of the absence note. */
+  path: string;
+  /** Key of one of the project's absence kinds; may be absent or unknown. */
+  kind?: string;
+  /** First day, `YYYY-MM-DD`. */
+  start?: string;
+  /** Last day, inclusive, `YYYY-MM-DD`. */
+  end?: string;
+}
+
+/** A person note with their absences (sorted by start). */
+export interface Person {
+  /** Vault path of the person note. */
+  path: string;
+  /** Path-safe folder name of the person under `Persons/`. */
+  folder: string;
+  /** `first_name`, when the note has one. */
+  firstName?: string;
+  /** `last_name`, when the note has one. */
+  lastName?: string;
+  /** «Имя Фамилия» from the name fields, falling back to `title`, then to the folder name. */
+  title: string;
+  absences: Absence[];
+}
+
+/** A person's name, as the creation prompt asks for it. */
+export interface PersonName {
+  firstName: string;
+  lastName: string;
+}
+
+/** «Имя Фамилия» — how a person is shown, and what their folder and note are named. */
+export function personFullName(name: PersonName): string {
+  return `${name.firstName} ${name.lastName}`.trim();
+}
+
+function asTrimmedString(value: unknown): string | undefined {
+  if (typeof value === "number") return String(value);
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+/** Parses a person note (`type: person`); `null` for anything else. Absences are filled by the repository. */
+export function parsePersonFrontmatter(
+  fm: RawFrontmatter | undefined,
+  path: string,
+  folder: string,
+): Person | null {
+  if (!fm || fm.type !== "person") return null;
+  const firstName = asTrimmedString(fm.first_name);
+  const lastName = asTrimmedString(fm.last_name);
+  const fullName = personFullName({ firstName: firstName ?? "", lastName: lastName ?? "" });
+  return {
+    path,
+    folder,
+    firstName,
+    lastName,
+    title: fullName.length > 0 ? fullName : (asTrimmedString(fm.title) ?? folder),
+    absences: [],
+  };
+}
+
+/**
+ * Parses an absence note (`type: absence`); `null` for anything else. Dates that do
+ * not make a window (a missing one, or an end before the start) are dropped, so the
+ * note is listed but not drawn.
+ */
+export function parseAbsenceFrontmatter(
+  fm: RawFrontmatter | undefined,
+  path: string,
+): Absence | null {
+  if (!fm || fm.type !== "absence") return null;
+  const start = asIsoDate(fm.start);
+  const end = asIsoDate(fm.end);
+  const dated = start !== undefined && end !== undefined && end >= start;
+  return {
+    path,
+    kind: asTrimmedString(fm.kind),
+    start: dated ? start : undefined,
+    end: dated ? end : undefined,
+  };
+}
+
+/** Serializes a new person note. */
+export function serializePersonNote(name: PersonName): string {
+  return [
+    "---",
+    "type: person",
+    `first_name: ${JSON.stringify(name.firstName)}`,
+    `last_name: ${JSON.stringify(name.lastName)}`,
+    "---",
+    "",
+  ].join("\n");
+}
+
+/** What a new absence note records. */
+export interface NewAbsence {
+  /** Key of the absence kind, or `null` for none. */
+  kind: string | null;
+  start: string;
+  end: string;
+}
+
+/** Serializes a new absence note: flat frontmatter, an empty body. */
+export function serializeAbsenceNote(absence: NewAbsence, personLink: string): string {
+  return [
+    "---",
+    "type: absence",
+    `person: ${JSON.stringify(personLink)}`,
+    ...(absence.kind === null ? [] : [`kind: ${JSON.stringify(absence.kind)}`]),
+    `start: ${absence.start}`,
+    `end: ${absence.end}`,
+    "---",
+    "",
+  ].join("\n");
+}
+
+/** The basename of a new absence note: its first day and the kind's label (`2026-11-02 Отпуск`). */
+export function absenceNoteName(start: string, kind: KindDef | undefined): string {
+  const label = kind?.label.trim() ?? "";
+  return label.length > 0 ? `${start} ${label}` : `${start} Отсутствие`;
+}
+
+/** The label an absence is shown with: its kind's, or a neutral «Отсутствие». */
+export function absenceLabel(absence: Absence, kinds: readonly KindDef[]): string {
+  const kind = kinds.find((candidate) => candidate.key === absence.kind);
+  const label = kind?.label.trim() ?? "";
+  return label.length > 0 ? label : "Отсутствие";
+}
+
+/** An absence laid out on the Gantt timeline: clipped to the range, in day offsets. */
+export interface AbsenceSegment {
+  absence: Absence;
+  /** Offset of the drawn first day from the range start. */
+  offset: number;
+  /** Drawn length in days (after clipping). */
+  days: number;
+}
+
+/** The dated absences that touch `range`, clipped to it, in start order. */
+export function absenceSegments(absences: readonly Absence[], range: GanttRange): AbsenceSegment[] {
+  const segments: AbsenceSegment[] = [];
+  for (const absence of absences) {
+    if (absence.start === undefined || absence.end === undefined) continue;
+    const from = Math.max(dayIndexOf(absence.start), range.start);
+    const to = Math.min(dayIndexOf(absence.end) + 1, range.end);
+    if (to <= from) continue;
+    segments.push({ absence, offset: from - range.start, days: to - from });
+  }
+  return segments;
+}
+
+/**
+ * The first day, from `today` on, that is neither a weekend nor covered by one of
+ * `absences` — where a quick one-day absence of this person goes.
+ */
+export function firstFreeWorkday(absences: readonly Absence[], today: number): number {
+  const taken = absences.flatMap((absence) =>
+    absence.start === undefined || absence.end === undefined
+      ? []
+      : [{ start: dayIndexOf(absence.start), end: dayIndexOf(absence.end) }],
+  );
+  let day = today;
+  while (isWeekend(day) || taken.some((window) => window.start <= day && day <= window.end)) {
+    day++;
+  }
+  return day;
+}

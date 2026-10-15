@@ -120,6 +120,8 @@ export interface GanttViewState {
    * nesting is the same tree under every grouping, so these folds have to survive it.
    */
   collapsedParents: string[];
+  /** Whether the «Отсутствия» section is folded down to its heading. */
+  absencesCollapsed: boolean;
   labelWidth: number;
 }
 
@@ -131,6 +133,7 @@ export function emptyGanttViewState(): GanttViewState {
     groupBy: DEFAULT_GANTT_GROUPING,
     collapsed: cloneCollapsedSections(EMPTY_COLLAPSED_SECTIONS),
     collapsedParents: [],
+    absencesCollapsed: false,
     labelWidth: DEFAULT_LABEL_WIDTH,
   };
 }
@@ -143,6 +146,7 @@ export function cloneGanttViewState(state: GanttViewState): GanttViewState {
     groupBy: state.groupBy,
     collapsed: cloneCollapsedSections(state.collapsed),
     collapsedParents: [...state.collapsedParents],
+    absencesCollapsed: state.absencesCollapsed,
     labelWidth: state.labelWidth,
   };
 }
@@ -156,6 +160,7 @@ export function sanitizeGanttViewState(raw: unknown): GanttViewState {
     groupBy: sanitizeGanttGrouping(r.groupBy),
     collapsed: sanitizeCollapsedSections(r.collapsed),
     collapsedParents: sanitizeCollapsedParents(r.collapsedParents),
+    absencesCollapsed: r.absencesCollapsed === true,
     labelWidth: sanitizeLabelWidth(r.labelWidth),
   };
 }
