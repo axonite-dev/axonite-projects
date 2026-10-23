@@ -60,7 +60,7 @@ import {
   toggleCollapsedSection,
   weekSegments,
 } from "@/gantt";
-import { DutyCacheEntry, dutyCacheKey, DutyRun, dutyRuns, DutyShift, DutySource } from "@/duty";
+import { DutyCacheEntry, dutyCacheKey, dutyRuns, DutyShift, DutySource } from "@/duty";
 import { INTEGRATIONS } from "@/integrations";
 import { projectGanttIcon } from "@/ganttIcon";
 import { projectIconId } from "@/projectIcon";
@@ -243,25 +243,6 @@ function formatDutyMoment(iso: string): string {
   if (Number.isNaN(date.getTime())) return iso;
   const pad = (n: number): string => String(n).padStart(2, "0");
   return `${pad(date.getDate())}.${pad(date.getMonth() + 1)} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-/**
- * A duty cell's tooltip: the track, then each person with their shift's exact window —
- * and, for a shift nobody of the project matched, the email to put in a person's note.
- */
-function dutyRunTooltip(track: string, run: DutyRun, names: string[], matched: boolean[]): string {
-  const lines = run.shifts.flatMap((shift, i) => [
-    `${names[i]}: ${formatDutyMoment(shift.start)} — ${formatDutyMoment(shift.end)}`,
-    ...(matched[i]
-      ? []
-      : [
-          shift.email
-            ? `  нет сотрудника с email ${shift.email}`
-            : "  источник не сообщил email — сотрудник не найден",
-        ]),
-  ]);
-  const days = `${formatShortDay(run.start)} — ${formatShortDay(run.end)} (${run.end - run.start + 1} дн.)`;
-  return [track, ...lines, days].join("\n");
 }
 
 /** How long a duty's icon shows the outcome of a refresh before it rests again. */
@@ -1979,7 +1960,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     if (track.source && track.schedule) {
       this.renderDutyTrack(label, row, track, track.source, track.schedule, range);
     } else {
-      for (const period of track.periods) this.renderPeriodCell(row, track, period, range);
+      for (const period of track.periods) this.renderPeriodCell(row, period, range);
     }
     return label;
   }
@@ -2145,15 +2126,6 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       cell.style.left = `${left}px`;
       cell.style.width = `${width}px`;
       this.sprintLabels.push({ el: cell.createSpan({ text: names.join(", ") }), left, width });
-      setTooltip(
-        cell,
-        dutyRunTooltip(
-          track.title,
-          run,
-          names,
-          people.map((person) => person !== undefined),
-        ),
-      );
       const segment = { offset: run.start - range.start, days: run.end - run.start + 1 };
       cell.addEventListener("pointerenter", () => this.showSprintBand(segment));
       cell.addEventListener("pointerleave", () => this.showSprintBand(null));
@@ -2232,17 +2204,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    * on release. A press without travel opens the note. Hovering lays its window over
    * the rows like a sprint's.
    */
-  private renderPeriodCell(
-    trackEl: HTMLElement,
-    track: PeriodTrack,
-    period: Period,
-    range: GanttRange,
-  ): void {
+  private renderPeriodCell(trackEl: HTMLElement, period: Period, range: GanttRange): void {
     if (period.start === undefined || period.end === undefined) return;
     const dayWidth = GANTT_SCALE_DEFS[this.state.scale].dayWidth;
     const bar: Bar = { start: dayIndexOf(period.start), end: dayIndexOf(period.end) };
     const el = trackEl.createDiv({ cls: "axonite-projects-gantt-sprint is-period" });
-    // Somebody's turn shows the person; the period's own title stays in the tooltip.
+    // Somebody's turn shows the person instead of the period's own title.
     const person = this.persons.find((candidate) => candidate.path === period.personPath);
     const text = person?.title ?? period.title;
     const label: ScrollLabel = { el: el.createSpan({ text }), left: 0, width: 0 };
@@ -2261,10 +2228,6 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       label.width = Math.max(to - from, 0) * dayWidth;
       el.style.left = `${label.left}px`;
       el.style.width = `${label.width}px`;
-      setTooltip(
-        el,
-        `${track.title} · ${period.title}${person && person.title !== period.title ? ` (${person.title})` : ""}\n${formatShortDay(shown.start)} — ${formatShortDay(shown.end)} (${shown.end - shown.start + 1} дн.)`,
-      );
       return to > from;
     };
     if (!place(bar)) {
@@ -2394,10 +2357,6 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         left: segment.offset * dayWidth,
         width: segment.days * dayWidth,
       });
-      if (sprint.start !== undefined && sprint.end !== undefined) {
-        const dates = `${formatShortDay(dayIndexOf(sprint.start))} — ${formatShortDay(dayIndexOf(sprint.end))}`;
-        setTooltip(bar, `${team.title} · ${sprint.title}\n${dates}`);
-      }
       bar.addEventListener("pointerenter", () => this.showSprintBand(segment));
       bar.addEventListener("pointerleave", () => this.showSprintBand(null));
       bar.addEventListener("click", () => this.openStream(sprint.path));
