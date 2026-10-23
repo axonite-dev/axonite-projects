@@ -9,6 +9,8 @@
  * <root>/<PROJECT>/Teams/<TEAM>/Sprints/<YYYY>/<SPRINT>.md
  * <root>/<PROJECT>/Persons/<PERSON>/<PERSON>.md
  * <root>/<PROJECT>/Persons/<PERSON>/Absences/<YYYY>/<ABSENCE>.md
+ * <root>/<PROJECT>/Periods/<TRACK>/<TRACK>.md
+ * <root>/<PROJECT>/Periods/<TRACK>/<YYYY>/<PERIOD>.md
  * ```
  *
  * The third form is a substream created from the Gantt: a flat note (no folder of its
@@ -34,6 +36,8 @@ export type EntityLayout =
   | { kind: "sprint"; projectFolder: string; teamFolder: string; year: string }
   | { kind: "person"; projectFolder: string; personFolder: string }
   | { kind: "absence"; projectFolder: string; personFolder: string; year: string }
+  | { kind: "periodTrack"; projectFolder: string; trackFolder: string }
+  | { kind: "period"; projectFolder: string; trackFolder: string; year: string }
   | { kind: "other" };
 
 const YEAR = /^\d{4}$/;
@@ -53,6 +57,9 @@ export const PERSONS_DIR = "Persons";
 
 /** Folder inside a person's folder that holds their absence notes, by year. */
 export const ABSENCES_DIR = "Absences";
+
+/** Folder of a project that holds its period tracks (суперспринты, …), next to `Teams/`. */
+export const PERIODS_DIR = "Periods";
 
 /** `true` when `base` is the note file (`<base>.md`) named after `folder`. */
 function isFolderNote(folder: string, fileName: string): boolean {
@@ -160,6 +167,32 @@ export function classifyEntityPath(rootRelativePath: string): EntityLayout {
       projectFolder: segments[0],
       personFolder: segments[2],
       year: segments[4],
+    };
+  }
+
+  // <PROJECT>/Periods/<TRACK>/<TRACK>.md
+  if (
+    segments.length === 4 &&
+    segments[1] === PERIODS_DIR &&
+    isFolderNote(segments[2], segments[3])
+  ) {
+    return { kind: "periodTrack", projectFolder: segments[0], trackFolder: segments[2] };
+  }
+
+  // <PROJECT>/Periods/<TRACK>/<YYYY>/<PERIOD>.md
+  if (
+    segments.length === 5 &&
+    segments[1] === PERIODS_DIR &&
+    segments[2].length > 0 &&
+    YEAR.test(segments[3]) &&
+    /\.md$/.test(segments[4]) &&
+    segments[4].length > 3
+  ) {
+    return {
+      kind: "period",
+      projectFolder: segments[0],
+      trackFolder: segments[2],
+      year: segments[3],
     };
   }
 
@@ -276,5 +309,27 @@ export function buildAbsencePath(
   name: string,
 ): FolderNote {
   const dir = `${root}/${projectFolder}/${PERSONS_DIR}/${personFolder}/${ABSENCES_DIR}/${year}`;
+  return { folder: dir, notePath: `${dir}/${name}.md` };
+}
+
+/** `<root>/<project>/Periods/<track>/` and its `<track>.md` note. */
+export function buildPeriodTrackPaths(
+  root: string,
+  projectFolder: string,
+  trackFolder: string,
+): FolderNote {
+  const dir = `${root}/${projectFolder}/${PERIODS_DIR}/${trackFolder}`;
+  return { folder: dir, notePath: `${dir}/${trackFolder}.md` };
+}
+
+/** `<root>/<project>/Periods/<track>/<YYYY>/` and the flat `<name>.md` period note in it. */
+export function buildPeriodPath(
+  root: string,
+  projectFolder: string,
+  trackFolder: string,
+  year: string,
+  name: string,
+): FolderNote {
+  const dir = `${root}/${projectFolder}/${PERIODS_DIR}/${trackFolder}/${year}`;
   return { folder: dir, notePath: `${dir}/${name}.md` };
 }

@@ -36,6 +36,8 @@ import {
 import { streamStatusPanelExtension } from "@/StreamStatusPanel";
 import { projectToolbarPanelExtension } from "@/ProjectToolbarPanel";
 import { CreateAbsenceModal } from "@/CreateAbsenceModal";
+import { CreatePeriodModal } from "@/CreatePeriodModal";
+import { NewPeriod } from "@/periods";
 import { CreatePersonModal } from "@/CreatePersonModal";
 import { NewAbsence, Person, PersonName } from "@/persons";
 import { streamLinkIconExtension, streamLinkIconProcessor } from "@/StreamLinkIcon";
@@ -173,6 +175,12 @@ export default class AxoniteProjectsPlugin extends Plugin {
       id: "add-absence",
       name: "Добавить отсутствие",
       callback: () => this.openCreateAbsenceModal(),
+    });
+
+    this.addCommand({
+      id: "add-period",
+      name: "Добавить период",
+      callback: () => this.openCreatePeriodModal(),
     });
 
     this.addCommand({
@@ -338,6 +346,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
           (path, priority) =>
             this.withStreamFile(path, (file) => this.changeStreamPriority(file, priority)),
           (projectFolder, personPath) => this.openCreateAbsenceModal(projectFolder, personPath),
+          (projectFolder) => this.openCreatePeriodModal(projectFolder),
         ),
     );
     // Вкладки проектов, открытые в прошлой сессии, восстанавливаются сами: Obsidian
@@ -592,6 +601,21 @@ export default class AxoniteProjectsPlugin extends Plugin {
   }
 
   /**
+   * Opens the period prompt (a track's period, суперспринт and the like): preselects
+   * `projectFolder` when given (the Gantt's add menu), else the active note's project.
+   */
+  private openCreatePeriodModal(projectFolder?: string): void {
+    const projects = this.projectsForPicker();
+    if (!projects) return;
+    new CreatePeriodModal(
+      this.app,
+      projects,
+      projectFolder ?? this.activeProjectFolder(),
+      (project, trackTitle, period) => this.createPeriod(project, trackTitle, period),
+    ).open();
+  }
+
+  /**
    * The projects a creation prompt picks from, or `null` (with a notice) when there
    * are none or the tree cannot be read.
    */
@@ -800,6 +824,21 @@ export default class AxoniteProjectsPlugin extends Plugin {
       return true;
     } catch (error) {
       this.reportCreateError(error, "отсутствие");
+      return false;
+    }
+  }
+
+  private async createPeriod(
+    project: Project,
+    trackTitle: string,
+    period: NewPeriod,
+  ): Promise<boolean> {
+    try {
+      const file = await this.repository.createPeriod(project, trackTitle, period);
+      new Notice(`Период создан: ${file.path}`);
+      return true;
+    } catch (error) {
+      this.reportCreateError(error, "период");
       return false;
     }
   }

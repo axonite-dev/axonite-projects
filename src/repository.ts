@@ -10,6 +10,8 @@ import {
 import { formatDateTime, formatLogTimestamp, pad2, parseLogTimestamp } from "@/datetime";
 import {
   buildAbsencePath,
+  buildPeriodPath,
+  buildPeriodTrackPaths,
   buildPersonPaths,
   buildProjectPaths,
   buildStreamPaths,
@@ -64,6 +66,15 @@ import {
   serializeAbsenceNote,
   serializePersonNote,
 } from "@/persons";
+import {
+  NewPeriod,
+  parsePeriodFrontmatter,
+  parsePeriodTrackFrontmatter,
+  Period,
+  PeriodTrack,
+  serializePeriodNote,
+  serializePeriodTrackNote,
+} from "@/periods";
 import { todayDayIndex } from "@/gantt";
 import { parseSubstreamMirror, substreamEntryKey, substreamMirrorText } from "@/substreamLog";
 
@@ -316,6 +327,9 @@ export class ProjectsRepository {
     // Persons by `<project>/<person>` folder key; absences join them the same way.
     const persons = new Map<string, Person>();
     const absences: { key: string; absence: Absence }[] = [];
+    // Period tracks by `<project>/<track>` folder key; periods join them the same way.
+    const tracks = new Map<string, PeriodTrack>();
+    const periods: { key: string; period: Period }[] = [];
 
     for (const file of this.app.vault.getMarkdownFiles()) {
       const relative = toRootRelative(root, file.path);
@@ -349,6 +363,14 @@ export class ProjectsRepository {
         if (absence) {
           absences.push({ key: `${layout.projectFolder}/${layout.personFolder}`, absence });
         }
+      } else if (layout.kind === "periodTrack") {
+        const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+        const track = parsePeriodTrackFrontmatter(fm, file.path, layout.trackFolder);
+        if (track) tracks.set(`${layout.projectFolder}/${layout.trackFolder}`, track);
+      } else if (layout.kind === "period") {
+        const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+        const period = parsePeriodFrontmatter(fm, file.path, file.basename);
+        if (period) periods.push({ key: `${layout.projectFolder}/${layout.trackFolder}`, period });
       }
     }
 
@@ -361,6 +383,11 @@ export class ProjectsRepository {
     for (const [key, person] of persons) {
       person.absences.sort((a, b) => (a.start ?? "").localeCompare(b.start ?? ""));
       byFolder.get(key.slice(0, key.lastIndexOf("/")))?.persons.push(person);
+    }
+    for (const { key, period } of periods) tracks.get(key)?.periods.push(period);
+    for (const [key, track] of tracks) {
+      track.periods.sort((a, b) => (a.start ?? "").localeCompare(b.start ?? ""));
+      byFolder.get(key.slice(0, key.lastIndexOf("/")))?.periodTracks.push(track);
     }
 
     const orphanStreams: Stream[] = [];
@@ -379,6 +406,7 @@ export class ProjectsRepository {
       project.streams.sort((a, b) => b.created.localeCompare(a.created));
       project.teams.sort((a, b) => a.title.localeCompare(b.title));
       project.persons.sort((a, b) => a.title.localeCompare(b.title));
+      project.periodTracks.sort((a, b) => a.title.localeCompare(b.title));
       this.resolveStreamLinks(project);
       this.resolveTeamMembers(project);
     }
@@ -464,6 +492,56 @@ export class ProjectsRepository {
     await this.ensureFolder(paths.folder);
     const link = `[[${this.app.metadataCache.fileToLinktext(personFile, paths.notePath)}]]`;
     return this.app.vault.create(paths.notePath, serializeAbsenceNote(absence, link));
+  }
+
+  /**
+   * Creates a period note in the project's track titled `trackTitle` at
+   * `<root>/<project>/Periods/<track>/<YYYY>/<title>.md` (the year of its first day),
+   * numbering the name when it is taken. A track the project does not have yet (matched
+   * by title or folder) is created first.
+   *
+   * @throws {EntityCreateError} on an unusable name or a window that ends before it starts.
+   */
+  async createPeriod(project: Project, trackTitle: string, period: NewPeriod): Promise<TFile> {
+    const root = this.requireRoot();
+    if (period.end < period.start) {
+      throw new EntityCreateError("Период не может закончиться раньше, чем начался.");
+    }
+    const base = sanitizePathName(period.title);
+    if (base.length === 0) throw new EntityCreateError("Укажите название периода.");
+    const title = trackTitle.trim();
+    const known = project.periodTracks.find((track) => track.title === title);
+    const trackFolder = known?.folder ?? this.toFolderName(title);
+    const trackPaths = buildPeriodTrackPaths(root, project.folder, trackFolder);
+    const found = this.app.vault.getAbstractFileByPath(trackPaths.notePath);
+    let trackFile: TFile;
+    if (found instanceof TFile) {
+      trackFile = found;
+    } else {
+      await this.ensureFolder(trackPaths.folder);
+      trackFile = await this.app.vault.create(trackPaths.notePath, serializePeriodTrackNote(title));
+    }
+    const year = period.start.slice(0, 4);
+    let paths = buildPeriodPath(root, project.folder, trackFolder, year, base);
+    for (let n = 2; this.app.vault.getAbstractFileByPath(paths.notePath); n++) {
+      paths = buildPeriodPath(root, project.folder, trackFolder, year, `${base} ${n}`);
+    }
+    await this.ensureFolder(paths.folder);
+    const link = `[[${this.app.metadataCache.fileToLinktext(trackFile, paths.notePath)}]]`;
+    return this.app.vault.create(
+      paths.notePath,
+      serializePeriodNote({ ...period, title: period.title.trim() }, link),
+    );
+  }
+
+  /** Writes a period note's `start` / `end` (`YYYY-MM-DD`, inclusive). */
+  async setPeriodDates(path: string, start: string, end: string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) throw new Error(`Заметка периода не найдена: ${path}`);
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      fm.start = start;
+      fm.end = end;
+    });
   }
 
   /**
@@ -1078,7 +1156,15 @@ export class ProjectsRepository {
     const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
     const parsed = parseProjectFrontmatter(fm, folder);
     if (!parsed) return null;
-    return { ...parsed, path: file.path, folder, streams: [], teams: [], persons: [] };
+    return {
+      ...parsed,
+      path: file.path,
+      folder,
+      streams: [],
+      teams: [],
+      persons: [],
+      periodTracks: [],
+    };
   }
 
   private readStream(

@@ -101,6 +101,7 @@ import {
   Person,
 } from "@/persons";
 import { KindDef, Project } from "@/model";
+import { Period, PeriodTrack } from "@/periods";
 import { ABSENCE_KIND_ICONS, absenceKindsDeleteMessage, resolveKindIcon } from "@/kindIcons";
 import { openKindsManagerPopup } from "@/KindsManagerPopup";
 import {
@@ -347,6 +348,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   private notePath = "";
   /** The project's teams, refreshed with the rows — their sprints are the header's lanes. */
   private teams: Team[] = [];
+  /** The project's period tracks (суперспринты, …), drawn above the teams in the pinned section. */
+  private periodTracks: PeriodTrack[] = [];
   /** The charted project as last read, refreshed with the rows. */
   private currentProject: Project | null = null;
   /** Path-safe folder of the project, refreshed with the rows. */
@@ -511,6 +514,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     private readonly setPriority: (path: string, priority: StreamPriority) => Promise<boolean>,
     /** Opens the absence prompt for the project, with the person at `personPath` preselected. */
     private readonly addAbsence: (projectFolder: string, personPath: string | null) => void,
+    /** Opens the period prompt for the project. */
+    private readonly addPeriod: (projectFolder: string) => void,
   ) {
     super(leaf);
     // A static view, not a navigable file view: no back/forward history entries.
@@ -747,6 +752,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
           .setTitle("Добавить отсутствие")
           .setIcon("calendar-plus")
           .onClick(() => this.addAbsence(this.projectFolder, null)),
+      );
+      menu.addItem((item) =>
+        item
+          .setTitle("Добавить период")
+          .setIcon("calendar-range")
+          .onClick(() => this.addPeriod(this.projectFolder)),
       );
     }
     const rect = anchor.getBoundingClientRect();
@@ -1595,7 +1606,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     // class hands the fade below the sticky band over to the headings (CSS hook only).
     const grouped = this.state.groupBy === "priority";
     chart.toggleClass("is-grouped", grouped);
-    chart.toggleClass("has-sprints", this.teams.length > 0);
+    chart.toggleClass("has-sprints", this.teams.length + this.periodTracks.length > 0);
     this.renderSprintsSection(chart, range, unit, today, timelineWidth);
     this.renderAbsencesSection(chart, range);
     const foldedParents = this.foldedParents();
@@ -1854,11 +1865,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.sprintsObserver = null;
     chart.style.removeProperty("--axonite-gantt-sprints");
     this.sprintLabels = [];
-    if (this.teams.length === 0) return;
+    if (this.teams.length + this.periodTracks.length === 0) return;
     const section = chart.createDiv({ cls: "axonite-projects-gantt-section is-sprints" });
     // The section is pinned under the header and opaque, so it hides the chart's grid
     // overlay — it carries its own copy.
     this.renderGridOverlay(section, range, unit, today, timelineWidth);
+    this.renderPeriodTrackRows(section, range);
     this.renderTeamRows(section, range);
     // The priority headings hang under the pinned section — they follow its height
     // through `--axonite-gantt-sprints`.
@@ -1869,6 +1881,157 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
+   * One row per period track, above the teams' (the coarser scale first): the track's
+   * title in the names column (a click opens the track note) and its periods as cells
+   * like the sprints' — but movable, see {@link renderPeriodCell}.
+   */
+  private renderPeriodTrackRows(section: HTMLElement, range: GanttRange): void {
+    for (const track of this.periodTracks) {
+      const label = section.createDiv({ cls: "axonite-projects-gantt-label is-team" });
+      label.createSpan({ cls: "axonite-projects-streams-title-text", text: track.title });
+      label.addEventListener("click", () => this.openStream(track.path));
+      const row = section.createDiv({ cls: "axonite-projects-gantt-track is-team" });
+      for (const period of track.periods) this.renderPeriodCell(row, track, period, range);
+    }
+  }
+
+  /**
+   * A period drawn as a sprint-like cell with a stream bar's gestures: the body moves
+   * it, the edges move one end, in whole days; the dates are written to the period note
+   * on release. A press without travel opens the note. Hovering lays its window over
+   * the rows like a sprint's.
+   */
+  private renderPeriodCell(
+    trackEl: HTMLElement,
+    track: PeriodTrack,
+    period: Period,
+    range: GanttRange,
+  ): void {
+    if (period.start === undefined || period.end === undefined) return;
+    const dayWidth = GANTT_SCALE_DEFS[this.state.scale].dayWidth;
+    const bar: Bar = { start: dayIndexOf(period.start), end: dayIndexOf(period.end) };
+    const el = trackEl.createDiv({ cls: "axonite-projects-gantt-sprint is-period" });
+    const label: ScrollLabel = { el: el.createSpan({ text: period.title }), left: 0, width: 0 };
+    const startHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-start" });
+    const endHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-end" });
+    const band = (shown: Bar): { offset: number; days: number } => ({
+      offset: shown.start - range.start,
+      days: shown.end - shown.start + 1,
+    });
+    // Clipped to the range like a sprint's segment, so the label centres in what is drawn.
+    const place = (shown: Bar): boolean => {
+      const from = Math.max(shown.start, range.start);
+      const to = Math.min(shown.end + 1, range.end);
+      el.toggle(to > from);
+      label.left = (from - range.start) * dayWidth;
+      label.width = Math.max(to - from, 0) * dayWidth;
+      el.style.left = `${label.left}px`;
+      el.style.width = `${label.width}px`;
+      setTooltip(
+        el,
+        `${track.title} · ${period.title}\n${formatShortDay(shown.start)} — ${formatShortDay(shown.end)} (${shown.end - shown.start + 1} дн.)`,
+      );
+      return to > from;
+    };
+    if (!place(bar)) {
+      el.remove();
+      return;
+    }
+    this.sprintLabels.push(label);
+
+    el.addEventListener("pointerenter", () => this.showSprintBand(band(bar)));
+    el.addEventListener("pointerleave", () => {
+      if (!el.hasClass("is-dragging")) this.showSprintBand(null);
+    });
+    el.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      const menu = new Menu();
+      menu.setUseNativeMenu(false);
+      menu.addItem((item) =>
+        item
+          .setTitle("Открыть период")
+          .setIcon("file-text")
+          .onClick(() => this.openStream(period.path)),
+      );
+      menu.addSeparator();
+      menu.addItem((item) => {
+        item
+          .setTitle("Удалить период")
+          .setIcon("trash-2")
+          .onClick(() => void this.trashNote(period.path, "период"));
+        tintMenuIcon(item, "var(--text-error)");
+      });
+      menu.showAtMouseEvent(event);
+    });
+    el.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const mode: GanttDragMode =
+        event.target === startHandle
+          ? "resize-start"
+          : event.target === endHandle
+            ? "resize-end"
+            : "move";
+      const originX = event.clientX;
+      let current = bar;
+      let travelled = false;
+      this.startDrag();
+      el.addClass("is-dragging");
+      el.setPointerCapture(event.pointerId);
+      const onMove = (move: PointerEvent): void => {
+        if (Math.abs(move.clientX - originX) > CLICK_SLOP) travelled = true;
+        const next = applyBarDrag(bar, mode, Math.round((move.clientX - originX) / dayWidth));
+        if (next.start === current.start && next.end === current.end) return;
+        current = next;
+        place(next);
+        this.layoutMonthLabels();
+        this.showSprintBand(band(next));
+      };
+      const finish = (): void => {
+        el.removeEventListener("pointermove", onMove);
+        el.removeEventListener("pointerup", onUp);
+        el.removeEventListener("pointercancel", onCancel);
+        el.removeClass("is-dragging");
+        if (el.hasPointerCapture(event.pointerId)) el.releasePointerCapture(event.pointerId);
+        this.endDrag();
+      };
+      const onUp = (): void => {
+        finish();
+        if (current.start !== bar.start || current.end !== bar.end) {
+          void this.commitPeriodDates(period.path, current);
+        } else if (!travelled) {
+          this.showSprintBand(null);
+          this.openStream(period.path);
+        }
+      };
+      const onCancel = (): void => {
+        finish();
+        place(bar);
+        this.layoutMonthLabels();
+        this.showSprintBand(null);
+      };
+      el.addEventListener("pointermove", onMove);
+      el.addEventListener("pointerup", onUp);
+      el.addEventListener("pointercancel", onCancel);
+    });
+  }
+
+  /** Writes a period's new window, holding the redraw until the write lands. */
+  private async commitPeriodDates(path: string, bar: Bar): Promise<void> {
+    this.committing = true;
+    try {
+      await this.repository.setPeriodDates(path, isoOfDayIndex(bar.start), isoOfDayIndex(bar.end));
+    } catch (error) {
+      console.error("Axonite Projects: не удалось сохранить даты периода", error);
+      new Notice("Axonite Projects: не удалось сохранить даты периода. Подробности в консоли.");
+      this.refreshPending = true;
+    } finally {
+      this.committing = false;
+    }
+    this.flushRefresh();
+  }
+
+  /**
    * One row per team, drawn like a stream's: its name in the names column (a click
    * opens the team note) and its sprints as calendar-like cells over the timeline. Hovering a
    * sprint lays its window over the rows (see {@link showSprintBand}); a click opens
@@ -1876,7 +2039,6 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    */
   private renderTeamRows(section: HTMLElement, range: GanttRange): void {
     const dayWidth = GANTT_SCALE_DEFS[this.state.scale].dayWidth;
-    this.sprintLabels = [];
     for (const team of this.teams) {
       const label = section.createDiv({ cls: "axonite-projects-gantt-label is-team" });
       // No heading above the rows: each one says what it is.
@@ -2171,7 +2333,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         item
           .setTitle("Удалить отсутствие")
           .setIcon("trash-2")
-          .onClick(() => void this.deleteAbsence(absence.path));
+          .onClick(() => void this.trashNote(absence.path, "отсутствие"));
         tintMenuIcon(item, "var(--text-error)");
       });
       menu.showAtMouseEvent(event);
@@ -2316,15 +2478,18 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.flushRefresh();
   }
 
-  /** Moves an absence note to the trash (Obsidian's or the system's, per the vault settings). */
-  private async deleteAbsence(path: string): Promise<void> {
+  /**
+   * Moves the note at `path` to the trash (Obsidian's or the system's, per the vault
+   * settings); `what` names it in the failure notice («отсутствие», «период»).
+   */
+  private async trashNote(path: string, what: string): Promise<void> {
     const file = this.app.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile)) return;
     try {
       await this.app.fileManager.trashFile(file);
     } catch (error) {
-      console.error("Axonite Projects: не удалось удалить отсутствие", error);
-      new Notice("Axonite Projects: не удалось удалить отсутствие. Подробности в консоли.");
+      console.error(`Axonite Projects: не удалось удалить ${what}`, error);
+      new Notice(`Axonite Projects: не удалось удалить ${what}. Подробности в консоли.`);
     }
   }
 
@@ -3953,6 +4118,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       this.notePath = "";
       this.currentProject = null;
       this.teams = [];
+      this.periodTracks = [];
       this.persons = [];
       this.absenceKinds = [];
       return null;
@@ -3960,6 +4126,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.notePath = project.path;
     this.currentProject = project;
     this.teams = project.teams;
+    this.periodTracks = project.periodTracks;
     this.projectFolder = project.folder;
     this.persons = project.persons;
     this.absenceKinds = project.absenceKinds;

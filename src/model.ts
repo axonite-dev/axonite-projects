@@ -7,6 +7,7 @@ import {
 } from "@/settings";
 import type { Team } from "@/teams";
 import type { Person } from "@/persons";
+import type { PeriodTrack } from "@/periods";
 
 /**
  * Data model for the project → stream hierarchy. Entities live in the vault as
@@ -123,6 +124,8 @@ export interface Project extends ProjectFrontmatter {
   teams: Team[];
   /** The project's persons (`Persons/` next to `Teams/`), by title, each with their absences. */
   persons: Person[];
+  /** The project's period tracks (`Periods/`, суперспринты, …), by title, each with its periods. */
+  periodTracks: PeriodTrack[];
 }
 
 /** A parsed stream, including the `<YYYY>/<MM>` taken from its vault location. */

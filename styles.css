@@ -1856,6 +1856,21 @@
   color: var(--text-normal);
 }
 
+/* Период шкалы (суперспринт, …) — та же ячейка, что спринт, но двигается: тело
+   переносит период, края (`.axonite-projects-gantt-handle`) двигают начало и конец. */
+.axonite-projects-gantt-sprint.is-period {
+  cursor: grab;
+}
+
+.axonite-projects-gantt-sprint.is-period.is-dragging {
+  cursor: grabbing;
+  background-image: linear-gradient(
+    var(--background-modifier-hover),
+    var(--background-modifier-hover)
+  );
+  color: var(--text-normal);
+}
+
 /* Окно наведённого спринта поверх подложки, за строками. */
 .axonite-projects-gantt-sprint-band {
   position: absolute;
