@@ -46,6 +46,8 @@ import {
   isWeekend,
   migrateCollapsedParents,
   monthSegments,
+  moveSprintRow,
+  orderSprintRows,
   predecessorsOf,
   pushSuccessorsOfMany,
   rebaseCollapsedSections,
@@ -1919,8 +1921,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     // The section is pinned under the header and opaque, so it hides the chart's grid
     // overlay — it carries its own copy.
     this.renderGridOverlay(section, range, unit, today, timelineWidth);
-    this.renderPeriodTrackRows(section, range);
-    this.renderTeamRows(section, range);
+    this.renderSprintRows(section, range);
     // The priority headings hang under the pinned section — they follow its height
     // through `--axonite-gantt-sprints`.
     this.sprintsObserver = new ResizeObserver(() => {
@@ -1930,22 +1931,158 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
-   * One row per period track, above the teams' (the coarser scale first): the track's
-   * title in the names column (a click opens the track note) and its periods as cells
-   * like the sprints' — but movable, see {@link renderPeriodCell}.
+   * The rows of the sprints section, one per period track and per team, in the order
+   * they were dragged into (`sprintRowOrder`, see {@link beginSprintRowDrag}); rows never
+   * dragged follow it — the tracks before the teams (the coarser scale first), each by
+   * title.
    */
-  private renderPeriodTrackRows(section: HTMLElement, range: GanttRange): void {
-    for (const track of this.periodTracks) {
-      const label = section.createDiv({ cls: "axonite-projects-gantt-label is-team" });
-      label.createSpan({ cls: "axonite-projects-streams-title-text", text: track.title });
-      label.addEventListener("click", () => this.openStream(track.path));
-      const row = section.createDiv({ cls: "axonite-projects-gantt-track is-team" });
-      if (track.source && track.schedule) {
-        this.renderDutyTrack(label, row, track, track.source, track.schedule, range);
-      } else {
-        for (const period of track.periods) this.renderPeriodCell(row, track, period, range);
-      }
+  private renderSprintRows(section: HTMLElement, range: GanttRange): void {
+    type SprintRow = { path: string; render: () => HTMLElement };
+    const rows = orderSprintRows<SprintRow>(
+      [
+        ...this.periodTracks.map((track) => ({
+          path: track.path,
+          render: () => this.renderPeriodTrackRow(section, track, range),
+        })),
+        ...this.teams.map((team) => ({
+          path: team.path,
+          render: () => this.renderTeamRow(section, team, range),
+        })),
+      ],
+      (row) => row.path,
+      this.state.sprintRowOrder,
+    );
+    const labels = rows.map((row) => row.render());
+    const paths = rows.map((row) => row.path);
+    labels.forEach((label, i) => {
+      label.addEventListener("pointerdown", (event) =>
+        this.beginSprintRowDrag(event, labels, paths, i),
+      );
+    });
+    this.layoutMonthLabels();
+  }
+
+  /**
+   * A period track's row: the track's title in the names column (a click opens the
+   * track note) and its periods as cells like the sprints' — but movable, see
+   * {@link renderPeriodCell}.
+   */
+  private renderPeriodTrackRow(
+    section: HTMLElement,
+    track: PeriodTrack,
+    range: GanttRange,
+  ): HTMLElement {
+    const label = section.createDiv({ cls: "axonite-projects-gantt-label is-team" });
+    label.createSpan({ cls: "axonite-projects-streams-title-text", text: track.title });
+    this.onSprintLabelClick(label, () => this.openStream(track.path));
+    const row = section.createDiv({ cls: "axonite-projects-gantt-track is-team" });
+    if (track.source && track.schedule) {
+      this.renderDutyTrack(label, row, track, track.source, track.schedule, range);
+    } else {
+      for (const period of track.periods) this.renderPeriodCell(row, track, period, range);
     }
+    return label;
+  }
+
+  /** A click on a sprints-section title, unless it ends a drag of the row. */
+  private onSprintLabelClick(label: HTMLElement, open: () => void): void {
+    label.addEventListener("click", () => {
+      if (this.suppressClick) {
+        this.suppressClick = false;
+        return;
+      }
+      open();
+    });
+  }
+
+  /**
+   * Drags a row of the sprints section up or down by its title. Like
+   * {@link beginNestDrag} it arms after {@link CLICK_SLOP} pixels of travel and then
+   * suppresses the click; a line between titles marks where the row lands, and the
+   * release stores the new order in `sprintRowOrder` and redraws. Escape cancels.
+   */
+  private beginSprintRowDrag(
+    event: PointerEvent,
+    labels: readonly HTMLElement[],
+    paths: readonly string[],
+    index: number,
+  ): void {
+    this.suppressClick = false;
+    if (event.button !== 0 || labels.length < 2) return;
+    const label = labels[index];
+    const originY = event.clientY;
+    let armed = false;
+    let before: number | null = null;
+    let marked: HTMLElement | null = null;
+    label.setPointerCapture(event.pointerId);
+
+    // The gap nearest the pointer: before the first title whose middle lies below it.
+    const gapAt = (y: number): number => {
+      const i = labels.findIndex((el) => {
+        const rect = el.getBoundingClientRect();
+        return y < rect.top + rect.height / 2;
+      });
+      return i < 0 ? labels.length : i;
+    };
+    const mark = (gap: number | null): void => {
+      marked?.removeClass("is-drop-before", "is-drop-after");
+      marked = null;
+      if (gap === null) return;
+      marked = gap < labels.length ? labels[gap] : labels[labels.length - 1];
+      marked.addClass(gap < labels.length ? "is-drop-before" : "is-drop-after");
+    };
+
+    const onMove = (move: PointerEvent): void => {
+      if (!armed) {
+        if (Math.abs(move.clientY - originY) <= CLICK_SLOP) return;
+        armed = true;
+        this.suppressClick = true;
+        this.startDrag();
+        label.addClass("is-nesting");
+      }
+      const gap = gapAt(move.clientY);
+      // Dropping right above or below itself leaves the row where it is.
+      before = gap === index || gap === index + 1 ? null : gap;
+      mark(before);
+    };
+    const finish = (): void => {
+      label.removeEventListener("pointermove", onMove);
+      label.removeEventListener("pointerup", onUp);
+      label.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKey, true);
+      if (label.hasPointerCapture(event.pointerId)) label.releasePointerCapture(event.pointerId);
+      if (!armed) return;
+      label.removeClass("is-nesting");
+      mark(null);
+      this.endDrag();
+    };
+    const onUp = (): void => {
+      const gap = before;
+      finish();
+      if (gap === null) return;
+      this.state.sprintRowOrder = moveSprintRow(
+        this.state.sprintRowOrder,
+        paths,
+        paths[index],
+        gap,
+      );
+      this.saveViewState();
+      this.renderChart();
+    };
+    const onCancel = (): void => {
+      before = null;
+      finish();
+    };
+    const onKey = (key: KeyboardEvent): void => {
+      if (key.key !== "Escape" || !armed) return;
+      key.preventDefault();
+      onCancel();
+    };
+
+    label.addEventListener("pointermove", onMove);
+    label.addEventListener("pointerup", onUp);
+    label.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKey, true);
   }
 
   /**
@@ -2229,45 +2366,43 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
-   * One row per team, drawn like a stream's: its name in the names column (a click
+   * A team's row, drawn like a stream's: its name in the names column (a click
    * opens the team note) and its sprints as calendar-like cells over the timeline. Hovering a
    * sprint lays its window over the rows (see {@link showSprintBand}); a click opens
    * the sprint note.
    */
-  private renderTeamRows(section: HTMLElement, range: GanttRange): void {
+  private renderTeamRow(section: HTMLElement, team: Team, range: GanttRange): HTMLElement {
     const dayWidth = GANTT_SCALE_DEFS[this.state.scale].dayWidth;
-    for (const team of this.teams) {
-      const label = section.createDiv({ cls: "axonite-projects-gantt-label is-team" });
-      // No heading above the rows: each one says what it is.
-      label.createSpan({
-        cls: "axonite-projects-streams-title-text",
-        text: `Спринты ${team.title}`,
-      });
-      label.addEventListener("click", () => this.openStream(team.path));
-      const track = section.createDiv({ cls: "axonite-projects-gantt-track is-team" });
+    const label = section.createDiv({ cls: "axonite-projects-gantt-label is-team" });
+    // No heading above the rows: each one says what it is.
+    label.createSpan({
+      cls: "axonite-projects-streams-title-text",
+      text: `Спринты ${team.title}`,
+    });
+    this.onSprintLabelClick(label, () => this.openStream(team.path));
+    const track = section.createDiv({ cls: "axonite-projects-gantt-track is-team" });
 
-      for (const segment of sprintSegments(team.sprints, range)) {
-        const { sprint } = segment;
-        // A cell the full height of the row, edge to edge with its neighbours, like the
-        // timeline header's — not a stream's bar: sprints tile the time, they are not work.
-        const bar = track.createDiv({ cls: "axonite-projects-gantt-sprint" });
-        bar.style.left = `${segment.offset * dayWidth}px`;
-        bar.style.width = `${segment.days * dayWidth}px`;
-        this.sprintLabels.push({
-          el: bar.createSpan({ text: sprint.title }),
-          left: segment.offset * dayWidth,
-          width: segment.days * dayWidth,
-        });
-        if (sprint.start !== undefined && sprint.end !== undefined) {
-          const dates = `${formatShortDay(dayIndexOf(sprint.start))} — ${formatShortDay(dayIndexOf(sprint.end))}`;
-          setTooltip(bar, `${team.title} · ${sprint.title}\n${dates}`);
-        }
-        bar.addEventListener("pointerenter", () => this.showSprintBand(segment));
-        bar.addEventListener("pointerleave", () => this.showSprintBand(null));
-        bar.addEventListener("click", () => this.openStream(sprint.path));
+    for (const segment of sprintSegments(team.sprints, range)) {
+      const { sprint } = segment;
+      // A cell the full height of the row, edge to edge with its neighbours, like the
+      // timeline header's — not a stream's bar: sprints tile the time, they are not work.
+      const bar = track.createDiv({ cls: "axonite-projects-gantt-sprint" });
+      bar.style.left = `${segment.offset * dayWidth}px`;
+      bar.style.width = `${segment.days * dayWidth}px`;
+      this.sprintLabels.push({
+        el: bar.createSpan({ text: sprint.title }),
+        left: segment.offset * dayWidth,
+        width: segment.days * dayWidth,
+      });
+      if (sprint.start !== undefined && sprint.end !== undefined) {
+        const dates = `${formatShortDay(dayIndexOf(sprint.start))} — ${formatShortDay(dayIndexOf(sprint.end))}`;
+        setTooltip(bar, `${team.title} · ${sprint.title}\n${dates}`);
       }
+      bar.addEventListener("pointerenter", () => this.showSprintBand(segment));
+      bar.addEventListener("pointerleave", () => this.showSprintBand(null));
+      bar.addEventListener("click", () => this.openStream(sprint.path));
     }
-    this.layoutMonthLabels();
+    return label;
   }
 
   /**

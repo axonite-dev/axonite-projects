@@ -856,6 +856,43 @@ export function sanitizeCollapsedParents(raw: unknown): string[] {
 }
 
 /**
+ * Orders the rows of the pinned sprints section (period tracks and teams alike, keyed
+ * by their notes' vault paths) by the order the user dragged them into: the rows
+ * `order` names come first in its order, the rest follow in their given order — so a
+ * new track or team lands at the bottom, and one renamed or moved (a new path) drops
+ * there too.
+ */
+export function orderSprintRows<T>(
+  rows: readonly T[],
+  pathOf: (row: T) => string,
+  order: readonly string[],
+): T[] {
+  const rank = new Map(order.map((path, i) => [path, i]));
+  const at = (row: T): number => rank.get(pathOf(row)) ?? order.length;
+  // `sort` is stable, so the unranked rows keep their given order.
+  return [...rows].sort((a, b) => at(a) - at(b));
+}
+
+/**
+ * The stored order after a row of the sprints section is dropped: `paths` is the
+ * section as drawn, `moved` lands before index `before` of it (`paths.length` — the
+ * end). Keys of rows not drawn now are kept behind, the same policy
+ * {@link sanitizeCollapsedParents} applies, so a track briefly gone keeps its place.
+ */
+export function moveSprintRow(
+  stored: readonly string[],
+  paths: readonly string[],
+  moved: string,
+  before: number,
+): string[] {
+  const next = paths.filter((path) => path !== moved);
+  const anchor = paths[before];
+  const at = anchor === undefined ? next.length : next.indexOf(anchor);
+  next.splice(at < 0 ? next.length : at, 0, moved);
+  return [...next, ...stored.filter((path) => !paths.includes(path))];
+}
+
+/**
  * Rewrites legacy fold keys — note basenames, from before the vault path became the
  * identity — to the paths of the rows carrying that basename. A path key (anything
  * with a `/`) passes through; a basename matching several rows folds all of them,

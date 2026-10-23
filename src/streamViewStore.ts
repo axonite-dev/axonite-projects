@@ -122,6 +122,11 @@ export interface GanttViewState {
   collapsedParents: string[];
   /** Whether the «Отсутствия» section is folded down to its heading. */
   absencesCollapsed: boolean;
+  /**
+   * Vault paths of the period tracks' and teams' notes in the order their rows are
+   * dragged into in the pinned sprints section (see {@link orderSprintRows}).
+   */
+  sprintRowOrder: string[];
   labelWidth: number;
 }
 
@@ -134,6 +139,7 @@ export function emptyGanttViewState(): GanttViewState {
     collapsed: cloneCollapsedSections(EMPTY_COLLAPSED_SECTIONS),
     collapsedParents: [],
     absencesCollapsed: false,
+    sprintRowOrder: [],
     labelWidth: DEFAULT_LABEL_WIDTH,
   };
 }
@@ -147,6 +153,7 @@ export function cloneGanttViewState(state: GanttViewState): GanttViewState {
     collapsed: cloneCollapsedSections(state.collapsed),
     collapsedParents: [...state.collapsedParents],
     absencesCollapsed: state.absencesCollapsed,
+    sprintRowOrder: [...state.sprintRowOrder],
     labelWidth: state.labelWidth,
   };
 }
@@ -161,6 +168,7 @@ export function sanitizeGanttViewState(raw: unknown): GanttViewState {
     collapsed: sanitizeCollapsedSections(r.collapsed),
     collapsedParents: sanitizeCollapsedParents(r.collapsedParents),
     absencesCollapsed: r.absencesCollapsed === true,
+    sprintRowOrder: sanitizeCollapsedParents(r.sprintRowOrder),
     labelWidth: sanitizeLabelWidth(r.labelWidth),
   };
 }
