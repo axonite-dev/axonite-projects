@@ -58,6 +58,8 @@ import {
   toggleCollapsedSection,
   weekSegments,
 } from "@/gantt";
+import { DutyCacheEntry, dutyCacheKey, DutyRun, dutyRuns, DutyShift, DutySource } from "@/duty";
+import { INTEGRATIONS } from "@/integrations";
 import { projectGanttIcon } from "@/ganttIcon";
 import { projectIconId } from "@/projectIcon";
 import { openProjectReportTab, PROJECT_REPORT_ICON } from "@/ProjectReportView";
@@ -233,6 +235,36 @@ function absenceKindIcon(kind: KindDef | undefined): string {
  * Tints a menu item's icon. `iconEl` is set by `setIcon` but missing from the public
  * typings, so it is reached defensively — the icon just stays uncoloured without it.
  */
+/** `DD.MM HH:mm` of an ISO date-time, in local time — how a shift's handover is shown. */
+function formatDutyMoment(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return `${pad(date.getDate())}.${pad(date.getMonth() + 1)} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/**
+ * A duty cell's tooltip: the track, then each person with their shift's exact window —
+ * and, for a shift nobody of the project matched, the email to put in a person's note.
+ */
+function dutyRunTooltip(track: string, run: DutyRun, names: string[], matched: boolean[]): string {
+  const lines = run.shifts.flatMap((shift, i) => [
+    `${names[i]}: ${formatDutyMoment(shift.start)} — ${formatDutyMoment(shift.end)}`,
+    ...(matched[i]
+      ? []
+      : [
+          shift.email
+            ? `  нет сотрудника с email ${shift.email}`
+            : "  источник не сообщил email — сотрудник не найден",
+        ]),
+  ]);
+  const days = `${formatShortDay(run.start)} — ${formatShortDay(run.end)} (${run.end - run.start + 1} дн.)`;
+  return [track, ...lines, days].join("\n");
+}
+
+/** How long a duty's icon shows the outcome of a refresh before it rests again. */
+const DUTY_FEEDBACK_MS = 1500;
+
 function tintMenuIcon(item: MenuItem, color: string): void {
   const iconEl = (item as unknown as { iconEl?: HTMLElement }).iconEl;
   if (iconEl) iconEl.style.color = color;
@@ -350,6 +382,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   private teams: Team[] = [];
   /** The project's period tracks (суперспринты, …), drawn above the teams in the pinned section. */
   private periodTracks: PeriodTrack[] = [];
+  /** A refresh asked from a duty's icon, by schedule key: running, or just finished. */
+  private readonly dutyFeedback = new Map<string, "loading" | "done">();
   /** The charted project as last read, refreshed with the rows. */
   private currentProject: Project | null = null;
   /** Path-safe folder of the project, refreshed with the rows. */
@@ -516,6 +550,15 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     private readonly addAbsence: (projectFolder: string, personPath: string | null) => void,
     /** Opens the period prompt for the project. */
     private readonly addPeriod: (projectFolder: string) => void,
+    /** Opens «Добавить дежурство» for the project. */
+    private readonly addDuty: (projectFolder: string) => void,
+    /** The cached on-call shifts of a scheduler's schedule, or `null` before its first sync. */
+    private readonly dutyShifts: (source: DutySource, schedule: string) => DutyCacheEntry | null,
+    /**
+     * Fetches the shifts of one schedule anew, resolving once they are cached; the
+     * plugin redraws the views when they land.
+     */
+    private readonly syncDuty: (source: DutySource, schedule: string) => Promise<void>,
   ) {
     super(leaf);
     // A static view, not a navigable file view: no back/forward history entries.
@@ -758,6 +801,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
           .setTitle("Добавить период")
           .setIcon("calendar-range")
           .onClick(() => this.addPeriod(this.projectFolder)),
+      );
+      menu.addItem((item) =>
+        item
+          .setTitle("Добавить дежурство")
+          .setIcon("siren")
+          .onClick(() => this.addDuty(this.projectFolder)),
       );
     }
     const rect = anchor.getBoundingClientRect();
@@ -1891,7 +1940,152 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       label.createSpan({ cls: "axonite-projects-streams-title-text", text: track.title });
       label.addEventListener("click", () => this.openStream(track.path));
       const row = section.createDiv({ cls: "axonite-projects-gantt-track is-team" });
-      for (const period of track.periods) this.renderPeriodCell(row, track, period, range);
+      if (track.source && track.schedule) {
+        this.renderDutyTrack(label, row, track, track.source, track.schedule, range);
+      } else {
+        for (const period of track.periods) this.renderPeriodCell(row, track, period, range);
+      }
+    }
+  }
+
+  /**
+   * A track fed from a scheduler: a sync-state icon after its title (a warning when the
+   * last sync failed; the menu of the title refreshes) and the schedule's shifts cut into
+   * days (`dutyRuns`) as read-only sprint-like cells, each labelled with who is on duty —
+   * the person of the project whose `email` matches, else the scheduler's name. A click
+   * opens that person's note, or the track note when nobody of the project matches.
+   */
+  private renderDutyTrack(
+    label: HTMLElement,
+    row: HTMLElement,
+    track: PeriodTrack,
+    source: DutySource,
+    schedule: string,
+    range: GanttRange,
+  ): void {
+    const entry = this.dutyShifts(source, schedule);
+    const key = dutyCacheKey(source, schedule);
+    const state = label.createSpan({ cls: "axonite-projects-gantt-duty-state" });
+    state.dataset.dutyKey = key;
+    this.paintDutyState(state, source, schedule);
+    state.addEventListener("click", (event) => {
+      // The title's own click opens the track note.
+      event.stopPropagation();
+      void this.refreshDuty(source, schedule);
+    });
+    label.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      const menu = new Menu();
+      menu.setUseNativeMenu(false);
+      menu.addItem((item) =>
+        item
+          .setTitle("Обновить дежурства")
+          .setIcon("refresh-cw")
+          .onClick(() => void this.refreshDuty(source, schedule)),
+      );
+      menu.addItem((item) =>
+        item
+          .setTitle("Открыть шкалу")
+          .setIcon("file-text")
+          .onClick(() => this.openStream(track.path)),
+      );
+      menu.showAtMouseEvent(event);
+    });
+    if (!entry) return;
+
+    const dayWidth = GANTT_SCALE_DEFS[this.state.scale].dayWidth;
+    const byEmail = new Map<string, Person>();
+    for (const person of this.persons) if (person.email) byEmail.set(person.email, person);
+    const personOf = (shift: DutyShift): Person | undefined =>
+      shift.email ? byEmail.get(shift.email.toLowerCase()) : undefined;
+
+    for (const run of dutyRuns(entry.shifts, range.start, range.end - 1)) {
+      const people = run.shifts.map(personOf);
+      const names = run.shifts.map((shift, i) => people[i]?.title ?? shift.name);
+      const cell = row.createDiv({ cls: "axonite-projects-gantt-sprint is-duty" });
+      const left = (run.start - range.start) * dayWidth;
+      const width = (run.end - run.start + 1) * dayWidth;
+      cell.style.left = `${left}px`;
+      cell.style.width = `${width}px`;
+      this.sprintLabels.push({ el: cell.createSpan({ text: names.join(", ") }), left, width });
+      setTooltip(
+        cell,
+        dutyRunTooltip(
+          track.title,
+          run,
+          names,
+          people.map((person) => person !== undefined),
+        ),
+      );
+      const segment = { offset: run.start - range.start, days: run.end - run.start + 1 };
+      cell.addEventListener("pointerenter", () => this.showSprintBand(segment));
+      cell.addEventListener("pointerleave", () => this.showSprintBand(null));
+      const target = people.length === 1 ? people[0] : undefined;
+      cell.addEventListener("click", () => this.openStream(target?.path ?? track.path));
+    }
+  }
+
+  /**
+   * The sync-state icon of a duty track: a spinner while a refresh asked from here runs,
+   * then a tick (or a warning) for a moment, then the resting state — a cloud with the
+   * last sync's time, or a warning with its error when it failed.
+   */
+  private paintDutyState(el: HTMLElement, source: DutySource, schedule: string): void {
+    const entry = this.dutyShifts(source, schedule);
+    const sourceLabel = INTEGRATIONS[source].title;
+    const feedback = this.dutyFeedback.get(dutyCacheKey(source, schedule));
+    const failed = entry?.error !== undefined;
+    el.removeClass("is-loading", "is-done", "is-error");
+    if (feedback === "loading") {
+      el.addClass("is-loading");
+      setIcon(el, "loader-2");
+      setTooltip(el, `${sourceLabel} · обновляю…`);
+    } else if (feedback === "done" && !failed) {
+      el.addClass("is-done");
+      setIcon(el, "check");
+      setTooltip(el, `${sourceLabel} · обновлено`);
+    } else if (failed) {
+      el.addClass("is-error");
+      setIcon(el, "alert-triangle");
+      setTooltip(el, `${sourceLabel}: ${entry.error}\nНажмите, чтобы повторить.`);
+    } else {
+      setIcon(el, "cloud");
+      setTooltip(
+        el,
+        entry?.fetchedAt
+          ? `${sourceLabel} · обновлено ${formatDutyMoment(entry.fetchedAt)}\nНажмите, чтобы обновить.`
+          : `${sourceLabel} · ещё не загружено\nНажмите, чтобы загрузить.`,
+      );
+    }
+  }
+
+  /**
+   * Refreshes one duty's schedule on demand, showing the progress on its icon. The
+   * state lives on the view, not on the icon: the sync's own redraw replaces the row
+   * midway, so every icon of the schedule is repainted by its key.
+   */
+  private async refreshDuty(source: DutySource, schedule: string): Promise<void> {
+    const key = dutyCacheKey(source, schedule);
+    if (this.dutyFeedback.get(key) === "loading") return;
+    const repaint = (): void => {
+      this.contentEl
+        .querySelectorAll<HTMLElement>(".axonite-projects-gantt-duty-state")
+        .forEach((el) => {
+          if (el.dataset.dutyKey === key) this.paintDutyState(el, source, schedule);
+        });
+    };
+    this.dutyFeedback.set(key, "loading");
+    repaint();
+    try {
+      await this.syncDuty(source, schedule);
+    } finally {
+      this.dutyFeedback.set(key, "done");
+      repaint();
+      window.setTimeout(() => {
+        if (this.dutyFeedback.get(key) !== "done") return;
+        this.dutyFeedback.delete(key);
+        repaint();
+      }, DUTY_FEEDBACK_MS);
     }
   }
 
@@ -1911,7 +2105,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const dayWidth = GANTT_SCALE_DEFS[this.state.scale].dayWidth;
     const bar: Bar = { start: dayIndexOf(period.start), end: dayIndexOf(period.end) };
     const el = trackEl.createDiv({ cls: "axonite-projects-gantt-sprint is-period" });
-    const label: ScrollLabel = { el: el.createSpan({ text: period.title }), left: 0, width: 0 };
+    // Somebody's turn shows the person; the period's own title stays in the tooltip.
+    const person = this.persons.find((candidate) => candidate.path === period.personPath);
+    const text = person?.title ?? period.title;
+    const label: ScrollLabel = { el: el.createSpan({ text }), left: 0, width: 0 };
     const startHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-start" });
     const endHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-end" });
     const band = (shown: Bar): { offset: number; days: number } => ({
@@ -1929,7 +2126,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       el.style.width = `${label.width}px`;
       setTooltip(
         el,
-        `${track.title} · ${period.title}\n${formatShortDay(shown.start)} — ${formatShortDay(shown.end)} (${shown.end - shown.start + 1} дн.)`,
+        `${track.title} · ${period.title}${person && person.title !== period.title ? ` (${person.title})` : ""}\n${formatShortDay(shown.start)} — ${formatShortDay(shown.end)} (${shown.end - shown.start + 1} дн.)`,
       );
       return to > from;
     };

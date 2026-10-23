@@ -1,4 +1,6 @@
 import { App, PluginSettingTab, Setting, TFolder } from "obsidian";
+import { IntegrationModal } from "@/IntegrationModal";
+import { CAPABILITY_LABELS, capabilitiesOf, INTEGRATION_IDS, INTEGRATIONS } from "@/integrations";
 import type AxoniteProjectsPlugin from "@/main";
 
 export class AxoniteProjectsSettingTab extends PluginSettingTab {
@@ -52,5 +54,49 @@ export class AxoniteProjectsSettingTab extends PluginSettingTab {
 
       validate(this.plugin.settings.rootFolder);
     });
+
+    this.displayIntegrations(containerEl);
+  }
+
+  /**
+   * «Интеграции»: every external service the plugin can talk to, with what it provides
+   * and whether it is set up; «Настроить» opens its screen (`IntegrationModal`).
+   */
+  private displayIntegrations(containerEl: HTMLElement): void {
+    new Setting(containerEl)
+      .setName("Интеграции")
+      .setDesc("Внешние сервисы, из которых плагин берёт данные.")
+      .setHeading();
+
+    for (const id of INTEGRATION_IDS) {
+      const def = INTEGRATIONS[id];
+      const ready = this.plugin.integrationAuth(id) !== null;
+      const setting = new Setting(containerEl).setName(def.title);
+      const desc = setting.descEl.createDiv({ cls: "axonite-projects-integration-capabilities" });
+      for (const capability of capabilitiesOf(def)) {
+        desc.createSpan({
+          cls: "axonite-projects-integration-capability",
+          text: CAPABILITY_LABELS[capability],
+        });
+      }
+      desc.createSpan({
+        cls: `axonite-projects-integration-state${ready ? " is-ready" : ""}`,
+        text: ready ? "Настроена" : "Не настроена",
+      });
+      setting.addButton((button) =>
+        button
+          .setButtonText("Настроить")
+          .onClick(() =>
+            new IntegrationModal(this.app, this.plugin, id, () => this.display()).open(),
+          ),
+      );
+    }
+
+    new Setting(containerEl)
+      .setName("Обновить дежурства")
+      .setDesc("Дежурства обновляются при запуске и раз в час; эта кнопка — сразу.")
+      .addButton((button) =>
+        button.setButtonText("Обновить").onClick(() => void this.plugin.syncDuties(true)),
+      );
   }
 }

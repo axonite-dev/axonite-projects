@@ -40,6 +40,8 @@ export interface Person {
   lastName?: string;
   /** «Имя Фамилия» from the name fields, falling back to `title`, then to the folder name. */
   title: string;
+  /** `email`, lower-cased — how an on-call shift from a scheduler finds the person. */
+  email?: string;
   absences: Absence[];
 }
 
@@ -77,6 +79,7 @@ export function parsePersonFrontmatter(
     firstName,
     lastName,
     title: fullName.length > 0 ? fullName : (asTrimmedString(fm.title) ?? folder),
+    email: asTrimmedString(fm.email)?.toLowerCase(),
     absences: [],
   };
 }

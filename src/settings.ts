@@ -1,3 +1,5 @@
+import { defaultIntegrationSettings, IntegrationId, IntegrationSettings } from "@/integrations";
+
 /** Stream lifecycle statuses, in workflow order. `done` and `canceled` are terminal. */
 export const STREAM_STATUSES = [
   "backlog",
@@ -260,8 +262,11 @@ export function resolveKindColor(name: string | undefined): string {
 export interface AxoniteProjectsSettings {
   /** Vault folder that holds the project / stream notes. */
   rootFolder: string;
+  /** Each integration's settings (see `integrations.ts`); the keys stay in secret storage. */
+  integrations: Record<IntegrationId, IntegrationSettings>;
 }
 
 export const DEFAULT_SETTINGS: AxoniteProjectsSettings = {
   rootFolder: "Projects",
+  integrations: defaultIntegrationSettings(),
 };

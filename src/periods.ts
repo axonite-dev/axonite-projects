@@ -1,4 +1,6 @@
-import { asIsoDate, RawFrontmatter } from "@/model";
+import { asIsoDate, linkpathOf, RawFrontmatter } from "@/model";
+import type { DutySource } from "@/duty";
+import { INTEGRATIONS, isIntegrationId } from "@/integrations";
 
 /**
  * Period tracks and their periods — a project's custom time scales (суперспринты,
@@ -12,6 +14,11 @@ import { asIsoDate, RawFrontmatter } from "@/model";
  * A period belongs to the track whose folder holds it; its `track` frontmatter link is
  * there for Obsidian (backlinks, Dataview), not for the plugin. Unlike sprints there is
  * no cadence: periods are made by hand and their dates are moved on the Gantt.
+ *
+ * A period may name a `person` (a link to a person of the project): it is then that
+ * person's turn — a hand-kept on-call rota — and the cell shows the person. A track may
+ * instead be fed from an integration (`source` + `schedule`, see `duty.ts`): its period
+ * notes are then ignored and the cells are the schedule's shifts, read-only.
  */
 
 /** A period note. Drawn only when it has both dates. */
@@ -24,6 +31,10 @@ export interface Period {
   start?: string;
   /** Last day, inclusive, `YYYY-MM-DD`. */
   end?: string;
+  /** Raw linkpath of the `person` frontmatter link, when the period is somebody's turn. */
+  person?: string;
+  /** Vault path of the person note `person` resolves to. Filled by the repository. */
+  personPath: string | null;
 }
 
 /** A track note with its periods (sorted by start). */
@@ -34,6 +45,10 @@ export interface PeriodTrack {
   folder: string;
   /** `title`, falling back to the folder name. */
   title: string;
+  /** The scheduler the track is fed from, when its note names one with a `schedule`. */
+  source?: DutySource;
+  /** The schedule's id (or OpsGenie name) at the `source`. */
+  schedule?: string;
   periods: Period[];
 }
 
@@ -42,6 +57,8 @@ export interface NewPeriod {
   title: string;
   start: string;
   end: string;
+  /** Vault path of the person whose turn the period is, when it is one. */
+  personPath?: string;
 }
 
 /** The length a new period is offered with, in days: about a quarter. */
@@ -61,7 +78,21 @@ export function parsePeriodTrackFrontmatter(
   folder: string,
 ): PeriodTrack | null {
   if (!fm || fm.type !== "period_track") return null;
-  return { path, folder, title: asTrimmedString(fm.title) ?? folder, periods: [] };
+  const source = asTrimmedString(fm.source)?.toLowerCase();
+  const schedule = asTrimmedString(fm.schedule);
+  const fed =
+    schedule !== undefined &&
+    source !== undefined &&
+    isIntegrationId(source) &&
+    INTEGRATIONS[source].duties !== undefined;
+  return {
+    path,
+    folder,
+    title: asTrimmedString(fm.title) ?? folder,
+    source: fed ? (source as DutySource) : undefined,
+    schedule: fed ? schedule : undefined,
+    periods: [],
+  };
 }
 
 /**
@@ -78,31 +109,51 @@ export function parsePeriodFrontmatter(
   const start = asIsoDate(fm.start);
   const end = asIsoDate(fm.end);
   const dated = start !== undefined && end !== undefined && end >= start;
+  const person = asTrimmedString(fm.person);
   return {
     path,
     title: asTrimmedString(fm.title) ?? basename,
     start: dated ? start : undefined,
     end: dated ? end : undefined,
+    person: person === undefined ? undefined : linkpathOf(person) || undefined,
+    personPath: null,
   };
 }
 
-/** Serializes a new track note. */
-export function serializePeriodTrackNote(title: string): string {
-  return ["---", "type: period_track", `title: ${JSON.stringify(title)}`, "---", ""].join("\n");
+/** Serializes a new track note; `feed` connects it to a schedule of an integration. */
+export function serializePeriodTrackNote(
+  title: string,
+  feed?: { source: DutySource; schedule: string },
+): string {
+  return [
+    "---",
+    "type: period_track",
+    `title: ${JSON.stringify(title)}`,
+    ...(feed ? [`source: ${feed.source}`, `schedule: ${JSON.stringify(feed.schedule)}`] : []),
+    "---",
+    "",
+  ].join("\n");
 }
 
-/** Serializes a new period note: flat frontmatter and an empty goal heading. */
-export function serializePeriodNote(period: NewPeriod, trackLink: string): string {
+/**
+ * Serializes a new period note: flat frontmatter and an empty goal heading — but no
+ * heading for somebody's turn, which has no goal.
+ */
+export function serializePeriodNote(
+  period: NewPeriod,
+  trackLink: string,
+  personLink?: string,
+): string {
   return [
     "---",
     "type: period",
     `track: ${JSON.stringify(trackLink)}`,
     `title: ${JSON.stringify(period.title)}`,
+    ...(personLink ? [`person: ${JSON.stringify(personLink)}`] : []),
     `start: ${period.start}`,
     `end: ${period.end}`,
     "---",
     "",
-    "## Цель",
-    "",
+    ...(personLink ? [] : ["## Цель", ""]),
   ].join("\n");
 }

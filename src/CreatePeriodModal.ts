@@ -1,22 +1,27 @@
 import { App, ButtonComponent, DropdownComponent, Modal, Setting, TextComponent } from "obsidian";
 import { Project } from "@/model";
 import { DEFAULT_PERIOD_DAYS, NewPeriod } from "@/periods";
+import { Person } from "@/persons";
 import { dayIndexOf, isoOfDayIndex, todayDayIndex } from "@/gantt";
 
 /** The track dropdown's value for «a new track», whose name is typed in below. */
 const NEW_TRACK = "";
+/** The person dropdown's value for «nobody»: an ordinary period. */
+const NO_PERSON = "";
 
 /**
  * Prompts for a period — project, track (one of the project's or a new one), title and
  * an inclusive window of days — then creates it via `onSubmit`. The end is prefilled
  * about a quarter after the start: a period's end is often not known yet and is moved
- * on the Gantt later.
+ * on the Gantt later. Picking a person makes the period that person's turn (a hand-kept
+ * on-call rota); the title then defaults to the person's name.
  */
 export class CreatePeriodModal extends Modal {
   private projectDropdown!: DropdownComponent;
   private trackDropdown!: DropdownComponent;
   private trackSetting!: Setting;
   private trackInput!: TextComponent;
+  private personDropdown!: DropdownComponent;
   private titleInput!: TextComponent;
   private startInput!: HTMLInputElement;
   private endInput!: HTMLInputElement;
@@ -45,7 +50,10 @@ export class CreatePeriodModal extends Modal {
       this.projects.forEach((project, index) => dropdown.addOption(String(index), project.name));
       const preselected = this.projects.findIndex((p) => p.folder === this.projectFolder);
       dropdown.setValue(String(preselected >= 0 ? preselected : 0));
-      dropdown.onChange(() => this.fillTracks());
+      dropdown.onChange(() => {
+        this.fillTracks();
+        this.fillPersons();
+      });
     });
 
     new Setting(contentEl).setName("Шкала").addDropdown((dropdown) => {
@@ -57,6 +65,14 @@ export class CreatePeriodModal extends Modal {
       this.trackInput = text;
       text.setPlaceholder("Например: Суперспринты").onChange(() => this.syncButton());
     });
+
+    new Setting(contentEl)
+      .setName("Сотрудник")
+      .setDesc("Необязательно: чья это очередь, например дежурство.")
+      .addDropdown((dropdown) => {
+        this.personDropdown = dropdown;
+        dropdown.onChange(() => this.syncTitlePlaceholder());
+      });
 
     new Setting(contentEl).setName("Название").addText((text) => {
       this.titleInput = text;
@@ -100,6 +116,7 @@ export class CreatePeriodModal extends Modal {
     });
 
     this.fillTracks();
+    this.fillPersons();
     this.titleInput.inputEl.focus();
   }
 
@@ -111,14 +128,43 @@ export class CreatePeriodModal extends Modal {
     return this.projects[Number(this.projectDropdown.getValue())];
   }
 
-  /** Refills the track list for the selected project: its tracks, then «Новая шкала…». */
+  /**
+   * Refills the track list for the selected project: its tracks, then «Новая шкала…».
+   * A track fed from a scheduler is left out — its period notes are not drawn.
+   */
   private fillTracks(): void {
-    const tracks = this.selectedProject()?.periodTracks ?? [];
+    const tracks = (this.selectedProject()?.periodTracks ?? []).filter((track) => !track.source);
     this.trackDropdown.selectEl.empty();
     for (const track of tracks) this.trackDropdown.addOption(track.title, track.title);
     this.trackDropdown.addOption(NEW_TRACK, "Новая шкала…");
     this.trackDropdown.setValue(tracks[0]?.title ?? NEW_TRACK);
     this.syncTrackInput();
+  }
+
+  /** Refills the person list for the selected project: nobody, then its persons. */
+  private fillPersons(): void {
+    this.personDropdown.selectEl.empty();
+    this.personDropdown.addOption(NO_PERSON, "—");
+    for (const person of this.selectedProject()?.persons ?? []) {
+      this.personDropdown.addOption(person.path, person.title);
+    }
+    this.personDropdown.setValue(NO_PERSON);
+    this.syncTitlePlaceholder();
+  }
+
+  private selectedPerson(): Person | undefined {
+    const path = this.personDropdown.getValue();
+    return this.selectedProject()?.persons.find((person) => person.path === path);
+  }
+
+  /** With a person picked the title may stay empty: it is then the person's name. */
+  private syncTitlePlaceholder(): void {
+    this.titleInput.setPlaceholder(this.selectedPerson()?.title ?? "Например: Зимний суперспринт");
+    this.syncButton();
+  }
+
+  private periodTitle(): string {
+    return this.titleInput.getValue().trim() || (this.selectedPerson()?.title ?? "");
   }
 
   /** Shows the new track's name field only while «Новая шкала…» is picked. */
@@ -138,7 +184,7 @@ export class CreatePeriodModal extends Modal {
     return (
       this.selectedProject() !== undefined &&
       this.trackTitle() !== "" &&
-      this.titleInput.getValue().trim() !== "" &&
+      this.periodTitle() !== "" &&
       start !== "" &&
       end !== "" &&
       end >= start
@@ -156,9 +202,10 @@ export class CreatePeriodModal extends Modal {
     this.syncButton();
     try {
       const period: NewPeriod = {
-        title: this.titleInput.getValue().trim(),
+        title: this.periodTitle(),
         start: this.startInput.value,
         end: this.endInput.value,
+        personPath: this.selectedPerson()?.path,
       };
       if (await this.onSubmit(project, this.trackTitle(), period)) this.close();
     } finally {

@@ -2755,3 +2755,85 @@
   width: var(--icon-xs);
   height: var(--icon-xs);
 }
+
+/* Дежурство из планировщика (OpsGenie, Rootly) — ячейка спринта, только для чтения:
+   правят смены там, где они живут. */
+.axonite-projects-gantt-sprint.is-duty {
+  cursor: pointer;
+}
+
+/* Значок источника после названия шкалы дежурств: облако (только при наведении), при
+   ошибке синхронизации — предупреждение. Клик обновляет расписание: крутится загрузка, на миг галочка, потом
+   облако снова. */
+.axonite-projects-gantt-duty-state {
+  display: inline-flex;
+  flex: none;
+  margin-left: var(--size-4-1);
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.axonite-projects-gantt-duty-state:hover {
+  color: var(--text-normal);
+}
+
+/* В покое облако видно только при наведении на строку; загрузка, галочка и ошибка видны
+   всегда. `visibility`, а не `display`: название не сдвигается, когда значок появляется. */
+.axonite-projects-gantt-duty-state:not(.is-loading, .is-done, .is-error) {
+  visibility: hidden;
+}
+
+.axonite-projects-gantt-label:hover .axonite-projects-gantt-duty-state,
+.axonite-projects-gantt-label.is-hovered .axonite-projects-gantt-duty-state {
+  visibility: visible;
+}
+
+.axonite-projects-gantt-duty-state.is-loading svg {
+  animation: axonite-projects-spin 0.8s linear infinite;
+}
+
+.axonite-projects-gantt-duty-state.is-done {
+  color: var(--color-green);
+}
+
+@keyframes axonite-projects-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.axonite-projects-gantt-duty-state svg {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}
+
+.axonite-projects-gantt-duty-state.is-error {
+  color: var(--text-error);
+}
+
+/* Интеграции в настройках и на экране интеграции: что она умеет — плашки, рядом её
+   состояние. */
+.axonite-projects-integration-capabilities {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--size-4-1);
+}
+
+.axonite-projects-integration-capability {
+  padding: 0 var(--size-4-2);
+  border-radius: var(--radius-s);
+  background-color: var(--background-modifier-hover);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.8;
+}
+
+.axonite-projects-integration-state {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.axonite-projects-integration-state.is-ready {
+  color: var(--color-green);
+}

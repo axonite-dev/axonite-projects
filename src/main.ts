@@ -1,4 +1,4 @@
-import { debounce, Editor, MarkdownView, Notice, Plugin, TFile } from "obsidian";
+import { App, debounce, Editor, MarkdownView, Notice, Plugin, TFile } from "obsidian";
 import {
   AxoniteProjectsSettings,
   DEFAULT_SETTINGS,
@@ -67,6 +67,21 @@ import {
   StreamsViewStore,
 } from "@/streamViewStore";
 import { isoOfDayIndex } from "@/gantt";
+import {
+  DUTY_SYNC_FUTURE_DAYS,
+  DUTY_SYNC_PAST_DAYS,
+  DutyCacheEntry,
+  dutyCacheKey,
+  DutySource,
+} from "@/duty";
+import {
+  defaultIntegrationSettings,
+  IntegrationAuth,
+  IntegrationId,
+  INTEGRATION_IDS,
+  INTEGRATIONS,
+} from "@/integrations";
+import { CreateDutyModal } from "@/CreateDutyModal";
 
 /**
  * Shape of the plugin's `data.json`: settings plus the persisted per-block streams
@@ -82,6 +97,36 @@ interface PersistedData {
   ganttViews: Record<string, GanttViewState>;
   /** Projects whose streams tab was open when the workspace was last touched. */
   openProjectTabs: string[];
+  /** The last synced on-call shifts per scheduler schedule (`dutyCacheKey`). */
+  dutyCache: Record<string, DutyCacheEntry>;
+}
+
+/** Each integration's stored settings over its defaults, so a new integration starts unset. */
+function mergeIntegrationSettings(raw: unknown): AxoniteProjectsSettings["integrations"] {
+  const merged = defaultIntegrationSettings();
+  const stored = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  for (const id of INTEGRATION_IDS) {
+    const value = stored[id];
+    if (typeof value === "object" && value !== null) merged[id] = { ...merged[id], ...value };
+  }
+  return merged;
+}
+
+/** Coerces the raw `dutyCache` blob, dropping entries that are not cache entries. */
+function sanitizeDutyCache(raw: unknown): Record<string, DutyCacheEntry> {
+  if (typeof raw !== "object" || raw === null) return {};
+  const cache: Record<string, DutyCacheEntry> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const entry = value as Partial<DutyCacheEntry> | null;
+    if (entry && typeof entry.fetchedAt === "string" && Array.isArray(entry.shifts)) {
+      cache[key] = {
+        fetchedAt: entry.fetchedAt,
+        shifts: entry.shifts,
+        ...(typeof entry.error === "string" ? { error: entry.error } : {}),
+      };
+    }
+  }
+  return cache;
 }
 
 /** Coerces the raw `openProjectTabs` blob into a clean, duplicate-free name list. */
@@ -107,6 +152,12 @@ export default class AxoniteProjectsPlugin extends Plugin {
   private substreamLogQueue: Promise<void> = Promise.resolve();
   /** Serializes the cadence runs, so overlapping triggers never create a sprint twice. */
   private cadenceQueue: Promise<void> = Promise.resolve();
+  /** Serializes the on-call syncs, so overlapping triggers never fetch twice at once. */
+  private dutyQueue: Promise<void> = Promise.resolve();
+  /** The last synced on-call shifts per schedule; loaded from / saved to `data.json`. */
+  private dutyCache: Record<string, DutyCacheEntry> = {};
+  /** Redraws the live streams views (set once they are registered). */
+  private refreshViews: () => void = () => {};
   /** Closes the open projects menu, or `null` when none is open. */
   private closeProjectsMenu: (() => void) | null = null;
   /** Persisted streams-view state per block id; loaded from / saved to `data.json`. */
@@ -202,6 +253,29 @@ export default class AxoniteProjectsPlugin extends Plugin {
     );
 
     this.addCommand({
+      id: "add-duty",
+      name: "Добавить дежурство",
+      callback: () => this.openCreateDutyModal(),
+    });
+
+    this.addCommand({
+      id: "sync-duties",
+      name: "Обновить дежурства",
+      callback: () => void this.syncDuties(true),
+    });
+
+    // On-call shifts of the tracks fed from a scheduler: at start-up, hourly, and
+    // shortly after a track note changes (its `source` / `schedule` may just be set).
+    this.app.workspace.onLayoutReady(() => void this.syncDuties());
+    this.registerInterval(window.setInterval(() => void this.syncDuties(), 60 * 60 * 1000));
+    const syncDutiesSoon = debounce(() => void this.syncDuties(), 1500, true);
+    this.registerEvent(
+      this.app.metadataCache.on("changed", (file) => {
+        if (this.repository.isPeriodTrackPath(file)) syncDutiesSoon();
+      }),
+    );
+
+    this.addCommand({
       id: "change-stream-status",
       name: "Изменить статус стрима",
       callback: () => this.openChangeStatusModal(),
@@ -292,6 +366,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
   private registerStreamsViews(): void {
     const hosts = new Set<StreamsRefreshTarget>();
     const refresh = debounce(() => hosts.forEach((host) => host.refresh()), 200, true);
+    this.refreshViews = refresh;
     /** Adds `host` to the refresh registry; the returned function drops it again. */
     const registerHost = (host: StreamsRefreshTarget): (() => void) => {
       hosts.add(host);
@@ -347,6 +422,9 @@ export default class AxoniteProjectsPlugin extends Plugin {
             this.withStreamFile(path, (file) => this.changeStreamPriority(file, priority)),
           (projectFolder, personPath) => this.openCreateAbsenceModal(projectFolder, personPath),
           (projectFolder) => this.openCreatePeriodModal(projectFolder),
+          (projectFolder) => this.openCreateDutyModal(projectFolder),
+          (source, schedule) => this.dutyCache[dutyCacheKey(source, schedule)] ?? null,
+          (source, schedule) => this.syncDuties(false, dutyCacheKey(source, schedule)),
         ),
     );
     // Вкладки проектов, открытые в прошлой сессии, восстанавливаются сами: Obsidian
@@ -430,6 +508,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
     if (raw && "settings" in raw) {
       const data = raw as unknown as PersistedData;
       this.settings = { ...DEFAULT_SETTINGS, ...data.settings };
+      this.settings.integrations = mergeIntegrationSettings(data.settings?.integrations);
       this.streamViews = sanitizeStoredStreamViews(data.streamViews);
       // Периоды отчётов какое-то время жили в `streamViews` под ключами `axp-report:` —
       // теперь у них своя карта, а осевшие записи выбрасываем (перезапись ниже).
@@ -439,6 +518,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       this.reportPeriods = sanitizeStoredReportPeriods(data.reportPeriods);
       this.ganttViews = sanitizeStoredGanttViews(data.ganttViews);
       this.openProjectTabs = sanitizeOpenProjectTabs(data.openProjectTabs);
+      this.dutyCache = sanitizeDutyCache(data.dutyCache);
       // Sanitizing drops fields the current schema no longer has (`sortBy`/`sortDir`
       // of the removed date column, say). Rewrite the file when that actually changed
       // something, so stale keys go away instead of lingering until the next toolbar
@@ -450,6 +530,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       // Legacy layout: the whole blob was the flat settings object. Adopt it as-is;
       // it migrates to the nested shape on the next save.
       this.settings = { ...DEFAULT_SETTINGS, ...(raw ?? {}) };
+      this.settings.integrations = defaultIntegrationSettings();
       this.streamViews = {};
       this.reportPeriods = {};
       this.ganttViews = {};
@@ -469,6 +550,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       reportPeriods: this.reportPeriods,
       ganttViews: this.ganttViews,
       openProjectTabs: this.openProjectTabs,
+      dutyCache: this.dutyCache,
     };
     await this.saveData(data);
   }
@@ -867,6 +949,119 @@ export default class AxoniteProjectsPlugin extends Plugin {
       }
     });
     return this.cadenceQueue;
+  }
+
+  /**
+   * Fetches the on-call shifts of every schedule a period track is fed from (see
+   * `duty.ts`) into the `data.json` cache and redraws the views. A failed schedule keeps
+   * its previous shifts and records the error, which its track's row shows. Runs are
+   * chained like the cadence runs. `notify` reports the outcome (the command and the
+   * settings button); the background runs stay silent. `only` limits the run to one
+   * schedule (by `dutyCacheKey`) — a refresh asked from its track's icon.
+   */
+  syncDuties(notify = false, only?: string): Promise<void> {
+    this.dutyQueue = this.dutyQueue.then(async () => {
+      const schedules = new Map<string, { source: DutySource; schedule: string }>();
+      try {
+        for (const project of this.repository.buildTree().projects) {
+          for (const track of project.periodTracks) {
+            if (!track.source || !track.schedule) continue;
+            const key = dutyCacheKey(track.source, track.schedule);
+            if (only !== undefined && key !== only) continue;
+            schedules.set(key, { source: track.source, schedule: track.schedule });
+          }
+        }
+      } catch (error) {
+        if (!(error instanceof RootFolderMissingError)) console.error(error);
+        return;
+      }
+      if (schedules.size === 0) {
+        if (notify) {
+          new Notice(
+            "Axonite Projects: дежурств пока нет. Подключите расписание: Гант → «+» → «Добавить дежурство».",
+          );
+        }
+        return;
+      }
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const from = new Date(today.getTime() - DUTY_SYNC_PAST_DAYS * 86_400_000);
+      const to = new Date(today.getTime() + DUTY_SYNC_FUTURE_DAYS * 86_400_000);
+      const failed: string[] = [];
+      for (const [key, { source, schedule }] of schedules) {
+        const previous = this.dutyCache[key];
+        try {
+          const def = INTEGRATIONS[source];
+          const auth = this.integrationAuth(source);
+          if (!auth)
+            throw new Error(`интеграция ${def.title} не настроена (Настройки → Интеграции)`);
+          if (!def.duties) throw new Error(`${def.title} не предоставляет дежурства`);
+          const shifts = await def.duties.fetchShifts(schedule, from, to, auth);
+          this.dutyCache[key] = { fetchedAt: new Date().toISOString(), shifts };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          console.error(`Axonite Projects: не удалось получить дежурства ${key}`, error);
+          this.dutyCache[key] = {
+            fetchedAt: previous?.fetchedAt ?? "",
+            shifts: previous?.shifts ?? [],
+            error: message,
+          };
+          failed.push(`${INTEGRATIONS[source].title} ${schedule}: ${message}`);
+        }
+      }
+      await this.savePersisted();
+      this.refreshViews();
+      if (notify) {
+        new Notice(
+          failed.length === 0
+            ? `Axonite Projects: дежурства обновлены (расписаний — ${schedules.size}).`
+            : `Axonite Projects: не удалось обновить дежурства.\n${failed.join("\n")}`,
+        );
+      }
+    });
+    return this.dutyQueue;
+  }
+
+  /**
+   * What a request to the integration `id` needs: its API key from Obsidian's secret
+   * storage and its region; `null` while it is not set up (no secret, or an empty one).
+   */
+  integrationAuth(id: IntegrationId): IntegrationAuth | null {
+    const settings = this.settings.integrations[id];
+    const storage = (this.app as Partial<App>).secretStorage;
+    if (!settings.secret || !storage) return null;
+    const apiKey = storage.getSecret(settings.secret)?.trim();
+    return apiKey ? { apiKey, region: settings.region ?? "us" } : null;
+  }
+
+  /** Opens «Добавить дежурство» for the project in `projectFolder` (or the active note's). */
+  private openCreateDutyModal(projectFolder?: string): void {
+    const projects = this.projectsForPicker();
+    if (!projects) return;
+    new CreateDutyModal(
+      this.app,
+      this,
+      projects,
+      projectFolder ?? this.activeProjectFolder(),
+      (project, title, source, schedule) => this.createDuty(project, title, source, schedule),
+    ).open();
+  }
+
+  /** Creates the duty track and fetches its shifts right away, so the row lands filled. */
+  private async createDuty(
+    project: Project,
+    title: string,
+    source: DutySource,
+    schedule: string,
+  ): Promise<boolean> {
+    try {
+      await this.repository.createDutyTrack(project, title, source, schedule);
+    } catch (error) {
+      this.reportCreateError(error, "дежурство");
+      return false;
+    }
+    void this.syncDuties(true);
+    return true;
   }
 
   private openChangeStatusModal(): void {

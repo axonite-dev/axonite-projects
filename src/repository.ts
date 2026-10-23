@@ -75,6 +75,7 @@ import {
   serializePeriodNote,
   serializePeriodTrackNote,
 } from "@/periods";
+import type { DutySource } from "@/duty";
 import { todayDayIndex } from "@/gantt";
 import { parseSubstreamMirror, substreamEntryKey, substreamMirrorText } from "@/substreamLog";
 
@@ -190,6 +191,12 @@ export class ProjectsRepository {
   isTeamPath(file: TFile): boolean {
     const relative = toRootRelative(this.settings.rootFolder.trim(), file.path);
     return relative !== null && classifyEntityPath(relative).kind === "team";
+  }
+
+  /** `true` when `file` sits where a period track note does (layout only, not frontmatter). */
+  isPeriodTrackPath(file: TFile): boolean {
+    const relative = toRootRelative(this.settings.rootFolder.trim(), file.path);
+    return relative !== null && classifyEntityPath(relative).kind === "periodTrack";
   }
 
   /**
@@ -409,6 +416,7 @@ export class ProjectsRepository {
       project.periodTracks.sort((a, b) => a.title.localeCompare(b.title));
       this.resolveStreamLinks(project);
       this.resolveTeamMembers(project);
+      this.resolvePeriodPersons(project);
     }
 
     return { projects, orphanStreams };
@@ -528,9 +536,42 @@ export class ProjectsRepository {
     }
     await this.ensureFolder(paths.folder);
     const link = `[[${this.app.metadataCache.fileToLinktext(trackFile, paths.notePath)}]]`;
+    const personFile = period.personPath
+      ? this.app.vault.getAbstractFileByPath(period.personPath)
+      : null;
+    const personLink =
+      personFile instanceof TFile
+        ? `[[${this.app.metadataCache.fileToLinktext(personFile, paths.notePath)}]]`
+        : undefined;
     return this.app.vault.create(
       paths.notePath,
-      serializePeriodNote({ ...period, title: period.title.trim() }, link),
+      serializePeriodNote({ ...period, title: period.title.trim() }, link, personLink),
+    );
+  }
+
+  /**
+   * Creates a duty track — a period track fed from `schedule` of the integration
+   * `source` — at `<root>/<project>/Periods/<title>/<title>.md`.
+   *
+   * @throws {EntityCreateError} on an unusable name or a track of that name already there.
+   */
+  async createDutyTrack(
+    project: Project,
+    title: string,
+    source: DutySource,
+    schedule: string,
+  ): Promise<TFile> {
+    const root = this.requireRoot();
+    const name = title.trim();
+    const folder = this.toFolderName(name);
+    const paths = buildPeriodTrackPaths(root, project.folder, folder);
+    if (this.app.vault.getAbstractFileByPath(paths.folder)) {
+      throw new EntityCreateError(`Шкала «${name}» уже есть в проекте.`);
+    }
+    await this.ensureFolder(paths.folder);
+    return this.app.vault.create(
+      paths.notePath,
+      serializePeriodTrackNote(name, { source, schedule }),
     );
   }
 
@@ -1149,6 +1190,16 @@ export class ProjectsRepository {
         }
       }
       team.memberPaths = paths;
+    }
+  }
+
+  /** Resolves every period's `person` link from the period note to a person of the same project. */
+  private resolvePeriodPersons(project: Project): void {
+    const personPaths = new Set(project.persons.map((person) => person.path));
+    for (const period of project.periodTracks.flatMap((track) => track.periods)) {
+      if (!period.person) continue;
+      const target = this.app.metadataCache.getFirstLinkpathDest(period.person, period.path);
+      period.personPath = target && personPaths.has(target.path) ? target.path : null;
     }
   }
 
