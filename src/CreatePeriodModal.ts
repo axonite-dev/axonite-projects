@@ -8,13 +8,16 @@ import { dayIndexOf, isoOfDayIndex, todayDayIndex } from "@/gantt";
 const NEW_TRACK = "";
 /** The person dropdown's value for «nobody»: an ordinary period. */
 const NO_PERSON = "";
+/** The person dropdown's value for «Новый сотрудник…», which prompts for one. */
+const NEW_PERSON = "new";
 
 /**
  * Prompts for a period — project, track (one of the project's or a new one), title and
  * an inclusive window of days — then creates it via `onSubmit`. The end is prefilled
  * about a quarter after the start: a period's end is often not known yet and is moved
  * on the Gantt later. Picking a person makes the period that person's turn (a hand-kept
- * on-call rota); the title then defaults to the person's name.
+ * on-call rota); the title then defaults to the person's name. The person list ends with
+ * «Новый сотрудник…», which creates one through `newPerson` and picks them.
  */
 export class CreatePeriodModal extends Modal {
   private projectDropdown!: DropdownComponent;
@@ -27,6 +30,8 @@ export class CreatePeriodModal extends Modal {
   private endInput!: HTMLInputElement;
   private createButton!: ButtonComponent;
   private submitting = false;
+  /** The person dropdown's value before «Новый сотрудник…» was picked, restored on cancel. */
+  private lastPerson = NO_PERSON;
 
   constructor(
     app: App,
@@ -37,6 +42,8 @@ export class CreatePeriodModal extends Modal {
       trackTitle: string,
       period: NewPeriod,
     ) => Promise<boolean>,
+    /** Prompts for a new person of `project`; `null` when dismissed. */
+    private readonly newPerson: (project: Project) => Promise<Person | null>,
   ) {
     super(app);
   }
@@ -71,7 +78,11 @@ export class CreatePeriodModal extends Modal {
       .setDesc("Необязательно: чья это очередь, например дежурство.")
       .addDropdown((dropdown) => {
         this.personDropdown = dropdown;
-        dropdown.onChange(() => this.syncTitlePlaceholder());
+        dropdown.onChange((value) => {
+          if (value === NEW_PERSON) void this.pickNewPerson();
+          else this.lastPerson = value;
+          this.syncTitlePlaceholder();
+        });
       });
 
     new Setting(contentEl).setName("Название").addText((text) => {
@@ -141,15 +152,35 @@ export class CreatePeriodModal extends Modal {
     this.syncTrackInput();
   }
 
-  /** Refills the person list for the selected project: nobody, then its persons. */
-  private fillPersons(): void {
+  /**
+   * Refills the person list for the selected project: nobody, its persons, then
+   * «Новый сотрудник…»; `selected` is picked (nobody by default).
+   */
+  private fillPersons(selected: string = NO_PERSON): void {
     this.personDropdown.selectEl.empty();
     this.personDropdown.addOption(NO_PERSON, "—");
     for (const person of this.selectedProject()?.persons ?? []) {
       this.personDropdown.addOption(person.path, person.title);
     }
-    this.personDropdown.setValue(NO_PERSON);
+    this.personDropdown.addOption(NEW_PERSON, "Новый сотрудник…");
+    this.lastPerson = selected;
+    this.personDropdown.setValue(selected);
     this.syncTitlePlaceholder();
+  }
+
+  /** «Новый сотрудник…»: creates the person and picks them, or puts the old pick back. */
+  private async pickNewPerson(): Promise<void> {
+    const project = this.selectedProject();
+    const person = project ? await this.newPerson(project) : null;
+    if (project && person) {
+      // The modal's copy of the tree goes on without a rebuild: the person joins it here.
+      project.persons.push(person);
+      project.persons.sort((a, b) => a.title.localeCompare(b.title));
+      this.fillPersons(person.path);
+    } else {
+      this.personDropdown.setValue(this.lastPerson);
+      this.syncTitlePlaceholder();
+    }
   }
 
   private selectedPerson(): Person | undefined {

@@ -61,7 +61,7 @@ import {
   parsePersonFrontmatter,
   Absence,
   Person,
-  PersonName,
+  NewPerson,
   personFullName,
   serializeAbsenceNote,
   serializePersonNote,
@@ -459,19 +459,51 @@ export class ProjectsRepository {
 
   /**
    * Creates a person note at `<root>/<project>/Persons/<Имя Фамилия>/<Имя Фамилия>.md`
-   * with `first_name` / `last_name` frontmatter.
+   * with `first_name` / `last_name` (and `email`) frontmatter, then appends a link to
+   * it to the `members` of each team at `person.teamPaths`. Resolves to the note and
+   * the person as the tree will read it, so a caller can go on with them before the
+   * metadata cache has caught up.
    *
    * @throws {EntityCreateError} on an unusable name or a folder collision.
    */
-  async createPerson(project: Project, name: PersonName): Promise<TFile> {
+  async createPerson(
+    project: Project,
+    person: NewPerson,
+  ): Promise<{ file: TFile; person: Person }> {
     const root = this.requireRoot();
-    const folder = this.toFolderName(personFullName(name));
+    const folder = this.toFolderName(personFullName(person));
     const { folder: dir, notePath } = buildPersonPaths(root, project.folder, folder);
     if (this.app.vault.getAbstractFileByPath(dir)) {
       throw new EntityCreateError(`Сотрудник «${folder}» в этом проекте уже есть.`);
     }
     await this.ensureFolder(dir);
-    return this.app.vault.create(notePath, serializePersonNote(name));
+    const file = await this.app.vault.create(notePath, serializePersonNote(person));
+    for (const team of project.teams.filter((t) => person.teamPaths.includes(t.path))) {
+      const teamFile = this.app.vault.getAbstractFileByPath(team.path);
+      if (!(teamFile instanceof TFile)) continue;
+      const link = `[[${this.app.metadataCache.fileToLinktext(file, team.path)}]]`;
+      await this.app.fileManager.processFrontMatter(teamFile, (fm: Record<string, unknown>) => {
+        const current = fm.members;
+        const list = Array.isArray(current)
+          ? current
+          : typeof current === "string" && current.trim().length > 0
+            ? [current]
+            : [];
+        fm.members = [...list, link];
+      });
+    }
+    return {
+      file,
+      person: {
+        path: file.path,
+        folder,
+        firstName: person.firstName,
+        lastName: person.lastName,
+        title: personFullName(person),
+        email: person.email?.toLowerCase(),
+        absences: [],
+      },
+    };
   }
 
   /**

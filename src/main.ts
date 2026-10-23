@@ -39,7 +39,7 @@ import { CreateAbsenceModal } from "@/CreateAbsenceModal";
 import { CreatePeriodModal } from "@/CreatePeriodModal";
 import { NewPeriod } from "@/periods";
 import { CreatePersonModal } from "@/CreatePersonModal";
-import { NewAbsence, Person, PersonName } from "@/persons";
+import { NewAbsence, NewPerson, Person } from "@/persons";
 import { streamLinkIconExtension, streamLinkIconProcessor } from "@/StreamLinkIcon";
 import { streamLogEventIconExtension, streamLogEventIconProcessor } from "@/StreamLogEventIcon";
 import { linkServiceIconExtension, linkServiceIconProcessor } from "@/LinkServiceIcon";
@@ -421,6 +421,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
           (path, priority) =>
             this.withStreamFile(path, (file) => this.changeStreamPriority(file, priority)),
           (projectFolder, personPath) => this.openCreateAbsenceModal(projectFolder, personPath),
+          (projectFolder) => this.promptNewPersonIn(projectFolder),
           (projectFolder) => this.openCreatePeriodModal(projectFolder),
           (projectFolder) => this.openCreateDutyModal(projectFolder),
           (source, schedule) => this.dutyCache[dutyCacheKey(source, schedule)] ?? null,
@@ -639,9 +640,41 @@ export default class AxoniteProjectsPlugin extends Plugin {
   private openCreatePersonModal(): void {
     const projects = this.projectsForPicker();
     if (!projects) return;
-    new CreatePersonModal(this.app, projects, this.activeProjectFolder(), (project, name) =>
-      this.createPerson(project, name),
+    new CreatePersonModal(this.app, projects, this.activeProjectFolder(), (project, person) =>
+      this.createPerson(project, person),
     ).open();
+  }
+
+  /**
+   * «Новый сотрудник…» of a person picker: the person prompt for `project` alone,
+   * resolving to the created person (the note is not opened — the picker goes on with
+   * them), or `null` when the prompt is dismissed.
+   */
+  private promptNewPerson(project: Project): Promise<Person | null> {
+    return new Promise((resolve) => {
+      let created: Person | null = null;
+      new CreatePersonModal(
+        this.app,
+        [project],
+        project.folder,
+        async (target, person) => {
+          try {
+            created = (await this.repository.createPerson(target, person)).person;
+            return true;
+          } catch (error) {
+            this.reportCreateError(error, "сотрудника");
+            return false;
+          }
+        },
+        { fixedProject: true, onClosed: () => resolve(created) },
+      ).open();
+    });
+  }
+
+  /** {@link promptNewPerson} for the project in `projectFolder` (the Gantt's pickers). */
+  private promptNewPersonIn(projectFolder: string): Promise<Person | null> {
+    const project = this.projectsForPicker()?.find((p) => p.folder === projectFolder);
+    return project ? this.promptNewPerson(project) : Promise.resolve(null);
   }
 
   /**
@@ -650,18 +683,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
    * note is a person's or one of their absences.
    */
   private openCreateAbsenceModal(projectFolder?: string, personPath?: string | null): void {
-    const all = this.projectsForPicker();
-    if (!all) return;
-    const projects = all.filter((project) => project.persons.length > 0);
-    const target = projectFolder === undefined ? null : all.find((p) => p.folder === projectFolder);
-    if (projects.length === 0 || (target && target.persons.length === 0)) {
-      new Notice(
-        target
-          ? `Axonite Projects: в проекте «${target.name}» пока нет сотрудников — создайте их командой «Создать сотрудника».`
-          : "Axonite Projects: сначала создайте сотрудника.",
-      );
-      return;
-    }
+    const projects = this.projectsForPicker();
+    if (!projects) return;
     let person = personPath ?? null;
     if (projectFolder === undefined) {
       const active = this.app.workspace.getActiveFile()?.path ?? "";
@@ -679,6 +702,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       projects,
       { projectFolder: projectFolder ?? this.activeProjectFolder(), personPath: person },
       (project, target, absence) => this.createAbsence(project, target, absence),
+      (project) => this.promptNewPerson(project),
     ).open();
   }
 
@@ -694,6 +718,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       projects,
       projectFolder ?? this.activeProjectFolder(),
       (project, trackTitle, period) => this.createPeriod(project, trackTitle, period),
+      (project) => this.promptNewPerson(project),
     ).open();
   }
 
@@ -883,9 +908,9 @@ export default class AxoniteProjectsPlugin extends Plugin {
     }
   }
 
-  private async createPerson(project: Project, name: PersonName): Promise<boolean> {
+  private async createPerson(project: Project, person: NewPerson): Promise<boolean> {
     try {
-      const file = await this.repository.createPerson(project, name);
+      const { file } = await this.repository.createPerson(project, person);
       await this.openNote(file);
       new Notice(`Сотрудник создан: ${file.path}`);
       return true;

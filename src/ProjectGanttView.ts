@@ -531,6 +531,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     private readonly setPriority: (path: string, priority: StreamPriority) => Promise<boolean>,
     /** Opens the absence prompt for the project, with the person at `personPath` preselected. */
     private readonly addAbsence: (projectFolder: string, personPath: string | null) => void,
+    /** Prompts for a new person of the project; resolves to them, `null` when dismissed. */
+    private readonly addPerson: (projectFolder: string) => Promise<Person | null>,
     /** Opens the period prompt for the project. */
     private readonly addPeriod: (projectFolder: string) => void,
     /** Opens «Добавить дежурство» for the project. */
@@ -758,8 +760,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    * The «+» menu: what can be added to the project from the chart — the corner's
    * (`parentPath` `null`) and a top-level stream's name cell (its path) share it. The
    * stream item opens the inline draft row, at the top of the list or under the parent
-   * as a substream; an absence (the corner's menu only) opens the plugin's prompt with
-   * this project preselected.
+   * as a substream; a person, an absence, a period and a duty (the corner's menu only)
+   * open the plugin's prompts for this project.
    */
   private openAddMenu(anchor: HTMLElement, parentPath: string | null): void {
     const menu = new Menu();
@@ -771,8 +773,18 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         .setIcon("square-plus")
         .onClick(() => this.beginDraft(parentPath)),
     );
-    // Absences belong to the project, not to a stream: offered from the corner only.
+    // Persons and absences belong to the project, not to a stream: offered from the corner only.
     if (parentPath === null) {
+      // A person without absences has no row on the chart: a notice says it was created.
+      menu.addItem((item) =>
+        item
+          .setTitle("Добавить сотрудника")
+          .setIcon("user-plus")
+          .onClick(async () => {
+            const person = await this.addPerson(this.projectFolder);
+            if (person) new Notice(`Сотрудник создан: ${person.title}`);
+          }),
+      );
       menu.addItem((item) =>
         item
           .setTitle("Добавить отсутствие")
@@ -1990,6 +2002,9 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   ): void {
     this.suppressClick = false;
     if (event.button !== 0 || labels.length < 2) return;
+    // A duty's sync icon is a button of its own: capturing the pointer here would send
+    // its click to the title, which opens the track note instead of refreshing.
+    if ((event.target as HTMLElement).closest(".axonite-projects-gantt-duty-state")) return;
     const label = labels[index];
     const originY = event.clientY;
     let armed = false;
@@ -2411,6 +2426,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    * The heading's «+»: a menu of the project's persons; picking one adds a one-day
    * absence of the project's first kind on their first free workday (see
    * {@link firstFreeWorkday}) — the note is not opened, the bar shows up on the chart.
+   * «Новый сотрудник…» at the end creates the person first.
    */
   private openQuickAbsenceMenu(anchor: HTMLElement): void {
     const menu = new Menu();
@@ -2423,6 +2439,16 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
           .onClick(() => void this.addQuickAbsence(person)),
       );
     }
+    if (this.persons.length > 0) menu.addSeparator();
+    menu.addItem((item) =>
+      item
+        .setTitle("Новый сотрудник…")
+        .setIcon("user-plus")
+        .onClick(async () => {
+          const person = await this.addPerson(this.projectFolder);
+          if (person) await this.addQuickAbsence(person);
+        }),
+    );
     const rect = anchor.getBoundingClientRect();
     menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 });
   }

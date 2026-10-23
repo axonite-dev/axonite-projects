@@ -51,6 +51,19 @@ export interface PersonName {
   lastName: string;
 }
 
+/** What the creation prompt records about a new person. */
+export interface NewPerson extends PersonName {
+  /** `email`, when given — how an on-call shift finds the person. */
+  email?: string;
+  /** Vault paths of the project's team notes whose `members` the person joins. */
+  teamPaths: string[];
+}
+
+/** A loose `name@host` check: enough to catch a typo, not to validate an address. */
+export function isPlausibleEmail(value: string): boolean {
+  return /^[^\s@]+@[^\s@]+$/.test(value);
+}
+
 /** «Имя Фамилия» — how a person is shown, and what their folder and note are named. */
 export function personFullName(name: PersonName): string {
   return `${name.firstName} ${name.lastName}`.trim();
@@ -105,13 +118,14 @@ export function parseAbsenceFrontmatter(
   };
 }
 
-/** Serializes a new person note. */
-export function serializePersonNote(name: PersonName): string {
+/** Serializes a new person note; `email` only when given. */
+export function serializePersonNote(person: NewPerson): string {
   return [
     "---",
     "type: person",
-    `first_name: ${JSON.stringify(name.firstName)}`,
-    `last_name: ${JSON.stringify(name.lastName)}`,
+    `first_name: ${JSON.stringify(person.firstName)}`,
+    `last_name: ${JSON.stringify(person.lastName)}`,
+    ...(person.email ? [`email: ${JSON.stringify(person.email)}`] : []),
     "---",
     "",
   ].join("\n");

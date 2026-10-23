@@ -2847,3 +2847,18 @@
 .axonite-projects-integration-state.is-ready {
   color: var(--color-green);
 }
+
+/* «Новый сотрудник»: the project's teams as checkboxes, wrapping like tags. */
+.axonite-projects-person-teams {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--size-4-1) var(--size-4-3);
+}
+
+.axonite-projects-person-team {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  cursor: pointer;
+}
