@@ -2625,26 +2625,52 @@
   top: 50%;
   z-index: 3;
   box-sizing: border-box;
-  width: 10px;
-  height: 10px;
-  border: 2px solid var(--axonite-gantt-bar-color, var(--interactive-accent));
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--axonite-gantt-bar-color, var(--interactive-accent));
   border-radius: 50%;
   background-color: var(--background-primary);
   opacity: 0;
   translate: 0 -50%;
-  cursor: crosshair;
+  cursor: copy;
   touch-action: none;
   pointer-events: none;
   transition:
     opacity 120ms ease-out,
     transform 120ms ease-out,
-    background-color 120ms ease-out;
+    background-color 120ms ease-out,
+    border-color 120ms ease-out,
+    color 120ms ease-out;
+}
+
+/* Видимый порт — поверх стрелок: слой стрелок лежит над дорожками, и порт (внутри
+   дорожки) поднимается над ним вместе со своей дорожкой. */
+.axonite-projects-gantt-track:has(
+  > .axonite-projects-gantt-port.is-out:is(.is-link-hot, :hover, .is-dragging)
+),
+.axonite-projects-gantt-track:has(> .axonite-projects-gantt-port.is-in:is(.is-near, .is-snapped)) {
+  z-index: 2;
 }
 
 .axonite-projects-gantt-port::before {
   content: "";
   position: absolute;
-  inset: -6px;
+  inset: -5px;
+}
+
+/* Исходный порт выглядит как входной, только с плюсиком (иконка Lucide) по центру. */
+.axonite-projects-gantt-port.is-out {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-color: var(--interactive-accent);
+  color: var(--interactive-accent);
+}
+
+.axonite-projects-gantt-port.is-out .svg-icon {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2.5px;
 }
 
 /* Скрытый исходный порт событий не ловит, чтобы невидимым не перехватывать
@@ -2654,6 +2680,16 @@
 .axonite-projects-gantt-port.is-out.is-dragging {
   opacity: 1;
   pointer-events: auto;
+}
+
+/* Под курсором (и пока из него тянут) порт растёт и наливается акцентом — как
+   примагниченный входной (`is-snapped`), плюсик — в цвет текста на акценте. */
+.axonite-projects-gantt-port.is-out:hover,
+.axonite-projects-gantt-port.is-out.is-dragging {
+  border-color: var(--interactive-accent);
+  background-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+  transform: scale(1.35);
 }
 
 .axonite-projects-gantt-port.is-in.is-near {
@@ -2674,7 +2710,7 @@
 
 .axonite-projects-gantt.is-linking,
 .axonite-projects-gantt.is-linking .axonite-projects-gantt-bar {
-  cursor: crosshair;
+  cursor: copy;
 }
 
 /* Стрелка, которую ещё тянут, выглядит как готовая — над строкой, куда связь

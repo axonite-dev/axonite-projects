@@ -168,7 +168,7 @@ const LINK_RADIUS = 40;
 /** Gap (px) between a bar's edge and its link port. */
 const PORT_GAP = 3;
 /** Diameter (px) of a link port — keep in step with `.axonite-projects-gantt-port` in `styles.css`. */
-const PORT_SIZE = 10;
+const PORT_SIZE = 14;
 /** Distance (px) from the pointer within which a target's port shows up during a link drag. */
 const PORT_NEAR = 56;
 /** Distance (px) from the pointer within which the dragged arrow snaps to a target's port. */
@@ -3286,8 +3286,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     // The link port sits outside the bar (the bar clips its overflow), as a sibling on
     // the track; `positionBar` keeps it at the bar's right end.
     const port = track.createDiv({ cls: "axonite-projects-gantt-port is-out" });
-    port.style.setProperty("--axonite-gantt-bar-color", STREAM_STATUS_COLORS[row.status]);
-    setTooltip(port, "Потяните к другому стриму, чтобы он зависел от этого");
+    setIcon(port, "plus");
     this.positionBar(el, bar, range, dayWidth);
     this.labelBar(el, dates, bar);
     const els = this.rowEls.get(row.path);
