@@ -58,6 +58,7 @@ import {
   toggleCollapsedParent,
   transitiveSuccessors,
   toggleCollapsedSection,
+  weekdayShort,
   weekSegments,
 } from "@/gantt";
 import { DutyCacheEntry, dutyCacheKey, dutyRuns, DutyShift, DutySource } from "@/duty";
@@ -1876,6 +1877,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       const cell = this.renderHeaderCell(units, segment);
       const day = range.start + segment.offset;
       if (unit !== "day") continue;
+      // A faint weekday before the number, in the same line — the cell keeps its size.
+      cell.prepend(createSpan({ cls: "axonite-projects-gantt-weekday", text: weekdayShort(day) }));
       this.dayHover.cells.set(day, cell);
       if (isWeekend(day)) cell.addClass("is-weekend");
       if (day === today) cell.addClass("is-today");

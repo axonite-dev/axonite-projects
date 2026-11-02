@@ -49,6 +49,13 @@ export function weekdayOf(index: number): number {
   return (((index + 3) % 7) + 7) % 7;
 }
 
+const WEEKDAY_SHORT = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+
+/** Short Russian weekday of a day index («пн» … «вс») — the day scale's header hint. */
+export function weekdayShort(index: number): string {
+  return WEEKDAY_SHORT[weekdayOf(index)];
+}
+
 /** Whether a day index falls on Saturday or Sunday. */
 export function isWeekend(index: number): boolean {
   return weekdayOf(index) >= 5;

@@ -1764,7 +1764,16 @@
   color: var(--text-faint);
 }
 
-.axonite-projects-gantt-header-cell.is-today span {
+/* День недели на шкале дней: мелкий и бледный, перед числом в той же строке — ячейка
+   не растёт ни в высоту, ни в ширину. */
+.axonite-projects-gantt-header-cell .axonite-projects-gantt-weekday {
+  margin-right: 2px;
+  overflow: visible;
+  color: var(--text-faint);
+  font-size: 9px;
+}
+
+.axonite-projects-gantt-header-cell.is-today span:not(.axonite-projects-gantt-weekday) {
   padding: 0 var(--size-4-1);
   border-radius: var(--radius-s);
   background-color: var(--interactive-accent);
