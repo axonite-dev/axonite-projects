@@ -162,17 +162,48 @@ interface ScrollLabel {
   width: number;
   natural?: number;
   /**
-   * Shorter texts, longest first, shown instead of an ellipsis that would leave fewer
-   * than {@link MIN_ELLIPSIS_CHARS} letters (persons' initials).
+   * Shorter texts, longest first, shown instead of the label's own content once that is
+   * narrower than `readableText` (persons' initials, a sprint's number).
    */
   short?: string[];
-  /** Measured once: the full text, the widths of the shortest readable ellipsis and of each short text. */
-  full?: string;
+  /** The shortest form of the label's own content still worth reading, e.g. «Мара…»; else its full width. */
+  readableText?: string;
+  /** Measured once: the widths of `readableText` and of each short text. */
   readable?: number;
   shortWidths?: number[];
+  /** The label's own content, kept while a short text replaces it, and which of `short` is shown (-1 — none). */
+  ownNodes?: Node[];
+  shown?: number;
 }
-/** Letters an ellipsized label must keep to stay readable; with fewer, its short form is shown. */
+/** Letters an ellipsized name must keep to stay readable; with fewer, its initials are shown. */
 const MIN_ELLIPSIS_CHARS = 4;
+/** Letters a sprint's title must keep before the ellipsis; with fewer, only its number is shown. */
+const MIN_SPRINT_HEAD_CHARS = 3;
+
+/** `text` cut to `chars` letters and an ellipsis, or nothing when it is no longer than that. */
+function endEllipsis(text: string, chars: number): string | undefined {
+  return text.length > chars ? `${text.slice(0, chars)}…` : undefined;
+}
+
+/**
+ * A sprint's label: the title's head and its number in spans of their own, so a narrow
+ * cell ellipsizes the head and keeps the number («OTA Pay… 52»), and below
+ * {@link MIN_SPRINT_HEAD_CHARS} letters of head shows the number alone.
+ */
+function sprintLabel(
+  cell: HTMLElement,
+  title: string,
+): Pick<ScrollLabel, "el" | "short" | "readableText"> {
+  const match = /^(.*?)(\s*\d+)(\D*)$/.exec(title);
+  if (!match || match[1].trim().length === 0) return { el: cell.createSpan({ text: title }) };
+  const [, head, number, rest] = match;
+  const el = cell.createSpan({ cls: "is-split" });
+  el.createSpan({ cls: "axonite-projects-gantt-sprint-head", text: head });
+  el.createSpan({ cls: "axonite-projects-gantt-sprint-number", text: number + rest });
+  const short = number.trim() + rest;
+  const cut = endEllipsis(head, MIN_SPRINT_HEAD_CHARS);
+  return { el, short: [short], readableText: cut ? cut + number + rest : undefined };
+}
 
 /** The short forms of a cell naming `names`, each name shortened alike: «АЧ, МГ», then «А, М». */
 function namesShortForms(names: readonly string[]): string[] {
@@ -2268,6 +2299,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         left,
         width,
         short: namesShortForms(names),
+        readableText: endEllipsis(names.join(", "), MIN_ELLIPSIS_CHARS),
       });
       const segment = { offset: run.start - range.start, days: run.end - run.start + 1 };
       cell.addEventListener("pointerenter", () => this.showSprintBand(segment));
@@ -2360,6 +2392,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       left: 0,
       width: 0,
       short: person ? namesShortForms([person.title]) : undefined,
+      readableText: person ? endEllipsis(text, MIN_ELLIPSIS_CHARS) : undefined,
     };
     const startHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-start" });
     const endHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-end" });
@@ -2501,7 +2534,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       bar.style.left = `${segment.offset * dayWidth}px`;
       bar.style.width = `${segment.days * dayWidth}px`;
       this.sprintLabels.push({
-        el: bar.createSpan({ text: sprint.title }),
+        ...sprintLabel(bar, sprint.title),
         left: segment.offset * dayWidth,
         width: segment.days * dayWidth,
       });
@@ -3031,8 +3064,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    * label wider than the visible slice is squeezed to that slice and ellipsized, so a
    * month leaving the window fades out through «Сентя…» instead of vanishing at once;
    * only a sliver too narrow for any text hides the label. A label with short forms (a
-   * person's name) switches to them instead of an ellipsis keeping fewer than
-   * {@link MIN_ELLIPSIS_CHARS} letters, and hides only when the shortest does not fit.
+   * person's initials, a sprint's number) switches to them once its slice is narrower
+   * than its `readableText`, and hides only when the shortest does not fit.
    */
   private layoutMonthLabels(): void {
     const scroll = this.scrollEl;
@@ -3056,31 +3089,32 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         el.style.maxWidth = "";
         label.natural = el.offsetWidth;
         if (short.length > 0) {
-          const full = el.textContent ?? "";
+          const own = Array.from(el.childNodes);
           const measure = (text: string): number => {
-            el.textContent = text;
+            el.replaceChildren(text);
             return el.offsetWidth;
           };
-          label.full = full;
           label.readable =
-            full.length > MIN_ELLIPSIS_CHARS
-              ? measure(`${full.slice(0, MIN_ELLIPSIS_CHARS)}…`)
-              : label.natural;
+            label.readableText !== undefined ? measure(label.readableText) : label.natural;
           label.shortWidths = short.map(measure);
-          el.textContent = full;
+          el.replaceChildren(...own);
+          label.ownNodes = own;
+          label.shown = -1;
         }
       }
-      let text = label.full;
+      let shown = -1;
       if (short.length > 0 && visible < (label.readable ?? 0)) {
-        const fit = short.findIndex((_, i) => (label.shortWidths?.[i] ?? 0) <= visible);
-        if (fit < 0) {
+        shown = short.findIndex((_, i) => (label.shortWidths?.[i] ?? 0) <= visible);
+        if (shown < 0) {
           el.hidden = true;
           continue;
         }
-        text = short[fit];
       }
-      if (text !== undefined && el.textContent !== text) el.textContent = text;
-      el.style.maxWidth = text === label.full && visible < label.natural ? `${visible}px` : "";
+      if (short.length > 0 && shown !== label.shown) {
+        el.replaceChildren(...(shown < 0 ? (label.ownNodes ?? []) : [short[shown]]));
+        label.shown = shown;
+      }
+      el.style.maxWidth = shown < 0 && visible < label.natural ? `${visible}px` : "";
       el.style.left = `${(visibleLeft + visibleRight) / 2 - left}px`;
     }
   }

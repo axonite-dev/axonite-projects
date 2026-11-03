@@ -1871,9 +1871,13 @@
   display: none;
 }
 
+/* Число и день недели стоят на общей базовой линии: строка высотой во всю ячейку
+   центрирует их по вертикали, а `baseline` сажает мелкий день недели на линию цифр. */
 .axonite-projects-gantt-header-row.is-units .axonite-projects-gantt-header-cell {
+  align-items: baseline;
   justify-content: center;
   padding: 0;
+  line-height: var(--axonite-gantt-header-row);
 }
 
 /* День под курсором в шапке: на шкале дней — его собственная ячейка, на недельных —
@@ -1997,6 +2001,28 @@
   overflow: hidden;
   text-overflow: ellipsis;
   transform: translateX(-50%);
+}
+
+/* Название спринта с номером: многоточие встаёт в середину, перед номером («OTA Pay… 52»). */
+.axonite-projects-gantt-sprint span.is-split {
+  display: flex;
+}
+
+.axonite-projects-gantt-sprint .axonite-projects-gantt-sprint-head,
+.axonite-projects-gantt-sprint .axonite-projects-gantt-sprint-number {
+  position: static;
+  height: auto;
+  padding: 0;
+  transform: none;
+  white-space: pre;
+}
+
+.axonite-projects-gantt-sprint .axonite-projects-gantt-sprint-head {
+  min-width: 0;
+}
+
+.axonite-projects-gantt-sprint .axonite-projects-gantt-sprint-number {
+  flex: none;
 }
 
 .axonite-projects-gantt-sprint span[hidden] {
