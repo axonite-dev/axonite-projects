@@ -1528,6 +1528,8 @@
      обычная — у стримов, узкая — в компактных строках (подстримы, отсутствия). */
   --axonite-gantt-bar-h: 22px;
   --axonite-gantt-subbar-h: 18px;
+  /* Толщина линии текущего момента; JS центрирует её на моменте по этой переменной. */
+  --axonite-gantt-now-w: 2px;
   position: relative;
   width: max-content;
   min-width: 100%;
@@ -1623,7 +1625,7 @@
 
 /*
  * Подложка ленты: выходные, жирные границы спринтов, линии недель и месяцев, бледные
- * линии дней и колонка сегодняшнего дня — одним абсолютным слоем за строками, а не фоном каждой строки.
+ * линии дней и линия текущего момента — одним абсолютным слоем за строками, а не фоном каждой строки.
  * Абсолютный элемент грида ячейку не занимает, поэтому на раскладку не влияет.
  */
 .axonite-projects-gantt-grid {
@@ -1663,13 +1665,49 @@
   background-color: color-mix(in srgb, var(--background-modifier-border) 22%, transparent);
 }
 
-/* Колонка сегодняшнего дня: заметная заливка без обводки — линия слева спорила с
-   сеткой и читалась как ещё одна граница. */
+/* Текущий момент: тонкая акцентная вертикаль внутри колонки сегодняшнего дня, на
+   доле дня, равной текущему времени (`left` из JS, поминутно); заливка колонки
+   занимала слишком много места. */
 .axonite-projects-gantt-today {
   position: absolute;
   top: 0;
   bottom: 0;
-  background-color: color-mix(in srgb, var(--interactive-accent) 22%, transparent);
+  width: var(--axonite-gantt-now-w);
+  background-color: var(--interactive-accent);
+}
+
+/*
+ * В приколотой секции спринтов линия идёт поверх ячеек (они непрозрачные и стоят
+ * встык): слой над дорожками, но под колонкой названий. Здесь она тоньше и
+ * полупрозрачная, чтобы не перечёркивать подписи, а у линейки дней — нижней границы
+ * шапки — упирается в круг.
+ */
+.axonite-projects-gantt-now-layer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--axonite-gantt-label);
+  z-index: 2;
+  width: var(--axonite-gantt-timeline);
+  pointer-events: none;
+}
+
+.axonite-projects-gantt-today.is-pinned {
+  --axonite-gantt-now-w: 1px;
+  background-color: color-mix(in srgb, var(--interactive-accent) 50%, transparent);
+}
+
+/* Центр круга — на границе шапки (её 1px над верхом секции). */
+.axonite-projects-gantt-today.is-pinned::before {
+  content: "";
+  position: absolute;
+  top: -0.5px;
+  left: 50%;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background-color: var(--interactive-accent);
+  translate: -50% -50%;
 }
 
 /* Столбец дня под курсором — тот же мягкий слой, что у строки под курсором, поперёк
@@ -1804,32 +1842,14 @@
   display: none;
 }
 
-/* «Сегодня» на недельных масштабах: метка с датой над своей колонкой (ячейка недели
-   слишком широка, чтобы подсвечивать её целиком). */
-.axonite-projects-gantt-header-today {
-  position: absolute;
-  top: 2px;
-  z-index: 1;
-  height: 18px;
-  padding: 0 var(--size-4-2);
-  border-radius: var(--radius-s);
-  background-color: var(--interactive-accent);
-  color: var(--text-on-accent);
-  font-size: var(--font-ui-smaller);
-  font-weight: var(--font-medium);
-  line-height: 18px;
-  white-space: nowrap;
-  transform: translateX(-50%);
-  pointer-events: none;
-}
-
 .axonite-projects-gantt-header-row.is-units .axonite-projects-gantt-header-cell {
   justify-content: center;
   padding: 0;
 }
 
 /* День под курсором в шапке: на шкале дней — его собственная ячейка, на недельных —
-   плашка с числом над его столбцом, как у сегодняшнего дня, но нейтральная. */
+   плашка с числом над его столбцом (ячейка недели слишком широка, чтобы подсвечивать
+   её целиком). */
 .axonite-projects-gantt-header-cell.is-hover-day {
   background-color: var(--background-modifier-hover);
   color: var(--text-normal);
@@ -1851,8 +1871,7 @@
   pointer-events: none;
 }
 
-/* Выходные на шкале дней — красноватые, и число, и день недели (кроме «сегодня»,
-   у которого своя плашка). */
+/* Выходные на шкале дней — красноватые, и число, и день недели. */
 .axonite-projects-gantt-header-cell.is-weekend,
 .axonite-projects-gantt-header-cell.is-weekend .axonite-projects-gantt-weekday {
   color: color-mix(in srgb, var(--color-red) 75%, var(--text-faint));
@@ -1865,14 +1884,6 @@
   overflow: visible;
   color: var(--text-faint);
   font-size: 9px;
-}
-
-.axonite-projects-gantt-header-cell.is-today span:not(.axonite-projects-gantt-weekday) {
-  padding: 0 var(--size-4-1);
-  border-radius: var(--radius-s);
-  background-color: var(--interactive-accent);
-  color: var(--text-on-accent);
-  font-weight: var(--font-medium);
 }
 
 /*
@@ -2441,7 +2452,8 @@
 
 /*
  * «Колбаска» стрима: цвет — цвет статуса (`--axonite-gantt-bar-color` из JS), тело
- * полупрозрачное, левый край — плотная полоса. Тело тянется за курсором целиком,
+ * светлое (цвет статуса тонирует фон приглушённо, чтобы ряды колбасок не сливались
+ * в сплошное цветовое поле), цвет несут рамка и левый край — плотная полоса. Тело тянется за курсором целиком,
  * ручки по краям меняют одну границу. `container-type` нужен, чтобы спрятать подпись
  * с датами на узкой колбаске (см. `@container` ниже). Рисуется через `--axonite-gantt-bar-tone`
  * — сейчас это сам цвет статуса на обоих уровнях; уровни разделяет конверт родителя
@@ -2456,12 +2468,12 @@
   justify-content: center;
   box-sizing: border-box;
   height: var(--axonite-gantt-bar-h);
-  border: 1px solid color-mix(in srgb, var(--axonite-gantt-bar-tone) 55%, transparent);
+  border: 1px solid color-mix(in srgb, var(--axonite-gantt-bar-tone) 75%, transparent);
   border-left: 3px solid var(--axonite-gantt-bar-tone);
   border-radius: var(--radius-s);
   background-color: color-mix(
     in srgb,
-    var(--axonite-gantt-bar-tone) 26%,
+    var(--axonite-gantt-bar-tone) 15%,
     var(--background-primary)
   );
   overflow: hidden;
@@ -2473,7 +2485,7 @@
 .axonite-projects-gantt-bar:hover {
   background-color: color-mix(
     in srgb,
-    var(--axonite-gantt-bar-tone) 36%,
+    var(--axonite-gantt-bar-tone) 24%,
     var(--background-primary)
   );
 }
@@ -2497,7 +2509,8 @@
 .axonite-projects-gantt-bar-dates {
   padding: 0 var(--size-4-1);
   overflow: hidden;
-  color: var(--text-normal);
+  /* Серым названия подстрима: подпись не спорит с цветом колбаски. */
+  color: var(--text-muted);
   font-size: var(--font-ui-smaller);
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -2547,10 +2560,10 @@
   border-bottom-left-radius: 0;
   border-bottom-right-radius: 0;
   box-sizing: border-box;
-  border: 1px solid color-mix(in srgb, var(--axonite-gantt-bar-color) 28%, transparent);
+  border: 1px solid color-mix(in srgb, var(--axonite-gantt-bar-color) 35%, transparent);
   border-left: 3px solid var(--axonite-gantt-bar-color);
   border-radius: var(--radius-s);
-  background-color: color-mix(in srgb, var(--axonite-gantt-bar-color) 9%, transparent);
+  background-color: color-mix(in srgb, var(--axonite-gantt-bar-color) 6%, transparent);
   pointer-events: none;
 }
 

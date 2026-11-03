@@ -17,6 +17,7 @@ import {
   barOfRow,
   buildGanttTree,
   collectDependencies,
+  dayFraction,
   computeGanttRange,
   constrainBarStart,
   dayIndexOf,
@@ -145,6 +146,8 @@ const ROW_HEIGHT = 40;
 const SUBROW_HEIGHT = 28;
 /** Days a bar gets when it is created with a plain click (no drag) — one week. */
 const DEFAULT_BAR_DAYS = 7;
+/** How often the «now» line moves along today's column, ms. */
+const NOW_TICK_MS = 60_000;
 /** Visible slice of a month (px) below which its header label is hidden rather than squeezed. */
 const MIN_MONTH_LABEL_WIDTH = 24;
 
@@ -380,6 +383,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   private absenceKinds: KindDef[] = [];
   /** The hovered day's column and header mark (see {@link showHoverDay}). */
   private dayHover: DayHover = emptyDayHover();
+  /**
+   * The «now» lines of the current chart, one per grid overlay copy, with the day they
+   * were drawn for — moved along the day by {@link tickNow}.
+   */
+  private nowMark: { day: number; start: number; dayWidth: number; lines: HTMLElement[] } | null =
+    null;
   /** Closes the open absence kinds manager (see {@link toggleAbsenceKinds}), or `null`. */
   private closeKindsPopup: (() => void) | null = null;
   /** The drawn «Отсутствия» section, or `null` when the chart has none. */
@@ -593,6 +602,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.opened = true;
     // Dropped automatically when the view unloads (Component.register).
     this.register(this.registerHost(this));
+    this.registerInterval(window.setInterval(() => this.tickNow(), NOW_TICK_MS));
     this.rebuild();
   }
 
@@ -1643,9 +1653,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.applyLabelWidth(chart);
 
     this.dayHover = emptyDayHover();
+    this.nowMark = { day: today, start: range.start, dayWidth, lines: [] };
     this.gridEl = this.renderGridOverlay(chart, range, unit, today, timelineWidth);
     this.sprintBandEl = null;
-    this.renderTimelineHeader(chart, range, unit, today);
+    this.renderTimelineHeader(chart, range, unit);
     // One grid per section (see `styles.css`): the rows of a group are laid out inside
     // their own grid, which is what lets the section's heading stick within it. The
     // class hands the fade below the sticky band over to the headings (CSS hook only).
@@ -1762,7 +1773,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   /**
    * The decoration behind the rows, in one absolutely positioned layer spanning the
    * timeline: weekend shading, a bold line per sprint boundary, a thin one per week and
-   * month, a faint one per day (on the day scale) and the today column. One layer instead of per-row backgrounds keeps the rows plain.
+   * month, a faint one per day (on the day scale) and — unless `withNow` is off — the
+   * «now» line. One layer instead of per-row backgrounds keeps the rows plain.
    */
   private renderGridOverlay(
     chart: HTMLElement,
@@ -1770,6 +1782,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     unit: "day" | "week",
     today: number,
     timelineWidth: number,
+    withNow = true,
   ): HTMLElement {
     const overlay = chart.createDiv({ cls: "axonite-projects-gantt-grid" });
     overlay.style.width = `${timelineWidth}px`;
@@ -1818,19 +1831,46 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         line.style.left = x(range.start + offset);
       }
     }
-    if (today >= range.start && today < range.end) {
-      const line = overlay.createDiv({ cls: "axonite-projects-gantt-today" });
-      line.style.left = x(today);
-      line.style.width = `${dayWidth}px`;
+    if (withNow && today >= range.start && today < range.end) {
+      this.addNowLine(overlay.createDiv({ cls: "axonite-projects-gantt-today" }));
     }
     return overlay;
+  }
+
+  /** Registers a «now» line of the current chart and puts it at the current time. */
+  private addNowLine(line: HTMLElement): void {
+    if (this.nowMark === null) return;
+    this.nowMark.lines.push(line);
+    this.placeNowLine(line, this.nowMark);
+  }
+
+  /** Puts a «now» line at the current time within today's column. */
+  private placeNowLine(
+    line: HTMLElement,
+    mark: { day: number; start: number; dayWidth: number },
+  ): void {
+    const offset = mark.day - mark.start + dayFraction();
+    line.style.left = `calc(${offset * mark.dayWidth}px - var(--axonite-gantt-now-w) / 2)`;
+  }
+
+  /**
+   * Moves the «now» lines along today's column; past midnight the chart is redrawn
+   * instead, since the range and the line's column change.
+   */
+  private tickNow(): void {
+    const mark = this.nowMark;
+    if (mark === null) return;
+    if (todayDayIndex() !== mark.day) {
+      this.refresh();
+      return;
+    }
+    for (const line of mark.lines) this.placeNowLine(line, mark);
   }
 
   /**
    * Marks the day under the pointer across the whole chart: a column over every row
    * (in each grid overlay) and its day in the header — the day's own cell on the day
-   * scale, a pill with its date on the week-based ones (where a cell is a week), like
-   * today's. Only over the timeline: the names column and outside the range clear it.
+   * scale, a pill with its date on the week-based ones (where a cell is a week). Only over the timeline: the names column and outside the range clear it.
    */
   private showHoverDay(event: PointerEvent | null): void {
     const hover = this.dayHover;
@@ -1861,7 +1901,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const cell = hover.cells.get(day);
     if (cell) {
       cell.addClass("is-hover-day");
-    } else if (hover.units && day !== todayDayIndex()) {
+    } else if (hover.units) {
       const pill = hover.units.createDiv({
         cls: "axonite-projects-gantt-header-hover",
         text: dayOfMonth(day),
@@ -1874,14 +1914,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   /**
    * The sticky header, in its own one-row grid above the sections: a corner cell over
    * the label column (project switcher and «+», see {@link renderCorner}), then two rows over the timeline — months on top, days or weeks
-   * (per the scale) below. Today's cell in the bottom row is marked.
+   * (per the scale) below. Today is not marked here: the «now» line runs up to the
+   * bottom row (see {@link renderSprintsSection}).
    */
-  private renderTimelineHeader(
-    chart: HTMLElement,
-    range: GanttRange,
-    unit: "day" | "week",
-    today: number,
-  ): void {
+  private renderTimelineHeader(chart: HTMLElement, range: GanttRange, unit: "day" | "week"): void {
     const head = chart.createDiv({ cls: "axonite-projects-gantt-head" });
     this.renderCorner(head.createDiv({ cls: "axonite-projects-gantt-corner" }));
     const header = head.createDiv({ cls: "axonite-projects-gantt-header" });
@@ -1902,18 +1938,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       cell.prepend(createSpan({ cls: "axonite-projects-gantt-weekday", text: weekdayShort(day) }));
       this.dayHover.cells.set(day, cell);
       if (isWeekend(day)) cell.addClass("is-weekend");
-      if (day === today) cell.addClass("is-today");
     }
-    // On the week-based scales a cell spans seven days, so marking it would read as
-    // "today is Monday the 31st"; a pill with today's date over its own column instead.
     this.dayHover.units = units;
-    if (unit !== "day" && today >= range.start && today < range.end) {
-      const pill = units.createDiv({
-        cls: "axonite-projects-gantt-header-today",
-        text: dayOfMonth(today),
-      });
-      pill.style.left = `calc(${today - range.start + 0.5} * var(--axonite-gantt-day))`;
-    }
   }
 
   /**
@@ -1936,9 +1962,14 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     if (this.teams.length + this.periodTracks.length === 0) return;
     const section = chart.createDiv({ cls: "axonite-projects-gantt-section is-sprints" });
     // The section is pinned under the header and opaque, so it hides the chart's grid
-    // overlay — it carries its own copy.
-    this.renderGridOverlay(section, range, unit, today, timelineWidth);
+    // overlay — it carries its own copy. Its «now» line runs over the cells instead (they
+    // are opaque and edge to edge), from the day ruler down, see `styles.css`.
+    this.renderGridOverlay(section, range, unit, today, timelineWidth, false);
     this.renderSprintRows(section, range);
+    if (today >= range.start && today < range.end) {
+      const layer = section.createDiv({ cls: "axonite-projects-gantt-now-layer" });
+      this.addNowLine(layer.createDiv({ cls: "axonite-projects-gantt-today is-pinned" }));
+    }
     // The priority headings hang under the pinned section — they follow its height
     // through `--axonite-gantt-sprints`.
     this.sprintsObserver = new ResizeObserver(() => {

@@ -32,6 +32,14 @@ export function todayDayIndex(now: Date = new Date()): number {
   return Math.round(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86_400_000);
 }
 
+/** How far into its local calendar day `now` is, from 0 (midnight) to just under 1. */
+export function dayFraction(now: Date = new Date()): number {
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  // Measured against the day's own length, so a DST day still ends at 1.
+  return (now.getTime() - midnight.getTime()) / (next.getTime() - midnight.getTime());
+}
+
 /** `DD.MM` of a day index — the short form the bars carry. */
 export function formatShortDay(index: number): string {
   const date = new Date(index * 86_400_000);
