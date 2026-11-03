@@ -1476,7 +1476,7 @@
 .axonite-projects-gantt-frame::after {
   content: "";
   position: absolute;
-  z-index: 6;
+  z-index: 7;
   pointer-events: none;
 }
 
@@ -1524,8 +1524,10 @@
   /* Ширина ступени вложенности в колонке названий: место шеврона и иконки критичности
      строки верхнего уровня, чтобы иконки статуса подстрима и стрима стояли друг под другом. */
   --axonite-gantt-indent: calc(2 * (var(--icon-s) + var(--size-4-1)));
-  /* Высота «колбаски»: от неё отсчитывается и её `top`, и подложка под ней. */
+  /* Высота «колбаски»: от неё отсчитывается и её `top`, и подложка под ней. Две толщины:
+     обычная — у стримов, узкая — в компактных строках (подстримы, отсутствия). */
   --axonite-gantt-bar-h: 22px;
+  --axonite-gantt-subbar-h: 18px;
   position: relative;
   width: max-content;
   min-width: 100%;
@@ -1541,12 +1543,13 @@
 }
 
 /*
- * Секции стримов: строка подстрима ниже строки стрима. Минимум сетки — высота
- * подстрима (ниже минимума строку не сделать), а высоту каждой строки задают её ячейки:
- * у подстрима (`is-child`) переменная высоты переопределена, и от неё же считается
- * `top` «колбаски».
+ * Две высоты строк: обычная (стрим) и компактная (подстрим, сотрудник в «Отсутствиях»).
+ * Минимум сетки таких секций — компактная высота (ниже минимума строку не сделать), а
+ * высоту каждой строки задают её ячейки: у компактной (`is-child`, `is-person`)
+ * переменные высоты строки и «колбаски» переопределены, от них же считается `top`.
  */
-.axonite-projects-gantt-section.is-streams {
+.axonite-projects-gantt-section.is-streams,
+.axonite-projects-gantt-section.is-absences {
   --axonite-gantt-row-min: var(--axonite-gantt-subrow);
 }
 
@@ -1556,8 +1559,44 @@
 }
 
 .axonite-projects-gantt-label.is-child,
-.axonite-projects-gantt-track.is-child {
+.axonite-projects-gantt-track.is-child,
+.axonite-projects-gantt-label.is-person,
+.axonite-projects-gantt-track.is-person {
   --axonite-gantt-row: var(--axonite-gantt-subrow);
+  --axonite-gantt-bar-h: var(--axonite-gantt-subbar-h);
+}
+
+/* Название в компактной строке — шрифтом закреплённых строк сверху (спринты, шкалы,
+   дежурства, `.is-team`). */
+.axonite-projects-gantt-label.is-child,
+.axonite-projects-gantt-label.is-person {
+  font-size: var(--font-ui-small);
+}
+
+/* Название подстрима — тёмно-серое: тише стрима, но темнее ответственного (`--text-faint`). */
+.axonite-projects-gantt-label.is-child .axonite-projects-streams-title-text {
+  color: var(--text-muted);
+}
+
+/* Иконка статуса подстрима полупрозрачная — меньше пестроты в группе; у строки под
+   курсором она в полную силу, раз её можно нажать. */
+.axonite-projects-gantt-label.is-child .axonite-projects-streams-status-icon {
+  opacity: 0.5;
+}
+
+.axonite-projects-gantt-label.is-child.is-hovered .axonite-projects-streams-status-icon {
+  opacity: 1;
+}
+
+/* Название с ответственным ужато плотнее, чтобы две строки уместились в высоту
+   компактной строки, не раздвигая её; поле ввода — по высоте строки. */
+.axonite-projects-gantt-label.is-child .axonite-projects-streams-name {
+  line-height: 1.1;
+}
+
+.axonite-projects-gantt-label.is-child .axonite-projects-gantt-draft-input {
+  height: calc(var(--axonite-gantt-row) - 4px);
+  font-size: var(--font-ui-small);
 }
 
 /*
@@ -1579,7 +1618,7 @@
 .axonite-projects-gantt-head {
   position: sticky;
   top: 0;
-  z-index: 4;
+  z-index: 5;
 }
 
 /*
@@ -1837,7 +1876,7 @@
 .axonite-projects-gantt-section.is-sprints {
   position: sticky;
   top: var(--axonite-gantt-head);
-  z-index: 4;
+  z-index: 5;
   background-color: var(--background-primary);
 }
 
@@ -1949,7 +1988,7 @@
 
 /*
  * Секция «Отсутствия» — под спринтами, над стримами: заголовок со сворачиванием (тот
- * же, что у групп критичности) и строка на сотрудника, обычной высоты. Отсутствие —
+ * же, что у групп критичности) и строка на сотрудника, компактная, как у подстрима. Отсутствие —
  * та же колбаска, что у стрима (`.axonite-projects-gantt-bar.is-absence`), в цвете
  * своего типа, с подписью типа (даты — только во всплывающей подсказке); перетаскивается и тянется за края так же.
  */
@@ -1993,7 +2032,7 @@
   grid-column: 1 / -1;
   position: sticky;
   top: calc(var(--axonite-gantt-head) + var(--axonite-gantt-sprints, 0px));
-  z-index: 3;
+  z-index: 4;
   display: flex;
   align-self: start;
   align-items: center;
@@ -2071,14 +2110,15 @@
 }
 
 /*
- * Колонка названий: липкая по горизонтали, поверх подложки и дорожек. Строка выглядит
+ * Колонка названий: липкая по горизонтали, поверх подложки и дорожек — и дорожки,
+ * поднятой ради порта связи (`z-index: 2`). Строка выглядит
  * как строка таблицы стримов — полоска вида слева (inset box-shadow из JS), иконки
  * приоритета и статуса, обрезаемое название; клик открывает заметку.
  */
 .axonite-projects-gantt-label {
   position: sticky;
   left: 0;
-  z-index: 2;
+  z-index: 3;
   display: flex;
   align-items: center;
   box-sizing: border-box;
@@ -2320,7 +2360,7 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  z-index: 5;
+  z-index: 6;
   width: 8px;
   cursor: col-resize;
   touch-action: none;
@@ -2674,7 +2714,8 @@
 }
 
 /* Видимый порт — поверх стрелок: слой стрелок лежит над дорожками, и порт (внутри
-   дорожки) поднимается над ним вместе со своей дорожкой. Только по классам из JS, без
+   дорожки) поднимается над ним вместе со своей дорожкой — но не выше колонки названий
+   (`z-index: 3`), иначе колбаска под ней вылезала бы поверх. Только по классам из JS, без
    `:hover`: смена слоёв под курсором от его же наведения заставляет курсор мигать. */
 .axonite-projects-gantt-track:has(
   > .axonite-projects-gantt-port.is-out:is(.is-link-hot, .is-dragging)

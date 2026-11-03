@@ -138,8 +138,11 @@ function readProject(raw: unknown): string {
 
 /** Height of one stream row, in pixels (the bar is centered inside it). */
 const ROW_HEIGHT = 40;
-/** Height of a substream row, in pixels — lower than a stream's, so a group reads as one. */
-const SUBROW_HEIGHT = 32;
+/**
+ * Height of a compact row, in pixels — a substream's or a person's in the absences
+ * section: lower than a stream's, with a thinner bar, so a group reads as one.
+ */
+const SUBROW_HEIGHT = 28;
 /** Days a bar gets when it is created with a plain click (no drag) — one week. */
 const DEFAULT_BAR_DAYS = 7;
 /** Visible slice of a month (px) below which its header label is hidden rather than squeezed. */
