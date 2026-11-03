@@ -111,6 +111,12 @@ export interface StreamFrontmatter {
    * shape; empty when absent. Resolved by the repository (see `Stream.dependsOnPaths`).
    */
   dependsOn: string[];
+  /**
+   * Who is responsible for the stream, as the raw **linkpath** of the `owner`
+   * frontmatter wikilink to a person note of the project (see `parent`). Absent when
+   * nobody is. Resolved by the repository (see `Stream.ownerPath`).
+   */
+  owner?: string;
 }
 
 /** A parsed project together with the streams attached to it. */
@@ -156,6 +162,11 @@ export interface Stream extends StreamFrontmatter {
    * them for the user to fix by hand.
    */
   danglingDependsOn: string[];
+  /**
+   * Vault path of the person note the `owner` link resolves to — a person of the same
+   * project — or `null`. Filled by the repository.
+   */
+  ownerPath: string | null;
 }
 
 /** The full hierarchy returned by the repository. */
@@ -382,6 +393,7 @@ export function parseStreamFrontmatter(fm: RawFrontmatter | undefined): StreamFr
   const project = projectRaw ? resolveNoteRef(projectRaw) : undefined;
   const created = asTrimmedString(fm.created);
   const updated = asTrimmedString(fm.updated);
+  const owner = asTrimmedString(fm.owner);
 
   if (!title || !project || !isStreamStatus(fm.status) || !created || !updated) {
     return null;
@@ -400,6 +412,7 @@ export function parseStreamFrontmatter(fm: RawFrontmatter | undefined): StreamFr
     end: asIsoDate(fm.end),
     parent: parseParent(fm.parent),
     dependsOn: parseDependsOn(fm.depends_on),
+    owner: owner === undefined ? undefined : linkpathOf(owner) || undefined,
   };
 }
 

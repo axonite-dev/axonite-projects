@@ -777,6 +777,29 @@
   text-overflow: ellipsis;
 }
 
+/* Название с ответственным под ним: столбец на месте названия. Межстрочный интервал
+   ужат, чтобы две строки уместились в строку Ганта, не раздвигая её. */
+.axonite-projects-streams-name {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.15;
+}
+
+.axonite-projects-streams-name > .axonite-projects-streams-title-text {
+  flex: none;
+}
+
+/* Ответственный — мелким бледным шрифтом под названием. */
+.axonite-projects-streams-owner {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
 /* Title cell: the priority and status icons sit inline before the name. */
 .axonite-projects-streams-priority-icon,
 .axonite-projects-streams-status-icon {
@@ -1514,7 +1537,27 @@
 .axonite-projects-gantt-section {
   display: grid;
   grid-template-columns: var(--axonite-gantt-label) var(--axonite-gantt-timeline);
-  grid-auto-rows: minmax(var(--axonite-gantt-row), auto);
+  grid-auto-rows: minmax(var(--axonite-gantt-row-min, var(--axonite-gantt-row)), auto);
+}
+
+/*
+ * Секции стримов: строка подстрима ниже строки стрима. Минимум сетки — высота
+ * подстрима (ниже минимума строку не сделать), а высоту каждой строки задают её ячейки:
+ * у подстрима (`is-child`) переменная высоты переопределена, и от неё же считается
+ * `top` «колбаски».
+ */
+.axonite-projects-gantt-section.is-streams {
+  --axonite-gantt-row-min: var(--axonite-gantt-subrow);
+}
+
+.axonite-projects-gantt-section.is-streams > .axonite-projects-gantt-label,
+.axonite-projects-gantt-section.is-streams > .axonite-projects-gantt-track {
+  min-height: var(--axonite-gantt-row);
+}
+
+.axonite-projects-gantt-label.is-child,
+.axonite-projects-gantt-track.is-child {
+  --axonite-gantt-row: var(--axonite-gantt-subrow);
 }
 
 /*
@@ -2085,40 +2128,13 @@
 }
 
 /*
- * Ступень вложенности подстрима: пустая колонка шириной `--axonite-gantt-indent` с
- * рельсом от родителя — под центром его шеврона. Именно элемент, а не паддинг ячейки: полоска вида рисуется
- * inline-стилем `box-shadow: inset 5px` из JS и привязана к краю ячейки, сдвинуть её
- * паддингом нельзя — дорожка просто встаёт справа от неё. У последнего ребёнка ствол
- * обрывается на колене, у остальных идёт насквозь к следующему.
+ * Ступень вложенности подстрима: пустая колонка шириной `--axonite-gantt-indent`.
+ * Именно элемент, а не паддинг ячейки: полоска вида рисуется inline-стилем
+ * `box-shadow: inset 5px` из JS и привязана к краю ячейки, сдвинуть её паддингом
+ * нельзя — дорожка просто встаёт справа от неё.
  */
 .axonite-projects-gantt-lane {
-  position: relative;
   flex: 0 0 var(--axonite-gantt-indent);
-  align-self: stretch;
-}
-
-.axonite-projects-gantt-lane::before {
-  content: "";
-  position: absolute;
-  left: calc(var(--icon-s) / 2);
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  background-color: var(--background-modifier-border);
-}
-
-.axonite-projects-gantt-lane.is-last::before {
-  bottom: 50%;
-}
-
-.axonite-projects-gantt-lane::after {
-  content: "";
-  position: absolute;
-  left: calc(var(--icon-s) / 2);
-  right: var(--size-4-1);
-  top: 50%;
-  height: 1px;
-  background-color: var(--background-modifier-border);
 }
 
 /* Шеврон строки — тот же элемент управления, что у заголовка группы (и тот же поворот
@@ -2463,7 +2479,8 @@
 
 /*
  * Конверт развёрнутого родителя: полупрозрачный блок цвета его статуса, свисающий с
- * «колбаски» на строки детей (`--axonite-gantt-envelope-rows` из JS), с той же плотной
+ * «колбаски» на строки детей (их число — `--axonite-gantt-envelope-rows` из JS, высота
+ * каждой — `--axonite-gantt-subrow`), с той же плотной
  * левой кромкой на всю высоту. Сама «колбаска» остаётся сверху обычной непрозрачной
  * шапкой — за неё тянут, у неё ручки; конверт событий не ловит, чтобы не перекрывать
  * дорожки детей (там протяжкой ставят сроки). Лежит в дорожке родителя перед
@@ -2475,7 +2492,7 @@
   /* Ровно до низа строки последнего ребёнка: нижняя кромка конверта совпадает с
      разделителем группы, а не добавляет к нему вторую линию. */
   height: calc(
-    (var(--axonite-gantt-envelope-rows, 0) + 1) * var(--axonite-gantt-row) -
+    var(--axonite-gantt-row) + var(--axonite-gantt-envelope-rows, 0) * var(--axonite-gantt-subrow) -
       (var(--axonite-gantt-row) - var(--axonite-gantt-bar-h)) / 2
   );
   border-bottom-left-radius: 0;

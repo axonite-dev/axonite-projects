@@ -137,7 +137,9 @@ function readProject(raw: unknown): string {
 }
 
 /** Height of one stream row, in pixels (the bar is centered inside it). */
-const ROW_HEIGHT = 36;
+const ROW_HEIGHT = 40;
+/** Height of a substream row, in pixels — lower than a stream's, so a group reads as one. */
+const SUBROW_HEIGHT = 32;
 /** Days a bar gets when it is created with a plain click (no drag) — one week. */
 const DEFAULT_BAR_DAYS = 7;
 /** Visible slice of a month (px) below which its header label is hidden rather than squeezed. */
@@ -266,8 +268,6 @@ interface GanttDraft {
   label: HTMLElement;
   track: HTMLElement;
   input: HTMLInputElement;
-  /** Lane of the child that was last before the draft, its elbow lifted; restored on cancel. */
-  prevLastLane: HTMLElement | null;
   /** Cells whose row separator the draft faded (they are inside the group now); restored on cancel. */
   fadedCells: HTMLElement[];
   /** Path of the created note while `awaiting`. */
@@ -1150,7 +1150,6 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const track = document.createElement("div");
     track.addClass("axonite-projects-gantt-track", "is-draft");
     let input: HTMLInputElement;
-    let prevLastLane: HTMLElement | null = null;
     let fadedCells: HTMLElement[] = [];
 
     if (parentPath === null) {
@@ -1187,15 +1186,14 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       // drop on a sibling would; without a path the cell would read as the unnest zone.
       label.dataset.path = parentPath;
       if (parentRow) label.style.boxShadow = `inset 5px 0 0 0 ${parentRow.kindColor}`;
-      label.createSpan({ cls: "axonite-projects-gantt-lane is-last" });
+      label.addClass("is-child");
+      track.addClass("is-child");
+      label.createSpan({ cls: "axonite-projects-gantt-lane" });
       input = label.createEl("input", { cls: "axonite-projects-gantt-draft-input" });
       input.placeholder = "Название подстрима";
 
-      // The draft is the last child now: the elbow moves down to it, and the row above
-      // it — the previous last child, or a parent that had no children yet — is inside
-      // the group, so its separator fades.
-      prevLastLane = last?.label.querySelector<HTMLElement>(".axonite-projects-gantt-lane") ?? null;
-      prevLastLane?.removeClass("is-last");
+      // The draft is the last child now: the row above it — the previous last child, or
+      // a parent that had no children yet — is inside the group, so its separator fades.
       fadedCells = [anchor.label, anchor.track].filter((cell) => !cell.hasClass("is-group-inner"));
       for (const cell of fadedCells) cell.addClass("is-group-inner");
       section.insertBefore(label, anchor.track.nextSibling);
@@ -1234,7 +1232,6 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       label,
       track,
       input,
-      prevLastLane,
       fadedCells,
       awaitingPath: null,
       timer: null,
@@ -1299,12 +1296,11 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.flushRefresh();
   }
 
-  /** Takes the draft's row out of the grid, giving the previous last child its elbow back. */
+  /** Takes the draft's row out of the grid, giving the rows above it their separators back. */
   private removeDraftDom(draft: GanttDraft): void {
     if (draft.timer !== null) window.clearTimeout(draft.timer);
     draft.label.remove();
     draft.track.remove();
-    draft.prevLastLane?.addClass("is-last");
     for (const cell of draft.fadedCells) cell.removeClass("is-group-inner");
     if (draft.parentPath !== null) this.layoutEnvelope(draft.parentPath);
   }
@@ -1338,7 +1334,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       return;
     }
     const els = this.rowEls.get(row.path);
-    const titleSpan = els?.label.querySelector<HTMLElement>(".axonite-projects-streams-title-text");
+    const titleSpan = els?.label.querySelector<HTMLElement>(".axonite-projects-streams-name");
     if (!els || !titleSpan) return;
     const label = els.label;
     label.addClass("is-renaming");
@@ -1639,6 +1635,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const chart = scroll.createDiv({ cls: "axonite-projects-gantt" });
     chart.style.setProperty("--axonite-gantt-day", `${dayWidth}px`);
     chart.style.setProperty("--axonite-gantt-row", `${ROW_HEIGHT}px`);
+    chart.style.setProperty("--axonite-gantt-subrow", `${SUBROW_HEIGHT}px`);
     chart.style.setProperty("--axonite-gantt-timeline", `${timelineWidth}px`);
     this.applyLabelWidth(chart);
 
@@ -1658,7 +1655,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     if (grouped) {
       const folded = this.foldedSections();
       for (const group of groupGanttTreeByPriority(visible, this.tree, foldedParents)) {
-        const section = chart.createDiv({ cls: "axonite-projects-gantt-section" });
+        const section = chart.createDiv({ cls: "axonite-projects-gantt-section is-streams" });
         const closed = folded.has(group.priority);
         const { header, caption } = this.renderGroupHeader(section, group.priority, closed);
         this.sectionEls.set(group.priority, {
@@ -1674,7 +1671,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         for (const node of group.nodes) this.renderRow(section, node, range, dayWidth, now);
       }
     } else {
-      const section = chart.createDiv({ cls: "axonite-projects-gantt-section" });
+      const section = chart.createDiv({ cls: "axonite-projects-gantt-section is-streams" });
       for (const node of flattenGanttTree(visible, this.tree, foldedParents)) {
         this.renderRow(section, node, range, dayWidth, now);
       }
@@ -3002,8 +2999,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     // the status icons of a subtree line up.
     const isSubstream = this.tree.parentOf.has(row.path);
     if (node.depth > 0) {
-      const lane = label.createSpan({ cls: "axonite-projects-gantt-lane" });
-      lane.toggleClass("is-last", node.lastChild);
+      label.createSpan({ cls: "axonite-projects-gantt-lane" });
     }
     const isParent = this.tree.childrenOf.has(row.path);
     if (!isSubstream) {
@@ -3044,7 +3040,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     // can be off-screen while the name cell — sticky — is not.
     const warn = isParent ? label.createSpan({ cls: "axonite-projects-gantt-warn" }) : null;
     if (warn) setIcon(warn, "triangle-alert");
-    const title = label.createSpan({ cls: "axonite-projects-streams-title-text", text: row.title });
+    // The owner, when there is one, goes under the title in small grey type.
+    const name = label.createDiv({ cls: "axonite-projects-streams-name" });
+    const title = name.createSpan({ cls: "axonite-projects-streams-title-text", text: row.title });
+    if (row.owner) name.createSpan({ cls: "axonite-projects-streams-owner", text: row.owner });
     // «+ подстрим» right of the title, shown on hover (see `styles.css`) — on a
     // top-level stream only: nesting is one level deep, a substream has no substreams.
     if (!isSubstream) {
@@ -3080,9 +3079,9 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     });
 
     const track = section.createDiv({ cls: "axonite-projects-gantt-track" });
-    // A styling hook for a child's track; the levels are told apart by the parent's
-    // envelope, not by the bar itself, so nothing uses it today.
+    // A substream's row — name cell and track alike — is lower than a stream's (CSS).
     track.toggleClass("is-child", node.depth > 0);
+    label.toggleClass("is-child", node.depth > 0);
     track.dataset.path = row.path;
     track.toggleClass("is-group-inner", inGroup);
     this.rowEls.set(row.path, {
@@ -3178,6 +3177,50 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         tintMenuIcon(item, STREAM_PRIORITY_COLORS[priority]);
       });
     }
+  }
+
+  /**
+   * The project's persons as a pick list for the stream's owner, the current one
+   * ticked, «Без ответственного» first; «Новый сотрудник…» at the end creates the
+   * person first.
+   */
+  private fillOwnerMenu(menu: Menu, row: StreamRow): void {
+    menu.addItem((item) =>
+      item
+        .setTitle("Без ответственного")
+        .setIcon("user-x")
+        .setChecked(row.owner === null)
+        .onClick(() => this.setOwner(row, null)),
+    );
+    for (const person of this.persons) {
+      menu.addItem((item) =>
+        item
+          .setTitle(person.title)
+          .setIcon("user")
+          .setChecked(person.path === row.ownerPath)
+          .onClick(() => this.setOwner(row, person.path)),
+      );
+    }
+    menu.addSeparator();
+    menu.addItem((item) =>
+      item
+        .setTitle("Новый сотрудник…")
+        .setIcon("user-plus")
+        .onClick(async () => {
+          const person = await this.addPerson(this.projectFolder);
+          if (person) this.setOwner(row, person.path);
+        }),
+    );
+  }
+
+  /** Writes the stream's `owner` (or clears it); the redraw shows it under the title. */
+  private setOwner(row: StreamRow, personPath: string | null): void {
+    // An owner naming nobody of the project (`ownerPath` null) is still cleared.
+    if (personPath === row.ownerPath && (personPath !== null || row.owner === null)) return;
+    void this.repository.setStreamOwner(row.path, personPath).catch((error: unknown) => {
+      console.error("Axonite Projects: не удалось назначить ответственного", error);
+      new Notice("Axonite Projects: не удалось назначить ответственного. Подробности в консоли.");
+    });
   }
 
   /**
@@ -4257,6 +4300,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         this.fillPriorityMenu(submenu, row);
       });
     }
+    menu.addItem((item) => {
+      item.setTitle("Ответственный").setIcon("user");
+      const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
+      submenu.setUseNativeMenu(false);
+      this.fillOwnerMenu(submenu, row);
+    });
     menu.addSeparator();
     menu.addItem((item) => this.buildDependsOnItem(item, menu, row));
     menu.addItem((item) => this.buildParentItem(item, menu, row));
@@ -4449,7 +4498,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.projectFolder = project.folder;
     this.persons = project.persons;
     this.absenceKinds = project.absenceKinds;
-    return project.streams.map((stream) => streamToRow(stream, project.kinds));
+    return project.streams.map((stream) => streamToRow(stream, project.kinds, project.persons));
   }
 
   private renderHint(parent: HTMLElement, text: string): void {

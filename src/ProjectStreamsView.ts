@@ -279,7 +279,9 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
     // Nested streams live on the Gantt (and in the report); the table lists roots only,
     // by the same one-level rule the chart applies — a stream somebody points at stays a
     // root, so the two never disagree about who is a child.
-    const rows = project.streams.map((stream) => streamToRow(stream, project.kinds));
+    const rows = project.streams.map((stream) =>
+      streamToRow(stream, project.kinds, project.persons),
+    );
     const { parentOf } = buildGanttTree(rows);
     return { rows: rows.filter((row) => !parentOf.has(row.path)) };
   }

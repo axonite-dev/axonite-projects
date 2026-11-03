@@ -1,4 +1,5 @@
-import { KindDef, LogEntry, Stream } from "@/model";
+import { KindDef, LogEntry, noteBasename, Stream } from "@/model";
+import type { Person } from "@/persons";
 import {
   resolveKindColor,
   STREAM_PRIORITIES,
@@ -61,6 +62,13 @@ export interface StreamRow {
    * the project does not declare keeps the raw key here (so a typo is visible).
    */
   kindLabel: string | null;
+  /** Vault path of the stream's owner (a person of the project), or `null`. */
+  ownerPath: string | null;
+  /**
+   * The owner's name shown under the title: the person's title, or the link's
+   * basename when `owner` names no person of the project; `null` when nobody owns it.
+   */
+  owner: string | null;
 }
 
 /**
@@ -176,11 +184,19 @@ export function sanitizeStreamsViewState(raw: unknown): StreamsViewState {
 /**
  * Flattens a model {@link Stream} into a {@link StreamRow}, resolving its `kind`
  * key against `kinds` (the parent project's declared kinds) into a stripe color
- * and label. A stream with no kind, or one the project does not declare, gets a
- * grey stripe; an undeclared key is still surfaced as the tooltip label.
+ * and label, and its owner against `persons` (the project's persons) into a name.
+ * A stream with no kind, or one the project does not declare, gets a grey stripe;
+ * an undeclared key is still surfaced as the tooltip label.
  */
-export function streamToRow(stream: Stream, kinds: KindDef[] = []): StreamRow {
+export function streamToRow(
+  stream: Stream,
+  kinds: KindDef[] = [],
+  persons: readonly Person[] = [],
+): StreamRow {
   const def = stream.kind ? kinds.find((k) => k.key === stream.kind) : undefined;
+  const owner = stream.ownerPath
+    ? persons.find((person) => person.path === stream.ownerPath)
+    : undefined;
   return {
     status: stream.status,
     priority: stream.priority,
@@ -196,6 +212,8 @@ export function streamToRow(stream: Stream, kinds: KindDef[] = []): StreamRow {
     danglingDependsOn: [...stream.danglingDependsOn],
     kindColor: resolveKindColor(def?.color),
     kindLabel: def ? def.label || null : (stream.kind ?? null),
+    ownerPath: owner?.path ?? null,
+    owner: owner?.title ?? (stream.owner ? noteBasename(stream.owner) : null),
   };
 }
 

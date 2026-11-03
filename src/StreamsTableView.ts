@@ -68,7 +68,10 @@ export function renderStreamsTable(
     setIcon(icon, STREAM_STATUS_ICONS[row.status]);
     icon.style.color = STREAM_STATUS_COLORS[row.status];
     icon.setAttribute("aria-label", STREAM_STATUS_LABELS[row.status]);
-    titleTd.createSpan({ cls: "axonite-projects-streams-title-text", text: row.title });
+    // The owner, when there is one, goes under the title in small grey type.
+    const name = titleTd.createDiv({ cls: "axonite-projects-streams-name" });
+    name.createSpan({ cls: "axonite-projects-streams-title-text", text: row.title });
+    if (row.owner) name.createSpan({ cls: "axonite-projects-streams-owner", text: row.owner });
 
     // Stale marker: the stream has not changed for longer than its priority
     // allows. Drawn in CSS as a Mail-style dot at the row's right edge (the row

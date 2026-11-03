@@ -417,6 +417,7 @@ export class ProjectsRepository {
       this.resolveStreamLinks(project);
       this.resolveTeamMembers(project);
       this.resolvePeriodPersons(project);
+      this.resolveStreamOwners(project);
     }
 
     return { projects, orphanStreams };
@@ -931,6 +932,23 @@ export class ProjectsRepository {
   }
 
   /**
+   * Writes a stream's `owner:` — a wikilink to the person note at `personPath` — or
+   * removes the field when `personPath` is `null`. Like the parent, a plain
+   * frontmatter write with no change-log entry or `updated` bump.
+   */
+  async setStreamOwner(path: string, personPath: string | null): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return;
+    const person = personPath === null ? null : this.app.vault.getAbstractFileByPath(personPath);
+    const link =
+      person instanceof TFile ? `[[${this.app.metadataCache.fileToLinktext(person, path)}]]` : null;
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      if (link === null) delete fm.owner;
+      else fm.owner = link;
+    });
+  }
+
+  /**
    * The wikilink a note at `sourcePath` stores to point at the stream note `target`:
    * the shortest link text Obsidian resolves to it unambiguously from there (so two
    * streams sharing a basename get path-qualified links), aliased with the stream's
@@ -1235,6 +1253,16 @@ export class ProjectsRepository {
     }
   }
 
+  /** Resolves every stream's `owner` link from the stream note to a person of the same project. */
+  private resolveStreamOwners(project: Project): void {
+    const personPaths = new Set(project.persons.map((person) => person.path));
+    for (const stream of project.streams) {
+      if (!stream.owner) continue;
+      const target = this.app.metadataCache.getFirstLinkpathDest(stream.owner, stream.path);
+      stream.ownerPath = target && personPaths.has(target.path) ? target.path : null;
+    }
+  }
+
   private readProject(file: TFile, folder: string): Project | null {
     const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
     const parsed = parseProjectFrontmatter(fm, folder);
@@ -1266,6 +1294,7 @@ export class ProjectsRepository {
       parentPath: null,
       dependsOnPaths: [],
       danglingDependsOn: [],
+      ownerPath: null,
     };
   }
 
