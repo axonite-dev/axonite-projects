@@ -1464,6 +1464,7 @@
  */
 .axonite-projects-gantt-frame {
   --axonite-gantt-fade: 12px;
+  --axonite-gantt-fade-in: 120ms;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1478,6 +1479,25 @@
   position: absolute;
   z-index: 7;
   pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--axonite-gantt-fade-in) ease;
+}
+
+/*
+ * Фейд — знак того, что за краем что-то скрыто, поэтому каждый виден, только пока
+ * прокрутка действительно что-то за ним прячет: классы `is-clipped-*` на рамке ставит
+ * JS по положению прокрутки (`ProjectGanttView.updateFades`). Верхний — под шапкой,
+ * приколотыми спринтами или прилипшим заголовком группы (у того свой `is-stuck`),
+ * левый — за колонкой названий, правый и нижний — у краёв видимой области.
+ */
+.axonite-projects-gantt-frame.is-clipped-right::before,
+.axonite-projects-gantt-frame.is-clipped-bottom::after,
+.axonite-projects-gantt-frame.is-clipped-left .axonite-projects-gantt-corner::before,
+.axonite-projects-gantt-frame.is-clipped-left .axonite-projects-gantt-label::before,
+.axonite-projects-gantt-frame.is-clipped-top .axonite-projects-gantt-corner::after,
+.axonite-projects-gantt-frame.is-clipped-top .axonite-projects-gantt-header::after,
+.axonite-projects-gantt-frame.is-clipped-top .axonite-projects-gantt-section.is-sprints::after {
+  opacity: 1;
 }
 
 .axonite-projects-gantt-frame::before {
@@ -1558,6 +1578,13 @@
 .axonite-projects-gantt-section.is-streams > .axonite-projects-gantt-label,
 .axonite-projects-gantt-section.is-streams > .axonite-projects-gantt-track {
   min-height: var(--axonite-gantt-row);
+}
+
+/* Заголовок секции ниже любой строки: его ряд — первый ряд грида — задан явно, иначе
+   минимум `grid-auto-rows` растянул бы ряд до высоты строки и под заголовком
+   осталась бы щель. */
+.axonite-projects-gantt-section:has(> .axonite-projects-gantt-group) {
+  grid-template-rows: var(--axonite-gantt-group-h);
 }
 
 .axonite-projects-gantt-label.is-child,
@@ -1746,6 +1773,8 @@
   content: "";
   position: absolute;
   pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--axonite-gantt-fade-in) ease;
 }
 
 .axonite-projects-gantt-corner::before {
@@ -1914,6 +1943,8 @@
   height: 12px;
   background: linear-gradient(to bottom, var(--background-primary), transparent);
   pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--axonite-gantt-fade-in) ease;
 }
 
 /* Секция спринтов плотнее остальных: строки на треть ниже, шрифт мельче. Переменная
@@ -2057,7 +2088,7 @@
   align-self: start;
   align-items: center;
   box-sizing: border-box;
-  height: var(--axonite-gantt-row);
+  height: var(--axonite-gantt-group-h);
   background-color: var(--background-secondary);
   border-bottom: 1px solid var(--background-modifier-border);
   cursor: pointer;
@@ -2095,8 +2126,9 @@
   transform: rotate(-90deg);
 }
 
-/* Тот же фейд, что под шапкой ленты, но от цвета заголовка группы: строки уходят под
-   него мягко, а не обрезаются линией. */
+/* Тот же фейд, что под шапкой ленты: строки уходят под заголовок мягко, а не
+   обрезаются линией. Только у прилипшего заголовка (`is-stuck`, из JS) — пока он стоит
+   на верху своей секции, под ним ничего не скрыто. */
 .axonite-projects-gantt-group::after {
   content: "";
   position: absolute;
@@ -2104,8 +2136,14 @@
   right: 0;
   bottom: -13px;
   height: 12px;
-  background: linear-gradient(to bottom, var(--background-secondary), transparent);
+  background: linear-gradient(to bottom, var(--background-primary), transparent);
   pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--axonite-gantt-fade-in) ease;
+}
+
+.axonite-projects-gantt-group.is-stuck::after {
+  opacity: 1;
 }
 
 .axonite-projects-gantt-group-caption {
@@ -2118,9 +2156,7 @@
   padding: 0 var(--size-4-2) 0 var(--size-4-3);
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
-  font-weight: var(--font-semibold);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-weight: var(--font-medium);
   white-space: nowrap;
 }
 
@@ -2170,6 +2206,8 @@
   width: 12px;
   background: linear-gradient(to right, var(--background-primary), transparent);
   pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--axonite-gantt-fade-in) ease;
 }
 
 /*

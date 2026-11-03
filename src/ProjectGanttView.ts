@@ -144,6 +144,8 @@ const ROW_HEIGHT = 40;
  * section: lower than a stream's, with a thinner bar, so a group reads as one.
  */
 const SUBROW_HEIGHT = 28;
+/** Height of a section heading («Отсутствия», a priority group), in pixels. */
+const GROUP_HEIGHT = 24;
 /** Days a bar gets when it is created with a plain click (no drag) — one week. */
 const DEFAULT_BAR_DAYS = 7;
 /** How often the «now» line moves along today's column, ms. */
@@ -399,6 +401,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   private sprintBandEl: HTMLElement | null = null;
   /** Mirrors the pinned sprints section's height into `--axonite-gantt-sprints`. */
   private sprintsObserver: ResizeObserver | null = null;
+  /** Re-checks the fades when the viewport or the chart changes size (see {@link updateFades}). */
+  private fadesObserver: ResizeObserver | null = null;
   /** Zoom, filter, grouping and names-column width — restored from (and written to) the store. */
   private state: GanttViewState = emptyGanttViewState();
   /** The drag handle on the names column's right edge (repositioned on horizontal scroll). */
@@ -612,6 +616,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.closeKindsPopup?.();
     this.sprintsObserver?.disconnect();
     this.sprintsObserver = null;
+    this.fadesObserver?.disconnect();
+    this.fadesObserver = null;
   }
 
   onResize(): void {
@@ -689,6 +695,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.registerDomEvent(this.scrollEl, "scroll", () => {
       this.layoutMonthLabels();
       this.layoutResizer();
+      this.updateFades();
     });
     this.renderChart(leftEdgeDay);
   }
@@ -968,7 +975,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const headerHeight =
       (header?.offsetHeight ?? 0) +
       (sprints?.offsetHeight ?? 0) +
-      (this.state.groupBy === "priority" ? ROW_HEIGHT : 0);
+      (this.state.groupBy === "priority" ? GROUP_HEIGHT : 0);
     const rowTop = els.label.offsetTop;
     const rowBottom = rowTop + els.label.offsetHeight;
     const viewTop = scroll.scrollTop + headerHeight;
@@ -1649,6 +1656,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     chart.style.setProperty("--axonite-gantt-day", `${dayWidth}px`);
     chart.style.setProperty("--axonite-gantt-row", `${ROW_HEIGHT}px`);
     chart.style.setProperty("--axonite-gantt-subrow", `${SUBROW_HEIGHT}px`);
+    chart.style.setProperty("--axonite-gantt-group-h", `${GROUP_HEIGHT}px`);
     chart.style.setProperty("--axonite-gantt-timeline", `${timelineWidth}px`);
     this.applyLabelWidth(chart);
 
@@ -1710,8 +1718,44 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     else scroll.scrollLeft = (leftEdgeDay - range.start) * dayWidth;
     scroll.scrollTop = top;
     this.layoutResizer();
+    // A fold, a new row or a resized leaf changes what is out of sight without a scroll.
+    this.fadesObserver?.disconnect();
+    this.fadesObserver = new ResizeObserver(() => this.updateFades());
+    this.fadesObserver.observe(scroll);
+    this.fadesObserver.observe(chart);
+    this.updateFades();
     this.applyFollowChange();
     this.applyPendingFocus();
+  }
+
+  /**
+   * Shows a fade only where something is hidden behind it (`is-clipped-*` on the frame,
+   * see `styles.css`): at the top once rows have scrolled under the header band, at the
+   * names column once the timeline has scrolled sideways, at the right and bottom
+   * edges while there is more to scroll to. A group heading draws its own top fade
+   * while it is stuck — moved off the top of its section — and then the header's is
+   * left out, so it does not lie over the heading.
+   */
+  private updateFades(): void {
+    const scroll = this.scrollEl;
+    const frame = scroll?.parentElement;
+    if (!scroll || !frame) return;
+    const { scrollTop, scrollLeft, scrollWidth, scrollHeight, clientWidth, clientHeight } = scroll;
+    let stuck = false;
+    for (const heading of Array.from(
+      scroll.querySelectorAll<HTMLElement>(".axonite-projects-gantt-group"),
+    )) {
+      const section = heading.parentElement;
+      const isStuck =
+        section !== null &&
+        heading.getBoundingClientRect().top - section.getBoundingClientRect().top > 0.5;
+      heading.toggleClass("is-stuck", isStuck);
+      stuck ||= isStuck;
+    }
+    frame.toggleClass("is-clipped-top", scrollTop > 0 && !stuck);
+    frame.toggleClass("is-clipped-left", scrollLeft > 0);
+    frame.toggleClass("is-clipped-right", scrollLeft + clientWidth < scrollWidth - 1);
+    frame.toggleClass("is-clipped-bottom", scrollTop + clientHeight < scrollHeight - 1);
   }
 
   /**
