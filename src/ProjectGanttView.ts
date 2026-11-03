@@ -2159,9 +2159,9 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const sourceLabel = INTEGRATIONS[source].title;
     const feedback = this.dutyFeedback.get(dutyCacheKey(source, schedule));
     const failed = entry?.error !== undefined;
-    el.removeClass("is-loading", "is-done", "is-error");
+    el.removeClass("is-syncing", "is-done", "is-error");
     if (feedback === "loading") {
-      el.addClass("is-loading");
+      el.addClass("is-syncing");
       setIcon(el, "loader-2");
       setTooltip(el, `${sourceLabel} · обновляю…`);
     } else if (feedback === "done" && !failed) {

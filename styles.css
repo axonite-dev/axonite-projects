@@ -2867,7 +2867,7 @@
 
 /* В покое облако видно только при наведении на строку; загрузка, галочка и ошибка видны
    всегда. `visibility`, а не `display`: название не сдвигается, когда значок появляется. */
-.axonite-projects-gantt-duty-state:not(.is-loading, .is-done, .is-error) {
+.axonite-projects-gantt-duty-state:not(.is-syncing, .is-done, .is-error) {
   visibility: hidden;
 }
 
@@ -2876,7 +2876,7 @@
   visibility: visible;
 }
 
-.axonite-projects-gantt-duty-state.is-loading svg {
+.axonite-projects-gantt-duty-state.is-syncing svg {
   animation: axonite-projects-spin 0.8s linear infinite;
 }
 
