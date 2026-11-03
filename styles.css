@@ -1557,7 +1557,7 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  background-color: color-mix(in srgb, var(--text-muted) 7%, transparent);
+  background-color: color-mix(in srgb, var(--color-red) 6%, transparent);
 }
 
 .axonite-projects-gantt-line {
@@ -1760,8 +1760,11 @@
   pointer-events: none;
 }
 
-.axonite-projects-gantt-header-cell.is-weekend {
-  color: var(--text-faint);
+/* Выходные на шкале дней — красноватые, и число, и день недели (кроме «сегодня»,
+   у которого своя плашка). */
+.axonite-projects-gantt-header-cell.is-weekend,
+.axonite-projects-gantt-header-cell.is-weekend .axonite-projects-gantt-weekday {
+  color: color-mix(in srgb, var(--color-red) 75%, var(--text-faint));
 }
 
 /* День недели на шкале дней: мелкий и бледный, перед числом в той же строке — ячейка
@@ -2647,24 +2650,28 @@
   transition:
     opacity 120ms ease-out,
     transform 120ms ease-out,
+    box-shadow 120ms ease-out,
     background-color 120ms ease-out,
     border-color 120ms ease-out,
     color 120ms ease-out;
 }
 
 /* Видимый порт — поверх стрелок: слой стрелок лежит над дорожками, и порт (внутри
-   дорожки) поднимается над ним вместе со своей дорожкой. */
+   дорожки) поднимается над ним вместе со своей дорожкой. Только по классам из JS, без
+   `:hover`: смена слоёв под курсором от его же наведения заставляет курсор мигать. */
 .axonite-projects-gantt-track:has(
-  > .axonite-projects-gantt-port.is-out:is(.is-link-hot, :hover, .is-dragging)
+  > .axonite-projects-gantt-port.is-out:is(.is-link-hot, .is-dragging)
 ),
 .axonite-projects-gantt-track:has(> .axonite-projects-gantt-port.is-in:is(.is-near, .is-snapped)) {
   z-index: 2;
 }
 
+/* Зона попадания шире кружка, но не заходит на «колбаску»: иначе у её правого края
+   курсор перескакивал бы между ручкой ресайза и портом. */
 .axonite-projects-gantt-port::before {
   content: "";
   position: absolute;
-  inset: -5px;
+  inset: -5px -5px -5px -3px;
 }
 
 /* Исходный порт выглядит как входной, только с плюсиком (иконка Lucide) по центру. */
@@ -2680,6 +2687,7 @@
   width: 10px;
   height: 10px;
   stroke-width: 2.5px;
+  transition: transform 120ms ease-out;
 }
 
 /* Скрытый исходный порт событий не ловит, чтобы невидимым не перехватывать
@@ -2692,12 +2700,19 @@
 }
 
 /* Под курсором (и пока из него тянут) порт растёт и наливается акцентом — как
-   примагниченный входной (`is-snapped`), плюсик — в цвет текста на акценте. */
+   примагниченный входной (`is-snapped`), плюсик — в цвет текста на акценте. Растёт
+   тенью, а не `transform`: зона попадания остаётся прежней, и на краю кружка курсор
+   не дёргается между «вырос — навели» и «сжался — ушли». */
 .axonite-projects-gantt-port.is-out:hover,
 .axonite-projects-gantt-port.is-out.is-dragging {
   border-color: var(--interactive-accent);
   background-color: var(--interactive-accent);
+  box-shadow: 0 0 0 2.5px var(--interactive-accent);
   color: var(--text-on-accent);
+}
+
+.axonite-projects-gantt-port.is-out:hover .svg-icon,
+.axonite-projects-gantt-port.is-out.is-dragging .svg-icon {
   transform: scale(1.35);
 }
 
@@ -2731,13 +2746,14 @@
 /* Невидимый широкий двойник линии — им стрелка ловит курсор на слое, который сам
    событий не принимает: наведение подсвечивает стрелку, правая кнопка открывает меню
    «Удалить связь». Только `stroke`: заливки у ломаной нет, и внутренность её изгибов
-   курсору не мешает. */
+   курсору не мешает. Концы срезаны (`butt`): скруглённые заходили бы на ручки
+   «колбасок» и перехватывали их курсор. */
 .axonite-projects-gantt-dep-hit {
   fill: none;
   stroke: transparent;
   stroke-width: 9px;
   stroke-linejoin: round;
-  stroke-linecap: round;
+  stroke-linecap: butt;
   pointer-events: stroke;
 }
 
