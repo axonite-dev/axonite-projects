@@ -1761,8 +1761,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
 
   /**
    * The decoration behind the rows, in one absolutely positioned layer spanning the
-   * timeline: weekend shading, a vertical line per unit (day or week) and per month,
-   * and the today line. One layer instead of per-row backgrounds keeps the rows plain.
+   * timeline: weekend shading, a bold line per sprint boundary, a thin one per week and
+   * month, a faint one per day (on the day scale) and the today column. One layer instead of per-row backgrounds keeps the rows plain.
    */
   private renderGridOverlay(
     chart: HTMLElement,
@@ -1786,16 +1786,37 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       shade.style.left = x(day);
       shade.style.width = `${dayWidth}px`;
     }
-    const units = unit === "day" ? daySegments(range) : weekSegments(range);
-    for (const segment of units) {
-      if (segment.offset === 0) continue;
-      const line = overlay.createDiv({ cls: "axonite-projects-gantt-line" });
-      line.style.left = x(range.start + segment.offset);
+    // The teams' sprint boundaries are the boldest lines, through every row; week and
+    // month boundaries are the thin ones; on the day scale the other days get a barely
+    // visible one, so the grid does not stripe the chart.
+    const sprintEdges = new Set<number>();
+    for (const team of this.teams) {
+      for (const segment of sprintSegments(team.sprints, range)) {
+        sprintEdges.add(segment.offset);
+        sprintEdges.add(segment.offset + segment.days);
+      }
     }
-    for (const segment of monthSegments(range)) {
-      if (segment.offset === 0) continue;
-      const line = overlay.createDiv({ cls: "axonite-projects-gantt-line is-month" });
-      line.style.left = x(range.start + segment.offset);
+    sprintEdges.delete(0);
+    sprintEdges.delete(range.end - range.start);
+    for (const offset of sprintEdges) {
+      const line = overlay.createDiv({ cls: "axonite-projects-gantt-line is-sprint" });
+      line.style.left = x(range.start + offset);
+    }
+    const major = new Set<number>();
+    for (const segment of [...weekSegments(range), ...monthSegments(range)]) {
+      if (segment.offset !== 0 && !sprintEdges.has(segment.offset)) major.add(segment.offset);
+    }
+    for (const offset of major) {
+      const line = overlay.createDiv({ cls: "axonite-projects-gantt-line" });
+      line.style.left = x(range.start + offset);
+    }
+    if (unit === "day") {
+      for (const segment of daySegments(range)) {
+        const { offset } = segment;
+        if (offset === 0 || major.has(offset) || sprintEdges.has(offset)) continue;
+        const line = overlay.createDiv({ cls: "axonite-projects-gantt-line is-day" });
+        line.style.left = x(range.start + offset);
+      }
     }
     if (today >= range.start && today < range.end) {
       const line = overlay.createDiv({ cls: "axonite-projects-gantt-today" });

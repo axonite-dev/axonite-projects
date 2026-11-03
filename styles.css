@@ -1622,8 +1622,8 @@
 }
 
 /*
- * Подложка ленты: выходные, линии единиц (дни или недели), линии месяцев и колонка
- * сегодняшнего дня — одним абсолютным слоем за строками, а не фоном каждой строки.
+ * Подложка ленты: выходные, жирные границы спринтов, линии недель и месяцев, бледные
+ * линии дней и колонка сегодняшнего дня — одним абсолютным слоем за строками, а не фоном каждой строки.
  * Абсолютный элемент грида ячейку не занимает, поэтому на раскладку не влияет.
  */
 .axonite-projects-gantt-grid {
@@ -1650,8 +1650,17 @@
   background-color: color-mix(in srgb, var(--background-modifier-border) 60%, transparent);
 }
 
-.axonite-projects-gantt-line.is-month {
-  background-color: var(--background-modifier-border-hover);
+/* Границы спринтов команд — через все строки, вдвое толще линий недель, цветом
+   обычной границы. */
+.axonite-projects-gantt-line.is-sprint {
+  width: 2px;
+  background-color: var(--background-modifier-border);
+}
+
+/* Границы дней внутри недели — едва заметные: тонкими остаются только недели
+   (и начала месяцев), иначе вертикали полосуют чарт. */
+.axonite-projects-gantt-line.is-day {
+  background-color: color-mix(in srgb, var(--background-modifier-border) 22%, transparent);
 }
 
 /* Колонка сегодняшнего дня: заметная заливка без обводки — линия слева спорила с
@@ -1917,8 +1926,8 @@
 }
 
 /* Спринт — ячейка во всю высоту строки, встык с соседними, как ячейки шапки ленты над
-   ней: белый фон, граница только слева (соседняя ячейка не удваивает её), мелкая
-   приглушённая подпись. Подпись, как у месяцев, центрируется по видимой части ячейки
+   ней: белый фон, граница только слева (соседняя ячейка не удваивает её) — заметнее
+   линий сетки, чтобы границы спринтов читались сразу, — мелкая приглушённая подпись. Подпись, как у месяцев, центрируется по видимой части ячейки
    (`left` считает `layoutMonthLabels`). Без ручек и перетаскивания; клик открывает
    заметку спринта. */
 .axonite-projects-gantt-sprint {
@@ -1926,7 +1935,7 @@
   top: 0;
   bottom: 0;
   box-sizing: border-box;
-  border-left: 1px solid var(--background-modifier-border);
+  border-left: 1px solid color-mix(in srgb, var(--text-faint) 70%, transparent);
   background-color: var(--background-primary);
   overflow: hidden;
   color: var(--text-muted);
