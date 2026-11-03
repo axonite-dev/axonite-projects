@@ -69,6 +69,22 @@ export function personFullName(name: PersonName): string {
   return `${name.firstName} ${name.lastName}`.trim();
 }
 
+/**
+ * Shorter forms of «Имя Фамилия» for a cell too narrow for the name, longest first:
+ * the initials («ИФ»), then the first name's letter («И»). A one-word name has only
+ * its letter.
+ */
+export function personNameAbbreviations(name: string): string[] {
+  const words = name
+    .trim()
+    .split(/\s+/)
+    .filter((word) => word.length > 0);
+  if (words.length === 0) return [];
+  const first = words[0].charAt(0).toUpperCase();
+  if (words.length === 1) return [first];
+  return [first + words[words.length - 1].charAt(0).toUpperCase(), first];
+}
+
 function asTrimmedString(value: unknown): string | undefined {
   if (typeof value === "number") return String(value);
   if (typeof value !== "string") return undefined;

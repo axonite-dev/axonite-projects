@@ -105,6 +105,7 @@ import {
   absenceSegments,
   firstFreeWorkday,
   Person,
+  personNameAbbreviations,
 } from "@/persons";
 import { KindDef, Project } from "@/model";
 import { Period, PeriodTrack } from "@/periods";
@@ -160,6 +161,29 @@ interface ScrollLabel {
   left: number;
   width: number;
   natural?: number;
+  /**
+   * Shorter texts, longest first, shown instead of an ellipsis that would leave fewer
+   * than {@link MIN_ELLIPSIS_CHARS} letters (persons' initials).
+   */
+  short?: string[];
+  /** Measured once: the full text, the widths of the shortest readable ellipsis and of each short text. */
+  full?: string;
+  readable?: number;
+  shortWidths?: number[];
+}
+/** Letters an ellipsized label must keep to stay readable; with fewer, its short form is shown. */
+const MIN_ELLIPSIS_CHARS = 4;
+
+/** The short forms of a cell naming `names`, each name shortened alike: «АЧ, МГ», then «А, М». */
+function namesShortForms(names: readonly string[]): string[] {
+  const forms = names.map(personNameAbbreviations);
+  const levels = Math.max(0, ...forms.map((form) => form.length));
+  const out: string[] = [];
+  for (let level = 0; level < levels; level++) {
+    const text = forms.map((form) => form[Math.min(level, form.length - 1)] ?? "").join(", ");
+    if (out[out.length - 1] !== text) out.push(text);
+  }
+  return out;
 }
 /** Pointer travel (px) below which a press-and-release counts as a click, not a drag. */
 const CLICK_SLOP = 3;
@@ -2239,7 +2263,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       const width = (run.end - run.start + 1) * dayWidth;
       cell.style.left = `${left}px`;
       cell.style.width = `${width}px`;
-      this.sprintLabels.push({ el: cell.createSpan({ text: names.join(", ") }), left, width });
+      this.sprintLabels.push({
+        el: cell.createSpan({ text: names.join(", ") }),
+        left,
+        width,
+        short: namesShortForms(names),
+      });
       const segment = { offset: run.start - range.start, days: run.end - run.start + 1 };
       cell.addEventListener("pointerenter", () => this.showSprintBand(segment));
       cell.addEventListener("pointerleave", () => this.showSprintBand(null));
@@ -2326,7 +2355,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     // Somebody's turn shows the person instead of the period's own title.
     const person = this.persons.find((candidate) => candidate.path === period.personPath);
     const text = person?.title ?? period.title;
-    const label: ScrollLabel = { el: el.createSpan({ text }), left: 0, width: 0 };
+    const label: ScrollLabel = {
+      el: el.createSpan({ text }),
+      left: 0,
+      width: 0,
+      short: person ? namesShortForms([person.title]) : undefined,
+    };
     const startHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-start" });
     const endHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-end" });
     const band = (shown: Bar): { offset: number; days: number } => ({
@@ -2996,7 +3030,9 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    * visible window of the timeline is the viewport minus the sticky label column. A
    * label wider than the visible slice is squeezed to that slice and ellipsized, so a
    * month leaving the window fades out through «Сентя…» instead of vanishing at once;
-   * only a sliver too narrow for any text hides the label.
+   * only a sliver too narrow for any text hides the label. A label with short forms (a
+   * person's name) switches to them instead of an ellipsis keeping fewer than
+   * {@link MIN_ELLIPSIS_CHARS} letters, and hides only when the shortest does not fit.
    */
   private layoutMonthLabels(): void {
     const scroll = this.scrollEl;
@@ -3009,17 +3045,42 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       const visibleLeft = Math.max(left, windowLeft);
       const visibleRight = Math.min(left + width, windowRight);
       const visible = visibleRight - visibleLeft;
-      if (visible < MIN_MONTH_LABEL_WIDTH) {
+      const short = label.short ?? [];
+      if (short.length === 0 && visible < MIN_MONTH_LABEL_WIDTH) {
         el.hidden = true;
         continue;
       }
       el.hidden = false;
-      // Natural (unsqueezed) width, measured once with the cap lifted.
+      // Natural (unsqueezed) widths, measured once with the cap lifted.
       if (label.natural === undefined) {
         el.style.maxWidth = "";
         label.natural = el.offsetWidth;
+        if (short.length > 0) {
+          const full = el.textContent ?? "";
+          const measure = (text: string): number => {
+            el.textContent = text;
+            return el.offsetWidth;
+          };
+          label.full = full;
+          label.readable =
+            full.length > MIN_ELLIPSIS_CHARS
+              ? measure(`${full.slice(0, MIN_ELLIPSIS_CHARS)}…`)
+              : label.natural;
+          label.shortWidths = short.map(measure);
+          el.textContent = full;
+        }
       }
-      el.style.maxWidth = visible < label.natural ? `${visible}px` : "";
+      let text = label.full;
+      if (short.length > 0 && visible < (label.readable ?? 0)) {
+        const fit = short.findIndex((_, i) => (label.shortWidths?.[i] ?? 0) <= visible);
+        if (fit < 0) {
+          el.hidden = true;
+          continue;
+        }
+        text = short[fit];
+      }
+      if (text !== undefined && el.textContent !== text) el.textContent = text;
+      el.style.maxWidth = text === label.full && visible < label.natural ? `${visible}px` : "";
       el.style.left = `${(visibleLeft + visibleRight) / 2 - left}px`;
     }
   }
