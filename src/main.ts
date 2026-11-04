@@ -89,10 +89,13 @@ import {
   matchVelocitySprints,
   snapshotDue,
   sprintCapacity,
-  teamMembers,
 } from "@/capacity";
+import type { SprintParticipant } from "@/sprintRoster";
 import { SprintCapacityModal } from "@/SprintCapacityModal";
 import { dayIndexOf, isoOfDayIndex, todayDayIndex } from "@/gantt";
+
+/** A person made from a picker's «Новый сотрудник…», with the teams they were put in. */
+export type NewPersonResult = Person & { teamPaths: readonly string[] };
 
 /**
  * Shape of the plugin's `data.json`: settings plus the persisted per-block streams
@@ -674,21 +677,22 @@ export default class AxoniteProjectsPlugin extends Plugin {
    * «Новый сотрудник…» of a person picker: the person prompt for `project` alone,
    * resolving to the created person (the note is not opened — the picker goes on with
    * them), or `null` when the prompt is dismissed. `teamPaths` come ticked in the
-   * prompt (a team's «Новый сотрудник…»).
+   * prompt (a team's «Новый сотрудник…»); the result carries the teams finally picked.
    */
   private promptNewPerson(
     project: Project,
     teamPaths: readonly string[] = [],
-  ): Promise<Person | null> {
+  ): Promise<NewPersonResult | null> {
     return new Promise((resolve) => {
-      let created: Person | null = null;
+      let created: NewPersonResult | null = null;
       new CreatePersonModal(
         this.app,
         [project],
         project.folder,
         async (target, person) => {
           try {
-            created = (await this.repository.createPerson(target, person)).person;
+            const { person: made } = await this.repository.createPerson(target, person);
+            created = { ...made, teamPaths: person.teamPaths };
             return true;
           } catch (error) {
             this.reportCreateError(error, "сотрудника");
@@ -707,7 +711,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
   promptNewPersonIn(
     projectFolder: string,
     teamPaths: readonly string[] = [],
-  ): Promise<Person | null> {
+  ): Promise<NewPersonResult | null> {
     const project = this.projectsForPicker()?.find((p) => p.folder === projectFolder);
     return project ? this.promptNewPerson(project, teamPaths) : Promise.resolve(null);
   }
@@ -988,13 +992,19 @@ export default class AxoniteProjectsPlugin extends Plugin {
   /**
    * Creates the sprint notes the teams' cadences are due (see
    * `ProjectsRepository.ensureCadenceSprints`). Runs are chained, so two triggers
-   * close together never race to create the same note. `notify` reports the outcome
-   * (the command); the background runs stay silent and only log failures.
+   * close together never race to create the same note. The running sprints then get
+   * their roster fixed (`ProjectsRepository.ensureSprintRosters`). `notify` reports the
+   * outcome (the command); the background runs stay silent and only log failures.
    */
   private syncCadenceSprints(notify = false): Promise<void> {
     this.cadenceQueue = this.cadenceQueue.then(async () => {
       try {
         const created = await this.repository.ensureCadenceSprints();
+        try {
+          await this.repository.ensureSprintRosters();
+        } catch (error) {
+          console.error("Axonite Projects: не удалось записать состав спринта", error);
+        }
         if (notify) {
           new Notice(
             created > 0
@@ -1161,9 +1171,15 @@ export default class AxoniteProjectsPlugin extends Plugin {
 
   /** Writes `capacity_days` into the team's ended sprints that lack it. */
   private async snapshotTeamCapacity(project: Project, team: Team, today: number): Promise<void> {
-    const due = snapshotDue(team.sprints, today);
-    const members = teamMembers(team, project.persons);
-    if (due.length === 0 || members.length === 0) return;
+    const due: Sprint[] = [];
+    const participants = new Map<string, SprintParticipant[]>();
+    for (const sprint of snapshotDue(team.sprints, today)) {
+      const roster = await this.repository.sprintParticipants(project, team, sprint);
+      if (roster.participants.length === 0) continue;
+      due.push(sprint);
+      participants.set(sprint.path, roster.participants);
+    }
+    if (due.length === 0) return;
     const days = due.flatMap((sprint) =>
       sprint.start && sprint.end ? [dayIndexOf(sprint.start), dayIndexOf(sprint.end)] : [],
     );
@@ -1184,7 +1200,12 @@ export default class AxoniteProjectsPlugin extends Plugin {
     }
     const duty = dutyDaysByEmail(schedules, first, last);
     for (const sprint of due) {
-      const capacity = sprintCapacity(sprint, members, team.dutyLoad, duty);
+      const capacity = sprintCapacity(
+        sprint,
+        participants.get(sprint.path) ?? [],
+        team.dutyLoad,
+        duty,
+      );
       if (capacity) await this.repository.setSprintCapacityDays(sprint.path, capacity.days);
     }
   }

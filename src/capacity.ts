@@ -1,13 +1,15 @@
 import { dayIndexOf, isWeekend, isoOfDayIndex } from "@/gantt";
 import { DutyShift, dutyRuns, localNoonOfDay } from "@/duty";
 import type { Person } from "@/persons";
+import type { SprintParticipant } from "@/sprintRoster";
 import type { Sprint, Team } from "@/teams";
 import type { VelocitySprint } from "@/integrations";
 
 /**
  * Sprint capacity — «yesterday's weather» normalised by availability. A sprint's
- * capacity is the team's **person-days**: each member's workdays, less their absences
- * and a share (`duty_load`) of their on-call workdays, times their `capacity` share.
+ * capacity is the team's **person-days**: each participant's workdays, less their
+ * absences and a share (`duty_load`) of their on-call workdays, times their share in
+ * the sprint (the roster's, see `sprintRoster.ts`, else the person's `capacity`).
  * The closed sprints give **points per person-day** (`done_points / capacity_days`,
  * both written into the sprint note); the forecast is the coming sprint's person-days
  * times the median of the last {@link VELOCITY_HISTORY} of them. A failed sprint is
@@ -56,9 +58,13 @@ export function dutyDaysByEmail(
   return byEmail;
 }
 
-/** A member's line of the capacity table. */
+/** A participant's line of the capacity table. */
 export interface PersonCapacity {
   person: Person;
+  /** Not a member of the team (the roster's role «гость»). */
+  guest: boolean;
+  /** The roster row's comment. */
+  comment?: string;
   /** Workdays of the sprint. */
   workdays: number;
   /** Workdays the person is absent. */
@@ -67,7 +73,7 @@ export interface PersonCapacity {
   dutyDays: number;
   /** Person-days lost to the duty: `dutyDays × duty_load`. */
   dutyLoss: number;
-  /** The person's `capacity` share. */
+  /** The share of the person's time in the sprint (the roster's, else their `capacity`). */
   share: number;
   /** `(workdays − absenceDays − dutyLoss) × share`, never below zero. */
   days: number;
@@ -97,13 +103,14 @@ function absentWorkdays(person: Person, workdays: ReadonlySet<number>): Set<numb
 }
 
 /**
- * The capacity of `sprint` for `members` (the team's persons, in display order).
- * `dutyDays` comes from {@link dutyDaysByEmail}; a member without an email is never
- * on duty. `null` for a sprint without dates.
+ * The capacity of `sprint` for its `participants` (the roster's rows, or the team's
+ * members — see `sprintRoster.ts`), in display order. `dutyDays` comes from
+ * {@link dutyDaysByEmail}; a participant without an email is never on duty. `null`
+ * for a sprint without dates.
  */
 export function sprintCapacity(
   sprint: Sprint,
-  members: readonly Person[],
+  participants: readonly SprintParticipant[],
   dutyLoad: number,
   dutyDays: ReadonlyMap<string, ReadonlySet<number>>,
 ): SprintCapacity | null {
@@ -112,7 +119,7 @@ export function sprintCapacity(
   const end = dayIndexOf(sprint.end);
   const workdayList = workdaysOf(start, end);
   const workdays = new Set(workdayList);
-  const persons = members.map((person): PersonCapacity => {
+  const persons = participants.map(({ person, share, guest, comment }): PersonCapacity => {
     const absent = absentWorkdays(person, workdays);
     const onDuty = person.email ? dutyDays.get(person.email) : undefined;
     let duty = 0;
@@ -121,12 +128,14 @@ export function sprintCapacity(
     const available = Math.max(0, workdays.size - absent.size - dutyLoss);
     return {
       person,
+      guest,
+      comment,
       workdays: workdays.size,
       absenceDays: absent.size,
       dutyDays: duty,
       dutyLoss,
-      share: person.capacity,
-      days: available * person.capacity,
+      share,
+      days: available * share,
     };
   });
   return {
@@ -142,6 +151,25 @@ export function sprintCapacity(
 export function teamMembers(team: Team, persons: readonly Person[]): Person[] {
   const paths = new Set(team.memberPaths);
   return persons.filter((person) => paths.has(person.path));
+}
+
+/** The team's members as a sprint's participants, each with their `capacity` share. */
+export function teamParticipants(team: Team, persons: readonly Person[]): SprintParticipant[] {
+  return teamMembers(team, persons).map((person) => ({
+    person,
+    share: person.capacity,
+    guest: false,
+  }));
+}
+
+/** `true` while `today` is within the sprint's days. */
+export function sprintRunning(sprint: Sprint, today: number): boolean {
+  return (
+    sprint.start !== undefined &&
+    sprint.end !== undefined &&
+    dayIndexOf(sprint.start) <= today &&
+    today <= dayIndexOf(sprint.end)
+  );
 }
 
 /** `true` once the sprint's last day is behind `today`. */
@@ -238,10 +266,17 @@ export function forecastOf(days: number, velocity: Velocity): Forecast {
  * {@link CAPACITY_SNAPSHOT_DEPTH} ended ones.
  */
 export function snapshotDue(sprints: readonly Sprint[], today: number): Sprint[] {
-  const ended = sprints.filter((sprint) => sprint.start && sprintEnded(sprint, today));
-  return ended
-    .slice(-CAPACITY_SNAPSHOT_DEPTH)
-    .filter((sprint) => sprint.capacityDays === undefined);
+  return snapshotWindow(sprints, today).filter((sprint) => sprint.capacityDays === undefined);
+}
+
+/**
+ * The last {@link CAPACITY_SNAPSHOT_DEPTH} ended sprints — those whose `capacity_days`
+ * the velocity sync still writes, and so may take anew when their roster changes.
+ */
+export function snapshotWindow(sprints: readonly Sprint[], today: number): Sprint[] {
+  return sprints
+    .filter((sprint) => sprint.start && sprintEnded(sprint, today))
+    .slice(-CAPACITY_SNAPSHOT_DEPTH);
 }
 
 /** The local calendar day of an ISO date-time, as a day index. */

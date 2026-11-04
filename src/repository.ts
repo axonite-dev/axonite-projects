@@ -79,6 +79,16 @@ import {
 import type { DutySource } from "@/duty";
 import { todayDayIndex } from "@/gantt";
 import { parseSubstreamMirror, substreamEntryKey, substreamMirrorText } from "@/substreamLog";
+import { sprintRunning, teamParticipants } from "@/capacity";
+import {
+  addRosterRow,
+  emptyTable,
+  parseRoster,
+  resolveRoster,
+  RosterTable,
+  SprintParticipant,
+  writeRoster,
+} from "@/sprintRoster";
 
 /** Thrown when the configured root folder does not exist in the vault. */
 export class RootFolderMissingError extends Error {
@@ -319,6 +329,115 @@ export class ProjectsRepository {
       const text = reason.trim();
       if (excluded && text.length > 0) fm.velocity_exclude_reason = text;
       else delete fm.velocity_exclude_reason;
+    });
+  }
+
+  /**
+   * The roster table of the sprint note at `path` (see `sprintRoster.ts`), or `null`
+   * when the note has no `## Участники` section.
+   */
+  async readSprintRoster(path: string): Promise<RosterTable | null> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return null;
+    return parseRoster(await this.app.vault.cachedRead(file));
+  }
+
+  /**
+   * Who takes part in `sprint` of `team`: the roster's rows once the note has one
+   * (`explicit`), else the team's members with their `capacity`. `problems` lists the
+   * roster's rows that could not be used.
+   */
+  async sprintParticipants(
+    project: Project,
+    team: Team,
+    sprint: Sprint,
+  ): Promise<{ participants: SprintParticipant[]; explicit: boolean; problems: string[] }> {
+    const table = await this.readSprintRoster(sprint.path);
+    if (!table) {
+      return {
+        participants: teamParticipants(team, project.persons),
+        explicit: false,
+        problems: [],
+      };
+    }
+    return {
+      ...resolveRoster(table, project.persons, this.linkResolver(sprint.path)),
+      explicit: true,
+    };
+  }
+
+  /** Resolves a linkpath written in the note at `sourcePath` to the vault path it points at. */
+  linkResolver(sourcePath: string): (linkpath: string) => string | null {
+    return (linkpath) =>
+      this.app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath)?.path ?? null;
+  }
+
+  /** `[[…]]` to the note at `path`, as written from the note at `sourcePath`. */
+  private wikilinkTo(path: string, sourcePath: string): string | null {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    return file instanceof TFile
+      ? `[[${this.app.metadataCache.fileToLinktext(file, sourcePath)}]]`
+      : null;
+  }
+
+  /**
+   * Rewrites the roster of the sprint note at `sprintPath`: `edit` changes the table —
+   * the note's own, or, while it has none, one made of `seed` (the team's members, so
+   * the first edit fixes the whole roster) — and the table is written back atomically.
+   * `edit` gets a link maker for new rows. A table without a person column is refused.
+   */
+  async updateSprintRoster(
+    sprintPath: string,
+    seed: readonly SprintParticipant[],
+    edit: (table: RosterTable, linkTo: (path: string) => string | null) => void,
+  ): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(sprintPath);
+    if (!(file instanceof TFile)) throw new Error(`Заметка спринта не найдена: ${sprintPath}`);
+    const linkTo = (path: string): string | null => this.wikilinkTo(path, sprintPath);
+    await this.app.vault.process(file, (content) => {
+      let table = parseRoster(content);
+      if (!table) {
+        table = emptyTable();
+        for (const { person, share, guest } of seed) {
+          const link = linkTo(person.path);
+          if (link) addRosterRow(table, { link, share, guest });
+        }
+      }
+      if (table.problem) throw new Error(`Таблица «Участники»: ${table.problem}`);
+      edit(table, linkTo);
+      return writeRoster(content, table);
+    });
+  }
+
+  /**
+   * Fixes the roster of every running sprint that has none yet: the team's members
+   * with their `capacity` shares, written as the sprint's `## Участники` table. A team
+   * without members gets nothing. Returns how many notes were written.
+   */
+  async ensureSprintRosters(today: number = todayDayIndex()): Promise<number> {
+    if (!this.getRootFolder()) return 0;
+    let written = 0;
+    for (const project of this.buildTree().projects) {
+      for (const team of project.teams) {
+        const members = teamParticipants(team, project.persons);
+        if (members.length === 0) continue;
+        for (const sprint of team.sprints) {
+          if (!sprintRunning(sprint, today)) continue;
+          if (await this.readSprintRoster(sprint.path)) continue;
+          await this.updateSprintRoster(sprint.path, members, () => undefined);
+          written++;
+        }
+      }
+    }
+    return written;
+  }
+
+  /** Writes a sprint note's `capacity_days` away, so the next velocity sync takes it anew. */
+  async clearSprintCapacityDays(path: string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return;
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      delete fm.capacity_days;
     });
   }
 

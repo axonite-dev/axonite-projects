@@ -22,7 +22,7 @@ export type IntegrationCapability = "duties" | "velocity";
 
 export const CAPABILITY_LABELS: Record<IntegrationCapability, string> = {
   duties: "Дежурства",
-  velocity: "Скорость команды",
+  velocity: "Итоги спринтов",
 };
 
 /** An integration's settings, as `data.json` keeps them. */

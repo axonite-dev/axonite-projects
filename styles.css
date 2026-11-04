@@ -3181,6 +3181,38 @@
   font-size: var(--font-ui-smaller);
 }
 
+.axonite-projects-capacity-hint.mod-warning {
+  color: var(--text-warning);
+}
+
+/* «гость» after a participant's name who is not in the team. */
+.axonite-projects-capacity-guest {
+  margin-left: var(--size-4-1);
+  padding: 0 var(--size-2-2);
+  border-radius: var(--radius-s);
+  background-color: var(--background-modifier-hover);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+/* A share's cell is edited in place. */
+.axonite-projects-capacity-table td.axonite-projects-capacity-share {
+  cursor: pointer;
+}
+
+.axonite-projects-capacity-table td.axonite-projects-capacity-share:hover {
+  color: var(--text-normal);
+  text-decoration: underline dotted;
+}
+
+.axonite-projects-capacity-share input {
+  width: 5em;
+  height: auto;
+  padding: 0 var(--size-2-2);
+  font-size: inherit;
+  text-align: right;
+}
+
 .axonite-projects-capacity-members {
   display: inline-flex;
   align-items: center;

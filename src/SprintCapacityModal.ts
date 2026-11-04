@@ -14,21 +14,44 @@ import {
   dutyDaysByEmail,
   forecastOf,
   formatAmount,
+  snapshotWindow,
   sprintCapacity,
   sprintEnded,
-  teamMembers,
+  teamParticipants,
   velocityHistory,
   velocityOf,
   MIN_VELOCITY_HISTORY,
   VELOCITY_HISTORY,
 } from "@/capacity";
 import { dayIndexOf, todayDayIndex } from "@/gantt";
+import { asShare } from "@/model";
+import {
+  addRosterRow,
+  findRosterRow,
+  formatShare,
+  removeRosterRow,
+  RosterTable,
+  setRosterShare,
+  SprintParticipant,
+} from "@/sprintRoster";
 import { INTEGRATIONS } from "@/integrations";
 import { IntegrationModal } from "@/IntegrationModal";
 import type { DutyShift } from "@/duty";
 import type { Project } from "@/model";
 import type { Sprint, Team } from "@/teams";
 import { fillTeamMembersMenu, setTeamMember } from "@/teamMembersMenu";
+import type { Person } from "@/persons";
+
+/** What the popup draws: the sprint, its team and project, and who takes part. */
+interface Found {
+  project: Project;
+  team: Team;
+  sprint: Sprint;
+  participants: SprintParticipant[];
+  /** The roster is the note's table (else the team's members, a preview). */
+  explicit: boolean;
+  problems: string[];
+}
 
 const MONTHS_SHORT = [
   "янв",
@@ -76,8 +99,10 @@ function clock(date: Date): string {
 
 /**
  * The capacity popup of a team's sprint (from the sprint cell's gauge icon on the
- * Gantt, see `capacity.ts`): the team's person-days by member — absences, duties and
- * the `capacity` share taken off — and their sum; for a coming sprint the forecast in
+ * Gantt, see `capacity.ts`): the person-days of the sprint's participants (its roster,
+ * see `sprintRoster.ts`, else the team's members) — absences, duties and the share
+ * taken off — and their sum, the roster edited in place (a share's cell, the row's
+ * menu, «Участники»); for a coming sprint the forecast in
  * points, for an ended one Jira's plan and fact and the switch leaving it out of the
  * velocity; under it the velocity history; at the bottom the Jira state. Re-reads the
  * vault whenever a note of the project changes while it is open.
@@ -87,6 +112,8 @@ export class SprintCapacityModal extends Modal {
   /** A redraw waits while the reason field is being typed into. */
   private redrawPending = false;
   private syncing = false;
+  /** Bumped by every render, so a slower read of the roster never draws over a newer one. */
+  private renderToken = 0;
 
   constructor(
     app: App,
@@ -100,10 +127,10 @@ export class SprintCapacityModal extends Modal {
   }
 
   onOpen(): void {
-    this.render();
+    void this.render();
     const redraw = debounce(() => this.requestRender(), 300, true);
     this.changedRef = this.app.metadataCache.on("changed", (file) => {
-      const project = this.find()?.project;
+      const project = this.findNotes()?.project;
       const dir = project ? project.path.slice(0, project.path.lastIndexOf("/") + 1) : "";
       if (dir && file.path.startsWith(dir)) redraw();
     });
@@ -120,10 +147,10 @@ export class SprintCapacityModal extends Modal {
       this.redrawPending = true;
       return;
     }
-    this.render();
+    void this.render();
   }
 
-  private find(): { project: Project; team: Team; sprint: Sprint } | null {
+  private findNotes(): { project: Project; team: Team; sprint: Sprint } | null {
     let projects: Project[];
     try {
       projects = this.plugin.repository.buildTree().projects;
@@ -136,11 +163,35 @@ export class SprintCapacityModal extends Modal {
     return project && team && sprint ? { project, team, sprint } : null;
   }
 
-  private render(): void {
+  /** The notes and the sprint's participants, read from the vault. */
+  private async find(): Promise<Found | null> {
+    const notes = this.findNotes();
+    if (!notes) return null;
+    try {
+      const roster = await this.plugin.repository.sprintParticipants(
+        notes.project,
+        notes.team,
+        notes.sprint,
+      );
+      return { ...notes, ...roster };
+    } catch (error) {
+      console.error(error);
+      return {
+        ...notes,
+        participants: teamParticipants(notes.team, notes.project.persons),
+        explicit: false,
+        problems: ["не удалось прочитать заметку спринта"],
+      };
+    }
+  }
+
+  private async render(): Promise<void> {
+    const token = ++this.renderToken;
+    const found = await this.find();
+    if (token !== this.renderToken) return;
     this.redrawPending = false;
     const { contentEl } = this;
     contentEl.empty();
-    const found = this.find();
     const startIso = found?.sprint.start;
     const endIso = found?.sprint.end;
     if (!found || !startIso || !endIso) {
@@ -148,10 +199,9 @@ export class SprintCapacityModal extends Modal {
       contentEl.createEl("p", { text: "Спринт не найден или у него нет дат." });
       return;
     }
-    const { project, team, sprint } = found;
+    const { project, team, sprint, participants } = found;
     const today = todayDayIndex();
     const ended = sprintEnded(sprint, today);
-    const members = teamMembers(team, project.persons);
 
     this.setTitle(`Капасити ${sprint.title}`);
     const start = dayIndexOf(startIso);
@@ -164,7 +214,7 @@ export class SprintCapacityModal extends Modal {
     }
     const capacity = sprintCapacity(
       sprint,
-      members,
+      participants,
       team.dutyLoad,
       dutyDaysByEmail(schedules, start, end),
     );
@@ -176,15 +226,16 @@ export class SprintCapacityModal extends Modal {
       `${team.title} · ${formatSpan(start, end)} · ${workdaysPhrase(capacity?.workdays ?? 0)}`,
     );
 
-    if (!capacity || members.length === 0) {
+    if (!capacity || participants.length === 0) {
       contentEl.createEl("p", {
         cls: "axonite-projects-capacity-hint",
-        text: "В команде пока нет участников.",
+        text: found.explicit ? "В спринте нет участников." : "В команде пока нет участников.",
       });
     } else {
-      this.renderTable(contentEl, capacity, velocity?.median, team);
+      this.renderTable(contentEl, capacity, velocity?.median, found);
     }
-    this.renderMembersButton(contentEl, project, team);
+    this.renderRosterNote(contentEl, found);
+    this.renderMembersButton(contentEl, found);
 
     const cards = contentEl.createDiv({ cls: "axonite-projects-capacity-cards" });
     if (ended) this.renderFact(cards, sprint);
@@ -199,8 +250,9 @@ export class SprintCapacityModal extends Modal {
     parent: HTMLElement,
     capacity: NonNullable<ReturnType<typeof sprintCapacity>>,
     rate: number | undefined,
-    team: Team,
+    found: Found,
   ): void {
+    const { team } = found;
     const { dutyLoad } = team;
     const table = parent.createEl("table", { cls: "axonite-projects-capacity-table" });
     const head = table.createTHead().insertRow();
@@ -208,7 +260,7 @@ export class SprintCapacityModal extends Modal {
     if (rate !== undefined) headers.push("SP");
     for (const text of headers) head.createEl("th", { text });
     setTooltip(head.cells[2], `Дни дежурства × ${formatAmount(dutyLoad)} (duty_load команды)`);
-    setTooltip(head.cells[3], "capacity в заметке сотрудника");
+    setTooltip(head.cells[3], "Доля времени в этом спринте");
     const body = table.createTBody();
     for (const line of capacity.persons) {
       const row = body.insertRow();
@@ -219,17 +271,29 @@ export class SprintCapacityModal extends Modal {
         void this.app.workspace.openLinkText(line.person.path, "", false);
         this.close();
       });
+      if (line.guest) {
+        name.createSpan({ cls: "axonite-projects-capacity-guest", text: "гость" });
+      }
+      if (line.comment) setTooltip(name, line.comment);
       row.addEventListener("contextmenu", (event) => {
         event.preventDefault();
         const menu = new Menu();
         menu.addItem((item) =>
           item
-            .setTitle("Убрать из команды")
-            .setIcon("user-minus")
-            .onClick(
-              () => void setTeamMember(this.plugin.repository, team, line.person.path, false),
-            ),
+            .setTitle("Убрать из спринта")
+            .setIcon("user-x")
+            .onClick(() => void this.setParticipant(found, line.person, false)),
         );
+        if (team.memberPaths.includes(line.person.path)) {
+          menu.addItem((item) =>
+            item
+              .setTitle("Убрать из команды")
+              .setIcon("user-minus")
+              .onClick(
+                () => void setTeamMember(this.plugin.repository, team, line.person.path, false),
+              ),
+          );
+        }
         menu.showAtMouseEvent(event);
       });
       this.cell(row, line.absenceDays > 0 ? `−${line.absenceDays}` : "—", line.absenceDays === 0);
@@ -239,7 +303,7 @@ export class SprintCapacityModal extends Modal {
         line.dutyDays === 0,
         line.dutyDays > 0 ? `Дней дежурства: ${line.dutyDays}` : undefined,
       );
-      this.cell(row, formatAmount(line.share), line.share === 1);
+      this.shareCell(row, line.share, found, line.person);
       this.cell(row, formatAmount(line.days));
       if (rate !== undefined) this.cell(row, String(Math.round(line.days * rate)));
     }
@@ -261,23 +325,178 @@ export class SprintCapacityModal extends Modal {
   }
 
   /**
-   * «Участники» under the table: the project's persons with the members ticked, a click
-   * adding or taking one out; «Новый сотрудник…» creates a person already in the team.
-   * The popup redraws from the note change.
+   * A share's cell: the share as a percentage, a click turning it into a field — Enter
+   * or leaving it writes the roster, Escape gives up.
    */
-  private renderMembersButton(parent: HTMLElement, project: Project, team: Team): void {
+  private shareCell(row: HTMLTableRowElement, share: number, found: Found, person: Person): void {
+    const cell = row.insertCell();
+    cell.addClass("axonite-projects-capacity-share");
+    cell.setText(formatShare(share));
+    if (share === 1) cell.addClass("is-muted");
+    setTooltip(cell, "Доля в спринте — щёлкните, чтобы изменить");
+    cell.addEventListener("click", () => {
+      if (cell.querySelector("input")) return;
+      cell.empty();
+      const input = cell.createEl("input", { type: "text", value: formatShare(share) });
+      input.select();
+      let done = false;
+      const finish = (save: boolean): void => {
+        if (done) return;
+        done = true;
+        const value = asShare(input.value.trim().replace(",", "."));
+        if (save && value !== undefined && value !== share) {
+          void this.editRoster(found, (table, resolve) => {
+            const target = findRosterRow(table, person, resolve);
+            if (target) setRosterShare(table, target, value);
+          });
+        } else {
+          if (save && value === undefined) new Notice(`Не понял долю «${input.value}».`);
+          void this.render();
+        }
+      };
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") finish(true);
+        else if (event.key === "Escape") {
+          event.stopPropagation();
+          finish(false);
+        }
+      });
+      input.addEventListener("blur", () => finish(true));
+    });
+  }
+
+  /** Where the roster comes from, and the rows of the note's table that could not be read. */
+  private renderRosterNote(parent: HTMLElement, found: Found): void {
+    const note = parent.createDiv({ cls: "axonite-projects-capacity-hint" });
+    if (found.explicit) {
+      note.appendText("Состав — таблица «Участники» в ");
+      const link = note.createEl("a", { text: "заметке спринта", cls: "internal-link" });
+      link.addEventListener("click", (event) => {
+        event.preventDefault();
+        void this.app.workspace.openLinkText(found.sprint.path, "", false);
+        this.close();
+      });
+      note.appendText(".");
+    } else {
+      note.setText(
+        "Состав по команде. Он запишется в заметку спринта, когда спринт начнётся или его поправят здесь.",
+      );
+    }
+    for (const problem of found.problems) {
+      parent.createDiv({ cls: "axonite-projects-capacity-hint mod-warning", text: problem });
+    }
+  }
+
+  /**
+   * «Участники» under the table: the project's persons with the sprint's participants
+   * ticked, a click adding one (a guest, when not in the team) or taking them out;
+   * «Новый сотрудник…» creates a person (ticked into the team by default) and adds them;
+   * «Команда» is the team's own members list. The popup redraws from the note change.
+   */
+  private renderMembersButton(parent: HTMLElement, found: Found): void {
+    const { project, team, participants } = found;
     const button = parent.createEl("button", { cls: "axonite-projects-capacity-members" });
     setIcon(button.createSpan(), "users");
     button.createSpan({ text: "Участники" });
     button.addEventListener("click", () => {
       const menu = new Menu();
       menu.setUseNativeMenu(false);
-      fillTeamMembersMenu(menu, team, project.persons, this.plugin.repository, () =>
-        this.plugin.promptNewPersonIn(project.folder, [team.path]),
+      const taking = new Set(participants.map((line) => line.person.path));
+      for (const person of project.persons) {
+        const inSprint = taking.has(person.path);
+        const guest = !team.memberPaths.includes(person.path);
+        menu.addItem((item) =>
+          item
+            .setTitle(guest ? `${person.title} · гость` : person.title)
+            .setIcon("user")
+            .setChecked(inSprint)
+            .onClick(() => void this.setParticipant(found, person, !inSprint)),
+        );
+      }
+      if (project.persons.length > 0) menu.addSeparator();
+      menu.addItem((item) =>
+        item
+          .setTitle("Новый сотрудник…")
+          .setIcon("user-plus")
+          .onClick(async () => {
+            const person = await this.plugin.promptNewPersonIn(project.folder, [team.path]);
+            if (person) {
+              await this.setParticipant(found, person, true, !person.teamPaths.includes(team.path));
+            }
+          }),
       );
+      menu.addItem((item) => {
+        item.setTitle("Команда").setIcon("users");
+        // `setSubmenu` exists at runtime (Obsidian ≥ 1.4) but not in the public typings.
+        const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
+        fillTeamMembersMenu(submenu, team, project.persons, this.plugin.repository, () =>
+          this.plugin.promptNewPersonIn(project.folder, [team.path]),
+        );
+      });
       const rect = button.getBoundingClientRect();
       menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 });
     });
+  }
+
+  /**
+   * Adds `person` to the sprint's roster with their `capacity` (a guest unless in the
+   * team, or as `guest` says), or takes them out.
+   */
+  private setParticipant(
+    found: Found,
+    person: Person,
+    take: boolean,
+    guest = !found.team.memberPaths.includes(person.path),
+  ): Promise<void> {
+    return this.editRoster(found, (table, resolve, linkTo) => {
+      if (!take) {
+        // Every row naming the person: a repeated one would keep them in.
+        for (let row; (row = findRosterRow(table, person, resolve)); ) removeRosterRow(table, row);
+        return;
+      }
+      if (findRosterRow(table, person, resolve)) return;
+      const link = linkTo(person.path);
+      if (link) addRosterRow(table, { link, share: person.capacity, guest });
+    });
+  }
+
+  /**
+   * Writes a change of the sprint's roster (the first one fixes the team's members into
+   * the note). An ended sprint whose person-days the velocity sync still keeps loses its
+   * `capacity_days`, and the sync takes it anew from the changed roster.
+   */
+  private async editRoster(
+    found: Found,
+    edit: (
+      table: RosterTable,
+      resolve: (linkpath: string) => string | null,
+      linkTo: (path: string) => string | null,
+    ) => void,
+  ): Promise<void> {
+    const { project, team, sprint } = found;
+    const repository = this.plugin.repository;
+    const resolve = repository.linkResolver(sprint.path);
+    try {
+      await repository.updateSprintRoster(
+        sprint.path,
+        teamParticipants(team, project.persons),
+        (table, linkTo) => edit(table, resolve, linkTo),
+      );
+      const today = todayDayIndex();
+      const kept = snapshotWindow(team.sprints, today).some((s) => s.path === sprint.path);
+      if (kept && sprint.capacityDays !== undefined) {
+        await repository.clearSprintCapacityDays(sprint.path);
+        // The cleared frontmatter reaches the metadata cache a moment later.
+        await new Promise((done) => window.setTimeout(done, 300));
+        await this.sync();
+      }
+    } catch (error) {
+      console.error(error);
+      new Notice(
+        `Axonite Projects: не удалось изменить состав спринта. ${error instanceof Error ? error.message : ""}`,
+      );
+      void this.render();
+    }
   }
 
   private cell(row: HTMLTableRowElement, text: string, muted = false, tooltip?: string): void {
@@ -379,7 +598,7 @@ export class SprintCapacityModal extends Modal {
       setTooltip(item, tip.join("\n"));
       item.addEventListener("click", () => {
         this.sprintPath = point.sprint.path;
-        this.render();
+        void this.render();
       });
     }
   }
@@ -406,7 +625,7 @@ export class SprintCapacityModal extends Modal {
       text.onChange((value) => (reason = value));
       const commit = (): void => {
         if (reason.trim() !== (sprint.velocityExcludeReason ?? "")) void save(true);
-        else if (this.redrawPending) this.render();
+        else if (this.redrawPending) void this.render();
       };
       text.inputEl.addEventListener("blur", commit);
       text.inputEl.addEventListener("keydown", (event) => {
@@ -426,7 +645,7 @@ export class SprintCapacityModal extends Modal {
           button
             .setButtonText("Настроить")
             .onClick(() =>
-              new IntegrationModal(this.app, this.plugin, "jira", () => this.render()).open(),
+              new IntegrationModal(this.app, this.plugin, "jira", () => void this.render()).open(),
             ),
         );
       return;
@@ -493,13 +712,13 @@ export class SprintCapacityModal extends Modal {
   private async sync(): Promise<void> {
     if (this.syncing) return;
     this.syncing = true;
-    this.render();
+    void this.render();
     try {
       await this.plugin.syncVelocity(false, this.teamPath);
     } finally {
       this.syncing = false;
       // The written frontmatter reaches the metadata cache a moment later.
-      window.setTimeout(() => this.render(), 400);
+      window.setTimeout(() => void this.render(), 400);
     }
   }
 }
