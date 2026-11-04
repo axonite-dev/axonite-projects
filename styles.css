@@ -2037,6 +2037,40 @@
   color: var(--text-normal);
 }
 
+/* Кнопка капасити спринта: появляется у правого края наведённой ячейки (у правого
+   края её видимой части — `right` считает JS) и открывает попап. Фон — как у
+   наведённой ячейки, чтобы подпись под кнопкой не просвечивала. Селектор двойной —
+   чтобы перебить `display` у `.clickable-icon`. */
+.axonite-projects-gantt-sprint .axonite-projects-gantt-sprint-capacity {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  display: none;
+  align-items: center;
+  padding: 0 var(--size-2-2);
+  border-radius: 0;
+  background-color: var(--background-primary);
+  background-image: linear-gradient(
+    var(--background-modifier-hover),
+    var(--background-modifier-hover)
+  );
+  --icon-size: var(--icon-xs);
+  --icon-stroke: var(--icon-xs-stroke-width);
+}
+
+.axonite-projects-gantt-sprint:hover .axonite-projects-gantt-sprint-capacity {
+  display: flex;
+}
+
+.axonite-projects-gantt-sprint .axonite-projects-gantt-sprint-capacity:hover {
+  background-image: linear-gradient(
+    var(--background-modifier-active-hover),
+    var(--background-modifier-active-hover)
+  );
+  color: var(--text-normal);
+}
+
 /* Период шкалы (суперспринт, …) — та же ячейка, что спринт, но двигается: тело
    переносит период, края (`.axonite-projects-gantt-handle`) двигают начало и конец. */
 .axonite-projects-gantt-sprint.is-period {
@@ -3066,4 +3100,147 @@
   align-items: center;
   gap: var(--size-4-1);
   cursor: pointer;
+}
+
+/* Попап капасити спринта (`SprintCapacityModal`): таблица человеко-дней по людям,
+   карточки прогноза/факта и истории скорости, внизу — состояние Jira. */
+.axonite-projects-capacity-modal {
+  width: min(640px, 92vw);
+}
+
+.axonite-projects-capacity-meta {
+  margin-bottom: var(--size-4-3);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.axonite-projects-capacity-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-ui-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.axonite-projects-capacity-table th,
+.axonite-projects-capacity-table td {
+  padding: var(--size-2-2) var(--size-4-2);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.axonite-projects-capacity-table th:first-child,
+.axonite-projects-capacity-table td:first-child {
+  text-align: left;
+}
+
+.axonite-projects-capacity-table th {
+  border-bottom: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+  font-weight: var(--font-normal);
+}
+
+.axonite-projects-capacity-table td.is-muted {
+  color: var(--text-faint);
+}
+
+.axonite-projects-capacity-table tfoot td {
+  border-top: 1px solid var(--background-modifier-border);
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-capacity-hint {
+  margin-top: var(--size-4-1);
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.axonite-projects-capacity-cards {
+  display: flex;
+  gap: var(--size-4-3);
+  margin-top: var(--size-4-4);
+}
+
+.axonite-projects-capacity-card {
+  flex: 1;
+  min-width: 0;
+  padding: var(--size-4-2) var(--size-4-3);
+  border-radius: var(--radius-m);
+  background-color: var(--background-secondary);
+}
+
+.axonite-projects-capacity-card.is-history {
+  flex: 1.6;
+}
+
+.axonite-projects-capacity-card-label {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.axonite-projects-capacity-card-value {
+  font-size: var(--font-ui-large);
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-capacity-card-note {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.axonite-projects-capacity-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--size-4-1);
+  height: 72px;
+  margin-top: var(--size-4-1);
+}
+
+.axonite-projects-capacity-bar {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--size-2-1);
+  min-width: 0;
+  height: 100%;
+  cursor: pointer;
+}
+
+.axonite-projects-capacity-bar-column {
+  width: 100%;
+  max-height: calc(100% - 1.4em);
+  border-radius: var(--radius-s);
+  background-color: var(--interactive-accent);
+}
+
+.axonite-projects-capacity-bar.is-uncounted .axonite-projects-capacity-bar-column {
+  opacity: 0.4;
+}
+
+.axonite-projects-capacity-bar.is-excluded .axonite-projects-capacity-bar-column {
+  border: 1px dashed var(--text-faint);
+  background-color: transparent;
+}
+
+.axonite-projects-capacity-bar-label {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.axonite-projects-capacity-bar.is-excluded .axonite-projects-capacity-bar-label {
+  text-decoration: line-through;
+}
+
+.axonite-projects-capacity-bar.is-current .axonite-projects-capacity-bar-label {
+  color: var(--text-normal);
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-capacity-modal .setting-item:first-of-type {
+  margin-top: var(--size-4-3);
 }

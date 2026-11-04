@@ -229,6 +229,28 @@ export function asIsoDate(value: unknown): string | undefined {
   return match ? match[1] : undefined;
 }
 
+/**
+ * A finite number from frontmatter: a number, or a numeric string (a decimal comma
+ * allowed); `undefined` for anything else.
+ */
+export function asNumber(value: unknown): number | undefined {
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (typeof value !== "string" || value.trim() === "") return undefined;
+  const number = Number(value.trim().replace(",", "."));
+  return Number.isFinite(number) ? number : undefined;
+}
+
+/**
+ * A share 0…1 from frontmatter: a number or a numeric string, or a percentage
+ * («50%»); clamped into the range. `undefined` for anything else.
+ */
+export function asShare(value: unknown): number | undefined {
+  const text = typeof value === "string" ? value.trim() : undefined;
+  const percent = text?.endsWith("%") ? asNumber(text.slice(0, -1)) : undefined;
+  const share = percent !== undefined ? percent / 100 : asNumber(value);
+  return share === undefined ? undefined : Math.min(Math.max(share, 0), 1);
+}
+
 function isStreamStatus(value: unknown): value is StreamStatus {
   return typeof value === "string" && (STREAM_STATUSES as readonly string[]).includes(value);
 }

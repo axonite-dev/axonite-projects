@@ -97,7 +97,7 @@ import {
   streamToRow,
 } from "@/streamsView";
 import { StreamsRefreshTarget } from "@/StreamsWidget";
-import { sprintSegments, Team } from "@/teams";
+import { Sprint, sprintSegments, Team } from "@/teams";
 import {
   Absence,
   absenceLabel,
@@ -216,6 +216,8 @@ function namesShortForms(names: readonly string[]): string[] {
   }
   return out;
 }
+/** Narrowest sprint cell (px) that gets the capacity gauge on hover. */
+const MIN_CAPACITY_CELL = 40;
 /** Pointer travel (px) below which a press-and-release counts as a click, not a drag. */
 const CLICK_SLOP = 3;
 /**
@@ -616,6 +618,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
      * plugin redraws the views when they land.
      */
     private readonly syncDuty: (source: DutySource, schedule: string) => Promise<void>,
+    /** Opens the capacity popup of a team's sprint. */
+    private readonly openCapacity: (
+      projectFolder: string,
+      teamPath: string,
+      sprintPath: string,
+    ) => void,
   ) {
     super(leaf);
     // A static view, not a navigable file view: no back/forward history entries.
@@ -2541,8 +2549,31 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       bar.addEventListener("pointerenter", () => this.showSprintBand(segment));
       bar.addEventListener("pointerleave", () => this.showSprintBand(null));
       bar.addEventListener("click", () => this.openStream(sprint.path));
+      if (segment.days * dayWidth >= MIN_CAPACITY_CELL) this.addCapacityButton(bar, team, sprint);
     }
     return label;
+  }
+
+  /**
+   * The gauge shown at the right edge of a hovered sprint cell — the right edge of its
+   * visible part, when the cell runs past the scroller — opening the sprint's capacity
+   * popup; its click stays off the cell, which would open the sprint note.
+   */
+  private addCapacityButton(bar: HTMLElement, team: Team, sprint: Sprint): void {
+    const button = bar.createDiv({ cls: "axonite-projects-gantt-sprint-capacity clickable-icon" });
+    setIcon(button, "gauge");
+    setTooltip(button, "Капасити спринта");
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.openCapacity(this.projectFolder, team.path, sprint.path);
+    });
+    bar.addEventListener("pointerenter", () => {
+      const scroller = this.scrollEl;
+      const visibleRight = scroller
+        ? scroller.getBoundingClientRect().left + scroller.clientWidth
+        : Infinity;
+      button.style.right = `${Math.max(0, bar.getBoundingClientRect().right - visibleRight)}px`;
+    });
   }
 
   /**

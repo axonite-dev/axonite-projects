@@ -1,0 +1,317 @@
+import { dayIndexOf, isWeekend, isoOfDayIndex } from "@/gantt";
+import { DutyShift, dutyRuns, localNoonOfDay } from "@/duty";
+import type { Person } from "@/persons";
+import type { Sprint, Team } from "@/teams";
+import type { VelocitySprint } from "@/integrations";
+
+/**
+ * Sprint capacity — «yesterday's weather» normalised by availability. A sprint's
+ * capacity is the team's **person-days**: each member's workdays, less their absences
+ * and a share (`duty_load`) of their on-call workdays, times their `capacity` share.
+ * The closed sprints give **points per person-day** (`done_points / capacity_days`,
+ * both written into the sprint note); the forecast is the coming sprint's person-days
+ * times the median of the last {@link VELOCITY_HISTORY} of them. A failed sprint is
+ * left out by hand (`velocity_exclude`). There is no separate focus factor: meetings,
+ * interruptions and the team's way of estimating already sit in the history.
+ */
+
+/** How many closed sprints the velocity is the median of. */
+export const VELOCITY_HISTORY = 5;
+/** Fewer counted sprints than this, and there is no forecast — only person-days. */
+export const MIN_VELOCITY_HISTORY = 3;
+/** How many ended sprints back the capacity snapshot is written into (see `snapshotDue`). */
+export const CAPACITY_SNAPSHOT_DEPTH = 8;
+
+/** The workdays (Monday to Friday) of `[start, end]`, inclusive, as day indices. */
+export function workdaysOf(start: number, end: number): number[] {
+  const days: number[] = [];
+  for (let day = start; day <= end; day++) if (!isWeekend(day)) days.push(day);
+  return days;
+}
+
+/**
+ * The days each person is on duty within `[first, last]`, keyed by lower-cased email:
+ * a day belongs to whoever is on duty at its local noon (`dutyRuns`, the rule the duty
+ * cells follow). Shifts of every schedule go in together — a person on duty in two
+ * rotations on one day is on duty once.
+ */
+export function dutyDaysByEmail(
+  schedules: readonly (readonly DutyShift[])[],
+  first: number,
+  last: number,
+  noonOfDay: (day: number) => number = localNoonOfDay,
+): Map<string, Set<number>> {
+  const byEmail = new Map<string, Set<number>>();
+  for (const shifts of schedules) {
+    for (const run of dutyRuns([...shifts], first, last, noonOfDay)) {
+      for (const shift of run.shifts) {
+        const email = shift.email?.toLowerCase();
+        if (!email) continue;
+        let days = byEmail.get(email);
+        if (!days) byEmail.set(email, (days = new Set()));
+        for (let day = run.start; day <= run.end; day++) days.add(day);
+      }
+    }
+  }
+  return byEmail;
+}
+
+/** A member's line of the capacity table. */
+export interface PersonCapacity {
+  person: Person;
+  /** Workdays of the sprint. */
+  workdays: number;
+  /** Workdays the person is absent. */
+  absenceDays: number;
+  /** Workdays the person is on duty and not absent. */
+  dutyDays: number;
+  /** Person-days lost to the duty: `dutyDays × duty_load`. */
+  dutyLoss: number;
+  /** The person's `capacity` share. */
+  share: number;
+  /** `(workdays − absenceDays − dutyLoss) × share`, never below zero. */
+  days: number;
+}
+
+/** A sprint's capacity: the members' lines and their sum. */
+export interface SprintCapacity {
+  /** First and last day of the sprint, day indices. */
+  start: number;
+  end: number;
+  workdays: number;
+  persons: PersonCapacity[];
+  /** Person-days of the team. */
+  days: number;
+}
+
+/** The workdays of `[start, end]` a person is absent, whatever the absence's kind. */
+function absentWorkdays(person: Person, workdays: ReadonlySet<number>): Set<number> {
+  const absent = new Set<number>();
+  for (const absence of person.absences) {
+    if (!absence.start || !absence.end) continue;
+    const from = dayIndexOf(absence.start);
+    const to = dayIndexOf(absence.end);
+    for (let day = from; day <= to; day++) if (workdays.has(day)) absent.add(day);
+  }
+  return absent;
+}
+
+/**
+ * The capacity of `sprint` for `members` (the team's persons, in display order).
+ * `dutyDays` comes from {@link dutyDaysByEmail}; a member without an email is never
+ * on duty. `null` for a sprint without dates.
+ */
+export function sprintCapacity(
+  sprint: Sprint,
+  members: readonly Person[],
+  dutyLoad: number,
+  dutyDays: ReadonlyMap<string, ReadonlySet<number>>,
+): SprintCapacity | null {
+  if (!sprint.start || !sprint.end) return null;
+  const start = dayIndexOf(sprint.start);
+  const end = dayIndexOf(sprint.end);
+  const workdayList = workdaysOf(start, end);
+  const workdays = new Set(workdayList);
+  const persons = members.map((person): PersonCapacity => {
+    const absent = absentWorkdays(person, workdays);
+    const onDuty = person.email ? dutyDays.get(person.email) : undefined;
+    let duty = 0;
+    for (const day of onDuty ?? []) if (workdays.has(day) && !absent.has(day)) duty++;
+    const dutyLoss = duty * dutyLoad;
+    const available = Math.max(0, workdays.size - absent.size - dutyLoss);
+    return {
+      person,
+      workdays: workdays.size,
+      absenceDays: absent.size,
+      dutyDays: duty,
+      dutyLoss,
+      share: person.capacity,
+      days: available * person.capacity,
+    };
+  });
+  return {
+    start,
+    end,
+    workdays: workdays.size,
+    persons,
+    days: persons.reduce((sum, line) => sum + line.days, 0),
+  };
+}
+
+/** The members of `team` among `persons`, in the order of the project's persons. */
+export function teamMembers(team: Team, persons: readonly Person[]): Person[] {
+  const paths = new Set(team.memberPaths);
+  return persons.filter((person) => paths.has(person.path));
+}
+
+/** `true` once the sprint's last day is behind `today`. */
+export function sprintEnded(sprint: Sprint, today: number): boolean {
+  return sprint.end !== undefined && dayIndexOf(sprint.end) < today;
+}
+
+/** A closed sprint's place in the velocity history. */
+export interface VelocityPoint {
+  sprint: Sprint;
+  /** `done_points / capacity_days`. */
+  rate: number;
+  /** Left out by hand (`velocity_exclude`). */
+  excluded: boolean;
+}
+
+/**
+ * The ended sprints of `sprints` (sorted by start) before `before` (a day index — the
+ * first day of the sprint the forecast is for, or today) that have both `done_points`
+ * and a positive `capacity_days`, most recent last; at most `limit` of them.
+ */
+export function velocityHistory(
+  sprints: readonly Sprint[],
+  before: number,
+  limit = CAPACITY_SNAPSHOT_DEPTH,
+): VelocityPoint[] {
+  const points: VelocityPoint[] = [];
+  for (const sprint of sprints) {
+    if (!sprint.end || dayIndexOf(sprint.end) >= before) continue;
+    if (sprint.donePoints === undefined || !sprint.capacityDays || sprint.capacityDays <= 0)
+      continue;
+    points.push({
+      sprint,
+      rate: sprint.donePoints / sprint.capacityDays,
+      excluded: sprint.velocityExclude,
+    });
+  }
+  return points.slice(-limit);
+}
+
+/** The median of `values` (not empty). */
+function median(sorted: readonly number[]): number {
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+/** Points per person-day: the median of the counted sprints and its spread. */
+export interface Velocity {
+  /** How many sprints it is made of. */
+  count: number;
+  median: number;
+  /** The lower and upper quartile-ish bounds: the 2nd and 4th of five, min and max of three. */
+  low: number;
+  high: number;
+}
+
+/**
+ * The velocity of the last {@link VELOCITY_HISTORY} non-excluded sprints of `history`;
+ * `null` with fewer than {@link MIN_VELOCITY_HISTORY}.
+ */
+export function velocityOf(history: readonly VelocityPoint[]): Velocity | null {
+  const rates = history
+    .filter((point) => !point.excluded)
+    .slice(-VELOCITY_HISTORY)
+    .map((point) => point.rate);
+  if (rates.length < MIN_VELOCITY_HISTORY) return null;
+  const sorted = [...rates].sort((a, b) => a - b);
+  const n = sorted.length;
+  return {
+    count: n,
+    median: median(sorted),
+    low: sorted[Math.floor((n - 1) / 4)],
+    high: sorted[Math.ceil((3 * (n - 1)) / 4)],
+  };
+}
+
+/** The forecast of a sprint with `days` person-days, in points. */
+export interface Forecast {
+  points: number;
+  low: number;
+  high: number;
+}
+
+export function forecastOf(days: number, velocity: Velocity): Forecast {
+  return {
+    points: Math.round(days * velocity.median),
+    low: Math.round(days * velocity.low),
+    high: Math.round(days * velocity.high),
+  };
+}
+
+/**
+ * The ended sprints that still lack `capacity_days`, among the last
+ * {@link CAPACITY_SNAPSHOT_DEPTH} ended ones.
+ */
+export function snapshotDue(sprints: readonly Sprint[], today: number): Sprint[] {
+  const ended = sprints.filter((sprint) => sprint.start && sprintEnded(sprint, today));
+  return ended
+    .slice(-CAPACITY_SNAPSHOT_DEPTH)
+    .filter((sprint) => sprint.capacityDays === undefined);
+}
+
+/** The local calendar day of an ISO date-time, as a day index. */
+function localDayOf(iso: string): number | null {
+  const time = Date.parse(iso);
+  if (!Number.isFinite(time)) return null;
+  const date = new Date(time);
+  return Math.round(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000);
+}
+
+/** What a Jira sprint writes into the sprint note it is matched with. */
+export interface VelocityMatch {
+  sprint: Sprint;
+  jira: VelocitySprint;
+}
+
+/**
+ * Pairs the board's closed sprints with the team's sprint notes: a note already
+ * carrying a `jira_sprint` keeps it; the rest go by the largest overlap of dates
+ * (at least a day), each Jira sprint and each note used once.
+ */
+export function matchVelocitySprints(
+  sprints: readonly Sprint[],
+  jiraSprints: readonly VelocitySprint[],
+): VelocityMatch[] {
+  const matches: VelocityMatch[] = [];
+  const usedJira = new Set<string>();
+  const usedNotes = new Set<string>();
+  const byId = new Map(jiraSprints.map((jira) => [jira.id, jira]));
+  for (const sprint of sprints) {
+    const jira = sprint.jiraSprint ? byId.get(sprint.jiraSprint) : undefined;
+    if (!jira) continue;
+    matches.push({ sprint, jira });
+    usedJira.add(jira.id);
+    usedNotes.add(sprint.path);
+  }
+  const candidates: { sprint: Sprint; jira: VelocitySprint; overlap: number }[] = [];
+  for (const jira of jiraSprints) {
+    if (usedJira.has(jira.id)) continue;
+    const from = localDayOf(jira.start);
+    const to = localDayOf(jira.end);
+    if (from === null || to === null) continue;
+    for (const sprint of sprints) {
+      if (usedNotes.has(sprint.path) || sprint.jiraSprint || !sprint.start || !sprint.end) continue;
+      const overlap =
+        Math.min(to, dayIndexOf(sprint.end)) - Math.max(from, dayIndexOf(sprint.start)) + 1;
+      if (overlap > 0) candidates.push({ sprint, jira, overlap });
+    }
+  }
+  candidates.sort((a, b) => b.overlap - a.overlap);
+  for (const { sprint, jira } of candidates) {
+    if (usedJira.has(jira.id) || usedNotes.has(sprint.path)) continue;
+    matches.push({ sprint, jira });
+    usedJira.add(jira.id);
+    usedNotes.add(sprint.path);
+  }
+  return matches;
+}
+
+/** The `[from, to)` instants covering the days `[first, last]`, for fetching shifts. */
+export function dayWindow(first: number, last: number): { from: Date; to: Date } {
+  const [fy, fm, fd] = isoOfDayIndex(first).split("-").map(Number);
+  const [ty, tm, td] = isoOfDayIndex(last + 1)
+    .split("-")
+    .map(Number);
+  return { from: new Date(fy, fm - 1, fd), to: new Date(ty, tm - 1, td) };
+}
+
+/** A number of person-days or points for display: at most one decimal, no trailing zero. */
+export function formatAmount(value: number): string {
+  const rounded = Math.round(value * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace(".", ",");
+}

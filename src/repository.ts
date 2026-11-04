@@ -271,6 +271,67 @@ export class ProjectsRepository {
     }
   }
 
+  /**
+   * Writes what Jira knows of a closed sprint into its note: `jira_sprint`, and the
+   * planned / done points when the velocity report has them. Untouched when nothing
+   * changes, so an hourly sync does not rewrite the notes. Returns whether it wrote.
+   */
+  async setSprintVelocity(
+    sprint: Sprint,
+    jiraSprint: string,
+    planned: number | undefined,
+    done: number | undefined,
+  ): Promise<boolean> {
+    if (
+      sprint.jiraSprint === jiraSprint &&
+      (planned === undefined || sprint.plannedPoints === planned) &&
+      (done === undefined || sprint.donePoints === done)
+    ) {
+      return false;
+    }
+    const file = this.app.vault.getAbstractFileByPath(sprint.path);
+    if (!(file instanceof TFile)) throw new Error(`Заметка спринта не найдена: ${sprint.path}`);
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      fm.jira_sprint = /^\d+$/.test(jiraSprint) ? Number(jiraSprint) : jiraSprint;
+      if (planned !== undefined) fm.planned_points = planned;
+      if (done !== undefined) fm.done_points = done;
+    });
+    return true;
+  }
+
+  /** Writes a sprint note's `capacity_days` — the team's person-days, once it is over. */
+  async setSprintCapacityDays(path: string, days: number): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) throw new Error(`Заметка спринта не найдена: ${path}`);
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      fm.capacity_days = Math.round(days * 10) / 10;
+    });
+  }
+
+  /** Leaves a sprint out of the velocity (`velocity_exclude` with a reason), or back in. */
+  async setSprintExclusion(path: string, excluded: boolean, reason: string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) throw new Error(`Заметка спринта не найдена: ${path}`);
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      if (excluded) fm.velocity_exclude = true;
+      else delete fm.velocity_exclude;
+      const text = reason.trim();
+      if (excluded && text.length > 0) fm.velocity_exclude_reason = text;
+      else delete fm.velocity_exclude_reason;
+    });
+  }
+
+  /** Writes a team note's `jira_board`; an empty id removes it. */
+  async setTeamJiraBoard(path: string, board: string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) throw new Error(`Заметка команды не найдена: ${path}`);
+    const id = board.trim();
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      if (id.length === 0) delete fm.jira_board;
+      else fm.jira_board = /^\d+$/.test(id) ? Number(id) : id;
+    });
+  }
+
   /** Writes an absence note's `start` / `end` (`YYYY-MM-DD`, inclusive). */
   async setAbsenceDates(path: string, start: string, end: string): Promise<void> {
     const file = this.app.vault.getAbstractFileByPath(path);
@@ -502,6 +563,7 @@ export class ProjectsRepository {
         lastName: person.lastName,
         title: personFullName(person),
         email: person.email?.toLowerCase(),
+        capacity: 1,
         absences: [],
       },
     };

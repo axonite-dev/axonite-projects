@@ -1,5 +1,5 @@
 import { dayIndexOf, GanttRange, isoOfDayIndex } from "@/gantt";
-import { asIsoDate, linkpathOf, RawFrontmatter } from "@/model";
+import { asIsoDate, asNumber, asShare, linkpathOf, RawFrontmatter } from "@/model";
 
 /**
  * Teams and their sprints — a project's second branch next to `Streams/`:
@@ -42,6 +42,18 @@ export interface Sprint {
   start?: string;
   /** Last day, inclusive, `YYYY-MM-DD`. */
   end?: string;
+  /** `jira_sprint`: the id of the Jira sprint this note was matched with (see `capacity.ts`). */
+  jiraSprint?: string;
+  /** `planned_points`: story points committed at the sprint's start, from Jira. */
+  plannedPoints?: number;
+  /** `done_points`: story points completed by its close, from Jira. */
+  donePoints?: number;
+  /** `capacity_days`: the team's person-days, written once the sprint is over. */
+  capacityDays?: number;
+  /** `velocity_exclude`: a failed sprint left out of the velocity. */
+  velocityExclude: boolean;
+  /** `velocity_exclude_reason`: why it is left out. */
+  velocityExcludeReason?: string;
 }
 
 /** A team note with its sprints (sorted by start). */
@@ -58,11 +70,17 @@ export interface Team {
   members: string[];
   /** Vault paths of the person notes `members` resolves to. Filled by the repository. */
   memberPaths: string[];
+  /** `duty_load`: the share of an on-call workday lost to the duty, 0…1 (default 0.5). */
+  dutyLoad: number;
+  /** `jira_board`: the id of the Jira board the team's velocity is read from. */
+  jiraBoard?: string;
 }
 
 export const DEFAULT_SPRINT_DAYS = 14;
 export const DEFAULT_SPRINT_NAME = "S{n}";
 export const DEFAULT_SPRINT_HORIZON = 3;
+/** The share of an on-call workday lost to the duty, unless the team note says otherwise. */
+export const DEFAULT_DUTY_LOAD = 0.5;
 /** The farthest a cadence may reach ahead, so a typo cannot flood the vault with notes. */
 const MAX_SPRINT_HORIZON = 26;
 
@@ -121,6 +139,8 @@ export function parseTeamFrontmatter(
     sprints: [],
     members: parseMembers(fm.members),
     memberPaths: [],
+    dutyLoad: asShare(fm.duty_load) ?? DEFAULT_DUTY_LOAD,
+    jiraBoard: asTrimmedString(fm.jira_board),
   };
 }
 
@@ -144,6 +164,12 @@ export function parseSprintFrontmatter(
     number: asInteger(fm.number),
     start: dated ? start : undefined,
     end: dated ? end : undefined,
+    jiraSprint: asTrimmedString(fm.jira_sprint),
+    plannedPoints: asNumber(fm.planned_points),
+    donePoints: asNumber(fm.done_points),
+    capacityDays: asNumber(fm.capacity_days),
+    velocityExclude: fm.velocity_exclude === true || fm.velocity_exclude === "true",
+    velocityExcludeReason: asTrimmedString(fm.velocity_exclude_reason),
   };
 }
 

@@ -1,0 +1,115 @@
+import { asArray, asObject, asText, getJson } from "@/apiJson";
+import type {
+  IntegrationAuth,
+  VelocityBoard,
+  VelocityProvider,
+  VelocitySprint,
+} from "@/integrations";
+
+/**
+ * Jira's velocity: a board's closed sprints with their committed and completed
+ * estimates. The sprints and their dates come from the Agile REST API; the estimates
+ * from the board's velocity report (`greenhopper`), which sums the board's own
+ * estimation statistic — so the Story Points field's id never has to be known.
+ */
+
+/** The site's address without a trailing slash; `https://` added when the scheme is missing. */
+function siteBase(auth: IntegrationAuth): string {
+  const site = (auth.site ?? "").trim().replace(/\/+$/, "");
+  return /^https?:\/\//i.test(site) ? site : `https://${site}`;
+}
+
+/** Base64 of the UTF-8 bytes of `text` (`btoa` alone takes Latin-1 only). */
+function base64(text: string): string {
+  let binary = "";
+  for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+/**
+ * Jira Cloud signs in with the account's email and an API token (Basic); a server's
+ * personal access token goes without an email (Bearer).
+ */
+function headers(auth: IntegrationAuth): Record<string, string> {
+  const email = auth.email?.trim();
+  const authorization = email
+    ? `Basic ${base64(`${email}:${auth.apiKey}`)}`
+    : `Bearer ${auth.apiKey}`;
+  return { Authorization: authorization, Accept: "application/json" };
+}
+
+/** Pages of the Agile API's paged lists (`values`, `isLast`), up to a sane cap. */
+async function pagedValues(url: string, auth: IntegrationAuth, maxPages = 20): Promise<unknown[]> {
+  const values: unknown[] = [];
+  for (let page = 0, startAt = 0; page < maxPages; page++) {
+    const separator = url.includes("?") ? "&" : "?";
+    const body = asObject(
+      await getJson("Jira", `${url}${separator}startAt=${startAt}&maxResults=50`, headers(auth)),
+    );
+    const items = asArray(body?.values);
+    values.push(...items);
+    if (body?.isLast !== false || items.length === 0) break;
+    startAt += items.length;
+  }
+  return values;
+}
+
+/** The estimate value of a velocity entry's `estimated` / `committed` object. */
+function estimate(value: unknown): number | undefined {
+  const raw = asObject(value)?.value;
+  return typeof raw === "number" && Number.isFinite(raw) ? raw : undefined;
+}
+
+export const jiraVelocity: VelocityProvider = {
+  /** `GET /rest/agile/1.0/board`: the boards the account sees (scrum ones are what matter). */
+  async listBoards(auth: IntegrationAuth): Promise<VelocityBoard[]> {
+    const boards: VelocityBoard[] = [];
+    for (const raw of await pagedValues(`${siteBase(auth)}/rest/agile/1.0/board`, auth, 4)) {
+      const item = asObject(raw);
+      const id = asText(item?.id);
+      const name = asText(item?.name);
+      if (id && name) boards.push({ id, name, type: asText(item?.type) });
+    }
+    return boards;
+  },
+
+  /**
+   * The board's closed sprints with dates (`GET /rest/agile/1.0/board/{id}/sprint?state=closed`)
+   * joined with the velocity report (`GET /rest/greenhopper/1.0/rapid/charts/velocity`),
+   * which covers the latest closed sprints only; older ones come without points.
+   */
+  async fetchVelocity(board: string, auth: IntegrationAuth): Promise<VelocitySprint[]> {
+    const base = siteBase(auth);
+    const id = encodeURIComponent(board);
+    const sprints = await pagedValues(
+      `${base}/rest/agile/1.0/board/${id}/sprint?state=closed`,
+      auth,
+    );
+    const report = asObject(
+      await getJson(
+        "Jira",
+        `${base}/rest/greenhopper/1.0/rapid/charts/velocity?rapidViewId=${id}`,
+        headers(auth),
+      ),
+    );
+    const stats = asObject(report?.velocityStatEntries) ?? {};
+    const result: VelocitySprint[] = [];
+    for (const raw of sprints) {
+      const item = asObject(raw);
+      const sprintId = asText(item?.id);
+      const start = asText(item?.startDate);
+      const end = asText(item?.endDate) ?? asText(item?.completeDate);
+      if (!sprintId || !start || !end) continue;
+      const entry = asObject(stats[sprintId]);
+      result.push({
+        id: sprintId,
+        name: asText(item?.name) ?? sprintId,
+        start,
+        end,
+        planned: estimate(entry?.estimated),
+        done: estimate(entry?.completed),
+      });
+    }
+    return result;
+  },
+};

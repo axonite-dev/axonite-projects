@@ -10,7 +10,7 @@ import { CAPABILITY_LABELS, capabilitiesOf, IntegrationId, INTEGRATIONS } from "
  */
 export class IntegrationModal extends Modal {
   private statusEl!: HTMLElement;
-  private checkButton!: ButtonComponent;
+  private checkButton: ButtonComponent | null = null;
 
   constructor(
     app: App,
@@ -64,6 +64,34 @@ export class IntegrationModal extends Modal {
         );
     }
 
+    if (def.account) {
+      new Setting(contentEl)
+        .setName("Адрес")
+        .setDesc("Адрес сайта Jira.")
+        .addText((text) =>
+          text
+            .setPlaceholder("https://company.atlassian.net")
+            .setValue(settings.site ?? "")
+            .onChange(async (value) => {
+              settings.site = value.trim();
+              await this.plugin.saveSettings();
+              this.syncCheck();
+            }),
+        );
+      new Setting(contentEl)
+        .setName("Email")
+        .setDesc("Email аккаунта, которому выдан токен; для Jira Server оставьте пустым.")
+        .addText((text) =>
+          text
+            .setPlaceholder("name@company.com")
+            .setValue(settings.email ?? "")
+            .onChange(async (value) => {
+              settings.email = value.trim();
+              await this.plugin.saveSettings();
+            }),
+        );
+    }
+
     new Setting(contentEl).setName("Подключение").then((setting) => {
       this.statusEl = setting.descEl;
       setting.addButton((button) => {
@@ -79,11 +107,13 @@ export class IntegrationModal extends Modal {
     this.onDone?.();
   }
 
-  /** Offers the check only once a key is set. */
+  /** Offers the check only once a key (and, for a site-hosted service, the site) is set. */
   private syncCheck(): void {
+    if (!this.checkButton) return;
     const ready = this.plugin.integrationAuth(this.id) !== null;
     this.checkButton.setDisabled(!ready);
-    this.setStatus(ready ? "Ключ задан." : "Ключ не задан.", false);
+    const missing = INTEGRATIONS[this.id].account ? "Ключ или адрес не заданы." : "Ключ не задан.";
+    this.setStatus(ready ? "Ключ задан." : missing, false);
   }
 
   private setStatus(text: string, error: boolean): void {
@@ -94,17 +124,23 @@ export class IntegrationModal extends Modal {
   /** Asks the service for what the integration provides, so a wrong key shows here. */
   private async check(): Promise<void> {
     const auth = this.plugin.integrationAuth(this.id);
-    const duties = INTEGRATIONS[this.id].duties;
-    if (!auth || !duties) return;
-    this.checkButton.setDisabled(true);
+    const { duties, velocity } = INTEGRATIONS[this.id];
+    if (!auth || (!duties && !velocity)) return;
+    this.checkButton?.setDisabled(true);
     this.setStatus("Проверяю…", false);
     try {
-      const schedules = await duties.listSchedules(auth);
-      this.setStatus(`Подключено. Расписаний дежурств: ${schedules.length}.`, false);
+      if (duties) {
+        const schedules = await duties.listSchedules(auth);
+        this.setStatus(`Подключено. Расписаний дежурств: ${schedules.length}.`, false);
+      } else if (velocity) {
+        const boards = await velocity.listBoards(auth);
+        const scrum = boards.filter((board) => board.type === "scrum").length;
+        this.setStatus(`Подключено. Досок: ${boards.length}, из них scrum: ${scrum}.`, false);
+      }
     } catch (error) {
       this.setStatus(error instanceof Error ? error.message : String(error), true);
     } finally {
-      this.checkButton.setDisabled(false);
+      this.checkButton?.setDisabled(false);
     }
   }
 }

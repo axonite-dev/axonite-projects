@@ -1,5 +1,5 @@
 import { dayIndexOf, GanttRange, isWeekend } from "@/gantt";
-import { asIsoDate, KindDef, RawFrontmatter } from "@/model";
+import { asIsoDate, asShare, KindDef, RawFrontmatter } from "@/model";
 
 /**
  * Persons and their absences — a project's third branch next to `Streams/` and `Teams/`:
@@ -42,6 +42,11 @@ export interface Person {
   title: string;
   /** `email`, lower-cased — how an on-call shift from a scheduler finds the person. */
   email?: string;
+  /**
+   * `capacity`: the share of the person's time the team plans on, 0…1 (a lead, a
+   * part-time guest from another team); 1 when unset. See `capacity.ts`.
+   */
+  capacity: number;
   absences: Absence[];
 }
 
@@ -109,6 +114,7 @@ export function parsePersonFrontmatter(
     lastName,
     title: fullName.length > 0 ? fullName : (asTrimmedString(fm.title) ?? folder),
     email: asTrimmedString(fm.email)?.toLowerCase(),
+    capacity: asShare(fm.capacity) ?? 1,
     absences: [],
   };
 }

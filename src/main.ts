@@ -66,14 +66,15 @@ import {
   sanitizeStoredStreamViews,
   StreamsViewStore,
 } from "@/streamViewStore";
-import { isoOfDayIndex } from "@/gantt";
 import {
   DUTY_SYNC_FUTURE_DAYS,
   DUTY_SYNC_PAST_DAYS,
   DutyCacheEntry,
   dutyCacheKey,
+  DutyShift,
   DutySource,
 } from "@/duty";
+import type { Sprint, Team } from "@/teams";
 import {
   defaultIntegrationSettings,
   IntegrationAuth,
@@ -82,6 +83,16 @@ import {
   INTEGRATIONS,
 } from "@/integrations";
 import { CreateDutyModal } from "@/CreateDutyModal";
+import {
+  dayWindow,
+  dutyDaysByEmail,
+  matchVelocitySprints,
+  snapshotDue,
+  sprintCapacity,
+  teamMembers,
+} from "@/capacity";
+import { SprintCapacityModal } from "@/SprintCapacityModal";
+import { dayIndexOf, isoOfDayIndex, todayDayIndex } from "@/gantt";
 
 /**
  * Shape of the plugin's `data.json`: settings plus the persisted per-block streams
@@ -156,6 +167,13 @@ export default class AxoniteProjectsPlugin extends Plugin {
   private dutyQueue: Promise<void> = Promise.resolve();
   /** The last synced on-call shifts per schedule; loaded from / saved to `data.json`. */
   private dutyCache: Record<string, DutyCacheEntry> = {};
+  /** Serializes the velocity syncs (Jira points and capacity snapshots). */
+  private velocityQueue: Promise<void> = Promise.resolve();
+  /**
+   * The last velocity sync of each team, by team note path: when it ran and why it
+   * failed, when it did. Kept in memory only — the sprint notes carry the data.
+   */
+  readonly velocityState = new Map<string, { at: Date; error?: string }>();
   /** Redraws the live streams views (set once they are registered). */
   private refreshViews: () => void = () => {};
   /** Closes the open projects menu, or `null` when none is open. */
@@ -274,6 +292,11 @@ export default class AxoniteProjectsPlugin extends Plugin {
         if (this.repository.isPeriodTrackPath(file)) syncDutiesSoon();
       }),
     );
+
+    // Sprint velocity — the points of the closed sprints from Jira, and the capacity
+    // snapshot of the sprints just over: at start-up and hourly.
+    this.app.workspace.onLayoutReady(() => void this.syncVelocity());
+    this.registerInterval(window.setInterval(() => void this.syncVelocity(), 60 * 60 * 1000));
 
     this.addCommand({
       id: "change-stream-status",
@@ -426,6 +449,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
           (projectFolder) => this.openCreateDutyModal(projectFolder),
           (source, schedule) => this.dutyCache[dutyCacheKey(source, schedule)] ?? null,
           (source, schedule) => this.syncDuties(false, dutyCacheKey(source, schedule)),
+          (projectFolder, teamPath, sprintPath) =>
+            this.openSprintCapacity(projectFolder, teamPath, sprintPath),
         ),
     );
     // Вкладки проектов, открытые в прошлой сессии, восстанавливаются сами: Obsidian
@@ -1047,16 +1072,136 @@ export default class AxoniteProjectsPlugin extends Plugin {
     return this.dutyQueue;
   }
 
+  /** The cached shifts of a duty schedule, or `null` before its first sync. */
+  cachedDutyShifts(source: DutySource, schedule: string): DutyCacheEntry | null {
+    return this.dutyCache[dutyCacheKey(source, schedule)] ?? null;
+  }
+
+  /**
+   * The velocity sync of every team (or only the one at `onlyTeam`): the closed
+   * sprints of the team's `jira_board` are matched with its sprint notes and their
+   * points written (`ProjectsRepository.setSprintVelocity`), and the ended sprints
+   * without `capacity_days` get it (see `snapshotDue`) — computed with shifts fetched
+   * anew for their window, since the duty cache keeps only the recent past. A team's
+   * failure is kept in {@link velocityState} and leaves its notes as they were.
+   * `notify` reports the outcome.
+   */
+  syncVelocity(notify = false, onlyTeam?: string): Promise<void> {
+    this.velocityQueue = this.velocityQueue.then(async () => {
+      let projects;
+      try {
+        projects = this.repository.buildTree().projects;
+      } catch (error) {
+        if (!(error instanceof RootFolderMissingError)) console.error(error);
+        return;
+      }
+      const today = todayDayIndex();
+      const failed: string[] = [];
+      let synced = 0;
+      for (const project of projects) {
+        for (const team of project.teams) {
+          if (onlyTeam !== undefined && team.path !== onlyTeam) continue;
+          const errors: string[] = [];
+          if (team.jiraBoard) {
+            try {
+              await this.syncTeamPoints(team.sprints, team.jiraBoard);
+            } catch (error) {
+              errors.push(error instanceof Error ? error.message : String(error));
+            }
+          }
+          try {
+            await this.snapshotTeamCapacity(project, team, today);
+          } catch (error) {
+            errors.push(error instanceof Error ? error.message : String(error));
+          }
+          if (!team.jiraBoard && onlyTeam === undefined && errors.length === 0) continue;
+          synced++;
+          const error = errors.length > 0 ? errors.join("; ") : undefined;
+          this.velocityState.set(team.path, { at: new Date(), error });
+          if (error) {
+            console.error(`Axonite Projects: скорость команды ${team.title}: ${error}`);
+            failed.push(`${team.title}: ${error}`);
+          }
+        }
+      }
+      this.refreshViews();
+      if (notify) {
+        new Notice(
+          failed.length === 0
+            ? `Axonite Projects: скорость обновлена (команд — ${synced}).`
+            : `Axonite Projects: не удалось обновить скорость.\n${failed.join("\n")}`,
+        );
+      }
+    });
+    return this.velocityQueue;
+  }
+
+  /** Writes the points of the board's closed sprints into the matching sprint notes. */
+  private async syncTeamPoints(sprints: readonly Sprint[], board: string): Promise<void> {
+    const def = INTEGRATIONS.jira;
+    const auth = this.integrationAuth("jira");
+    if (!auth || !def.velocity) {
+      throw new Error("интеграция Jira не настроена (Настройки → Интеграции)");
+    }
+    const jiraSprints = await def.velocity.fetchVelocity(board, auth);
+    for (const { sprint, jira } of matchVelocitySprints(sprints, jiraSprints)) {
+      await this.repository.setSprintVelocity(sprint, jira.id, jira.planned, jira.done);
+    }
+  }
+
+  /** Writes `capacity_days` into the team's ended sprints that lack it. */
+  private async snapshotTeamCapacity(project: Project, team: Team, today: number): Promise<void> {
+    const due = snapshotDue(team.sprints, today);
+    const members = teamMembers(team, project.persons);
+    if (due.length === 0 || members.length === 0) return;
+    const days = due.flatMap((sprint) =>
+      sprint.start && sprint.end ? [dayIndexOf(sprint.start), dayIndexOf(sprint.end)] : [],
+    );
+    const first = Math.min(...days);
+    const last = Math.max(...days);
+    const { from, to } = dayWindow(first, last);
+    const schedules: DutyShift[][] = [];
+    for (const track of project.periodTracks) {
+      if (!track.source || !track.schedule) continue;
+      const def = INTEGRATIONS[track.source];
+      const auth = this.integrationAuth(track.source);
+      if (!auth || !def.duties) {
+        throw new Error(
+          `для снимка капасити нужны дежурства ${def.title}, но интеграция не настроена`,
+        );
+      }
+      schedules.push(await def.duties.fetchShifts(track.schedule, from, to, auth));
+    }
+    const duty = dutyDaysByEmail(schedules, first, last);
+    for (const sprint of due) {
+      const capacity = sprintCapacity(sprint, members, team.dutyLoad, duty);
+      if (capacity) await this.repository.setSprintCapacityDays(sprint.path, capacity.days);
+    }
+  }
+
+  /** Opens the capacity popup of a team's sprint (from its cell on the Gantt). */
+  openSprintCapacity(projectFolder: string, teamPath: string, sprintPath: string): void {
+    new SprintCapacityModal(this.app, this, projectFolder, teamPath, sprintPath).open();
+  }
+
   /**
    * What a request to the integration `id` needs: its API key from Obsidian's secret
-   * storage and its region; `null` while it is not set up (no secret, or an empty one).
+   * storage, its region, and — for a service at the account's own site — the site and
+   * email; `null` while it is not set up (no secret, an empty one, or no site).
    */
   integrationAuth(id: IntegrationId): IntegrationAuth | null {
     const settings = this.settings.integrations[id];
     const storage = (this.app as Partial<App>).secretStorage;
     if (!settings.secret || !storage) return null;
+    if (INTEGRATIONS[id].account && !settings.site?.trim()) return null;
     const apiKey = storage.getSecret(settings.secret)?.trim();
-    return apiKey ? { apiKey, region: settings.region ?? "us" } : null;
+    if (!apiKey) return null;
+    return {
+      apiKey,
+      region: settings.region ?? "us",
+      site: settings.site?.trim(),
+      email: settings.email?.trim(),
+    };
   }
 
   /** Opens «Добавить дежурство» for the project in `projectFolder` (or the active note's). */
