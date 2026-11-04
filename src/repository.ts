@@ -29,6 +29,7 @@ import {
   KindDef,
   LogEntry,
   LogEntryChange,
+  linkpathOf,
   parseLogEntries,
   parseScheduleChangeMessage,
   parseProjectFrontmatter,
@@ -541,18 +542,7 @@ export class ProjectsRepository {
     await this.ensureFolder(dir);
     const file = await this.app.vault.create(notePath, serializePersonNote(person));
     for (const team of project.teams.filter((t) => person.teamPaths.includes(t.path))) {
-      const teamFile = this.app.vault.getAbstractFileByPath(team.path);
-      if (!(teamFile instanceof TFile)) continue;
-      const link = `[[${this.app.metadataCache.fileToLinktext(file, team.path)}]]`;
-      await this.app.fileManager.processFrontMatter(teamFile, (fm: Record<string, unknown>) => {
-        const current = fm.members;
-        const list = Array.isArray(current)
-          ? current
-          : typeof current === "string" && current.trim().length > 0
-            ? [current]
-            : [];
-        fm.members = [...list, link];
-      });
+      await this.setTeamMember(team.path, file, true);
     }
     return {
       file,
@@ -567,6 +557,44 @@ export class ProjectsRepository {
         absences: [],
       },
     };
+  }
+
+  /**
+   * Adds the person note `person` (a path or the file) to the `members` of the team note
+   * at `teamPath`, or takes it out of them. A link already resolving to the person is
+   * not added twice; removing drops every entry resolving to them, whatever its link
+   * text. A plain frontmatter write, no log.
+   */
+  async setTeamMember(teamPath: string, person: string | TFile, member: boolean): Promise<void> {
+    const teamFile = this.app.vault.getAbstractFileByPath(teamPath);
+    const personFile =
+      typeof person === "string" ? this.app.vault.getAbstractFileByPath(person) : person;
+    if (!(teamFile instanceof TFile) || !(personFile instanceof TFile)) return;
+    const resolvesToPerson = (entry: unknown): boolean => {
+      if (typeof entry !== "string") return false;
+      const linkpath = linkpathOf(entry);
+      if (!linkpath) return false;
+      return (
+        this.app.metadataCache.getFirstLinkpathDest(linkpath, teamPath)?.path === personFile.path
+      );
+    };
+    await this.app.fileManager.processFrontMatter(teamFile, (fm: Record<string, unknown>) => {
+      const current = fm.members;
+      const list: unknown[] = Array.isArray(current)
+        ? current
+        : typeof current === "string" && current.trim().length > 0
+          ? [current]
+          : [];
+      if (member) {
+        if (list.some(resolvesToPerson)) return;
+        fm.members = [
+          ...list,
+          `[[${this.app.metadataCache.fileToLinktext(personFile, teamPath)}]]`,
+        ];
+      } else {
+        fm.members = list.filter((entry) => !resolvesToPerson(entry));
+      }
+    });
   }
 
   /**

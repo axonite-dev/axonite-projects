@@ -444,7 +444,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
           (path, priority) =>
             this.withStreamFile(path, (file) => this.changeStreamPriority(file, priority)),
           (projectFolder, personPath) => this.openCreateAbsenceModal(projectFolder, personPath),
-          (projectFolder) => this.promptNewPersonIn(projectFolder),
+          (projectFolder, teamPaths) => this.promptNewPersonIn(projectFolder, teamPaths),
           (projectFolder) => this.openCreatePeriodModal(projectFolder),
           (projectFolder) => this.openCreateDutyModal(projectFolder),
           (source, schedule) => this.dutyCache[dutyCacheKey(source, schedule)] ?? null,
@@ -673,9 +673,13 @@ export default class AxoniteProjectsPlugin extends Plugin {
   /**
    * «Новый сотрудник…» of a person picker: the person prompt for `project` alone,
    * resolving to the created person (the note is not opened — the picker goes on with
-   * them), or `null` when the prompt is dismissed.
+   * them), or `null` when the prompt is dismissed. `teamPaths` come ticked in the
+   * prompt (a team's «Новый сотрудник…»).
    */
-  private promptNewPerson(project: Project): Promise<Person | null> {
+  private promptNewPerson(
+    project: Project,
+    teamPaths: readonly string[] = [],
+  ): Promise<Person | null> {
     return new Promise((resolve) => {
       let created: Person | null = null;
       new CreatePersonModal(
@@ -691,15 +695,21 @@ export default class AxoniteProjectsPlugin extends Plugin {
             return false;
           }
         },
-        { fixedProject: true, onClosed: () => resolve(created) },
+        { fixedProject: true, teamPaths, onClosed: () => resolve(created) },
       ).open();
     });
   }
 
-  /** {@link promptNewPerson} for the project in `projectFolder` (the Gantt's pickers). */
-  private promptNewPersonIn(projectFolder: string): Promise<Person | null> {
+  /**
+   * {@link promptNewPerson} for the project in `projectFolder` (the Gantt's pickers and
+   * the capacity popup's members menu).
+   */
+  promptNewPersonIn(
+    projectFolder: string,
+    teamPaths: readonly string[] = [],
+  ): Promise<Person | null> {
     const project = this.projectsForPicker()?.find((p) => p.folder === projectFolder);
-    return project ? this.promptNewPerson(project) : Promise.resolve(null);
+    return project ? this.promptNewPerson(project, teamPaths) : Promise.resolve(null);
   }
 
   /**

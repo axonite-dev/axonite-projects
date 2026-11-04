@@ -1,4 +1,14 @@
-import { App, debounce, EventRef, Modal, Notice, setTooltip, Setting } from "obsidian";
+import {
+  App,
+  debounce,
+  EventRef,
+  Menu,
+  Modal,
+  Notice,
+  setIcon,
+  setTooltip,
+  Setting,
+} from "obsidian";
 import type AxoniteProjectsPlugin from "@/main";
 import {
   dutyDaysByEmail,
@@ -18,6 +28,7 @@ import { IntegrationModal } from "@/IntegrationModal";
 import type { DutyShift } from "@/duty";
 import type { Project } from "@/model";
 import type { Sprint, Team } from "@/teams";
+import { fillTeamMembersMenu, setTeamMember } from "@/teamMembersMenu";
 
 const MONTHS_SHORT = [
   "янв",
@@ -168,11 +179,12 @@ export class SprintCapacityModal extends Modal {
     if (!capacity || members.length === 0) {
       contentEl.createEl("p", {
         cls: "axonite-projects-capacity-hint",
-        text: "В команде нет участников: перечислите сотрудников в members заметки команды.",
+        text: "В команде пока нет участников.",
       });
     } else {
-      this.renderTable(contentEl, capacity, velocity?.median, team.dutyLoad);
+      this.renderTable(contentEl, capacity, velocity?.median, team);
     }
+    this.renderMembersButton(contentEl, project, team);
 
     const cards = contentEl.createDiv({ cls: "axonite-projects-capacity-cards" });
     if (ended) this.renderFact(cards, sprint);
@@ -187,8 +199,9 @@ export class SprintCapacityModal extends Modal {
     parent: HTMLElement,
     capacity: NonNullable<ReturnType<typeof sprintCapacity>>,
     rate: number | undefined,
-    dutyLoad: number,
+    team: Team,
   ): void {
+    const { dutyLoad } = team;
     const table = parent.createEl("table", { cls: "axonite-projects-capacity-table" });
     const head = table.createTHead().insertRow();
     const headers = ["Сотрудник", "Отсутствия", "Дежурство", "Доля", "Чел-дни"];
@@ -205,6 +218,19 @@ export class SprintCapacityModal extends Modal {
         event.preventDefault();
         void this.app.workspace.openLinkText(line.person.path, "", false);
         this.close();
+      });
+      row.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        const menu = new Menu();
+        menu.addItem((item) =>
+          item
+            .setTitle("Убрать из команды")
+            .setIcon("user-minus")
+            .onClick(
+              () => void setTeamMember(this.plugin.repository, team, line.person.path, false),
+            ),
+        );
+        menu.showAtMouseEvent(event);
       });
       this.cell(row, line.absenceDays > 0 ? `−${line.absenceDays}` : "—", line.absenceDays === 0);
       this.cell(
@@ -232,6 +258,26 @@ export class SprintCapacityModal extends Modal {
         text: "SP по людям — справочно: скорость команды между людьми не делится.",
       });
     }
+  }
+
+  /**
+   * «Участники» under the table: the project's persons with the members ticked, a click
+   * adding or taking one out; «Новый сотрудник…» creates a person already in the team.
+   * The popup redraws from the note change.
+   */
+  private renderMembersButton(parent: HTMLElement, project: Project, team: Team): void {
+    const button = parent.createEl("button", { cls: "axonite-projects-capacity-members" });
+    setIcon(button.createSpan(), "users");
+    button.createSpan({ text: "Участники" });
+    button.addEventListener("click", () => {
+      const menu = new Menu();
+      menu.setUseNativeMenu(false);
+      fillTeamMembersMenu(menu, team, project.persons, this.plugin.repository, () =>
+        this.plugin.promptNewPersonIn(project.folder, [team.path]),
+      );
+      const rect = button.getBoundingClientRect();
+      menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 });
+    });
   }
 
   private cell(row: HTMLTableRowElement, text: string, muted = false, tooltip?: string): void {

@@ -3078,13 +3078,40 @@
   line-height: 1.8;
 }
 
-.axonite-projects-integration-state {
-  color: var(--text-faint);
+/* Настройки: подпись группы («Настроены» / «Не настроены»), логотип перед названием,
+   зелёная галочка перед шестерёнкой у настроенных. */
+.axonite-projects-integration-group {
+  padding-top: var(--size-4-3);
+  color: var(--text-muted);
   font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
 }
 
-.axonite-projects-integration-state.is-ready {
+.axonite-projects-integration .setting-item-name {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+}
+
+.axonite-projects-integration-logo {
+  display: inline-flex;
+  flex: none;
+}
+
+.axonite-projects-integration-logo .svg-icon {
+  width: var(--icon-m);
+  height: var(--icon-m);
+}
+
+.axonite-projects-integration-ready {
+  display: inline-flex;
   color: var(--color-green);
+}
+
+.axonite-projects-integration-ready .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+  stroke-width: 2.5;
 }
 
 /* «Новый сотрудник»: the project's teams as checkboxes, wrapping like tags. */
@@ -3152,6 +3179,19 @@
   margin-top: var(--size-4-1);
   color: var(--text-faint);
   font-size: var(--font-ui-smaller);
+}
+
+.axonite-projects-capacity-members {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  margin-top: var(--size-4-2);
+  font-size: var(--font-ui-smaller);
+}
+
+.axonite-projects-capacity-members svg {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
 }
 
 .axonite-projects-capacity-cards {

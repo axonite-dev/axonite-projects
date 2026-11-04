@@ -9,6 +9,8 @@ export interface CreatePersonOptions {
    * the first project of the list is used.
    */
   fixedProject?: boolean;
+  /** Teams ticked from the start (the prompt opened from a team's members list). */
+  teamPaths?: readonly string[];
   /** Called once the prompt closes, created or cancelled. */
   onClosed?: () => void;
 }
@@ -121,6 +123,10 @@ export class CreatePersonModal extends Modal {
     for (const team of teams) {
       const label = this.teamsEl.createEl("label", { cls: "axonite-projects-person-team" });
       const checkbox = label.createEl("input", { type: "checkbox" });
+      if (this.options.teamPaths?.includes(team.path)) {
+        checkbox.checked = true;
+        this.checkedTeams.add(team.path);
+      }
       label.createSpan({ text: team.title });
       checkbox.addEventListener("change", () => {
         if (checkbox.checked) this.checkedTeams.add(team.path);

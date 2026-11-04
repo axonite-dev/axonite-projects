@@ -111,6 +111,7 @@ import { KindDef, Project } from "@/model";
 import { Period, PeriodTrack } from "@/periods";
 import { ABSENCE_KIND_ICONS, absenceKindsDeleteMessage, resolveKindIcon } from "@/kindIcons";
 import { openKindsManagerPopup } from "@/KindsManagerPopup";
+import { fillTeamMembersMenu } from "@/teamMembersMenu";
 import {
   cloneGanttViewState,
   emptyGanttViewState,
@@ -605,8 +606,14 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     private readonly setPriority: (path: string, priority: StreamPriority) => Promise<boolean>,
     /** Opens the absence prompt for the project, with the person at `personPath` preselected. */
     private readonly addAbsence: (projectFolder: string, personPath: string | null) => void,
-    /** Prompts for a new person of the project; resolves to them, `null` when dismissed. */
-    private readonly addPerson: (projectFolder: string) => Promise<Person | null>,
+    /**
+     * Prompts for a new person of the project, `teamPaths` ticked; resolves to them,
+     * `null` when dismissed.
+     */
+    private readonly addPerson: (
+      projectFolder: string,
+      teamPaths?: readonly string[],
+    ) => Promise<Person | null>,
     /** Opens the period prompt for the project. */
     private readonly addPeriod: (projectFolder: string) => void,
     /** Opens «Добавить дежурство» for the project. */
@@ -2532,6 +2539,27 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       text: `Спринты ${team.title}`,
     });
     this.onSprintLabelClick(label, () => this.openStream(team.path));
+    setTooltip(label, this.teamMembersTooltip(team));
+    label.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      const menu = new Menu();
+      menu.setUseNativeMenu(false);
+      menu.addItem((item) => {
+        item.setTitle("Участники").setIcon("users");
+        const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
+        submenu.setUseNativeMenu(false);
+        fillTeamMembersMenu(submenu, team, this.persons, this.repository, () =>
+          this.addPerson(this.projectFolder, [team.path]),
+        );
+      });
+      menu.addItem((item) =>
+        item
+          .setTitle("Открыть заметку команды")
+          .setIcon("file-text")
+          .onClick(() => this.openStream(team.path)),
+      );
+      menu.showAtMouseEvent(event);
+    });
     const track = section.createDiv({ cls: "axonite-projects-gantt-track is-team" });
 
     for (const segment of sprintSegments(team.sprints, range)) {
@@ -2552,6 +2580,15 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       if (segment.days * dayWidth >= MIN_CAPACITY_CELL) this.addCapacityButton(bar, team, sprint);
     }
     return label;
+  }
+
+  /** The team row title's tooltip: who is in the team, and where to change it. */
+  private teamMembersTooltip(team: Team): string {
+    const names = this.persons
+      .filter((person) => team.memberPaths.includes(person.path))
+      .map((person) => person.title);
+    const who = names.length > 0 ? `Участники: ${names.join(", ")}` : "Участников нет";
+    return `${who}\nПравый клик — изменить состав`;
   }
 
   /**

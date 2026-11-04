@@ -1,6 +1,13 @@
-import { App, PluginSettingTab, Setting, TFolder } from "obsidian";
+import { App, PluginSettingTab, setIcon, Setting, setTooltip, TFolder } from "obsidian";
 import { IntegrationModal } from "@/IntegrationModal";
-import { CAPABILITY_LABELS, capabilitiesOf, INTEGRATION_IDS, INTEGRATIONS } from "@/integrations";
+import {
+  CAPABILITY_LABELS,
+  capabilitiesOf,
+  INTEGRATION_IDS,
+  INTEGRATIONS,
+  type IntegrationDef,
+  type IntegrationLogo,
+} from "@/integrations";
 import type AxoniteProjectsPlugin from "@/main";
 
 export class AxoniteProjectsSettingTab extends PluginSettingTab {
@@ -59,8 +66,9 @@ export class AxoniteProjectsSettingTab extends PluginSettingTab {
   }
 
   /**
-   * «Интеграции»: every external service the plugin can talk to, with what it provides
-   * and whether it is set up; «Настроить» opens its screen (`IntegrationModal`).
+   * «Интеграции»: every external service the plugin can talk to, with its logo and
+   * what it provides — the configured ones first (a green tick), then the rest, each
+   * group by title; the gear opens the service's screen (`IntegrationModal`).
    */
   private displayIntegrations(containerEl: HTMLElement): void {
     new Setting(containerEl)
@@ -68,10 +76,28 @@ export class AxoniteProjectsSettingTab extends PluginSettingTab {
       .setDesc("Внешние сервисы, из которых плагин берёт данные.")
       .setHeading();
 
-    for (const id of INTEGRATION_IDS) {
-      const def = INTEGRATIONS[id];
-      const ready = this.plugin.integrationAuth(id) !== null;
-      const setting = new Setting(containerEl).setName(def.title);
+    const byTitle = (a: IntegrationDef, b: IntegrationDef): number =>
+      a.title.localeCompare(b.title);
+    const defs = INTEGRATION_IDS.map((id) => INTEGRATIONS[id]);
+    const ready = defs.filter((def) => this.plugin.integrationAuth(def.id) !== null).sort(byTitle);
+    const rest = defs.filter((def) => !ready.includes(def)).sort(byTitle);
+
+    this.displayIntegrationGroup(containerEl, "Настроены", ready, true);
+    this.displayIntegrationGroup(containerEl, "Не настроены", rest, false);
+  }
+
+  private displayIntegrationGroup(
+    containerEl: HTMLElement,
+    label: string,
+    defs: IntegrationDef[],
+    ready: boolean,
+  ): void {
+    if (defs.length === 0) return;
+    containerEl.createDiv({ cls: "axonite-projects-integration-group", text: label });
+
+    for (const def of defs) {
+      const setting = new Setting(containerEl).setClass("axonite-projects-integration");
+      setting.nameEl.append(renderIntegrationLogo(def.logo), def.title);
       const desc = setting.descEl.createDiv({ cls: "axonite-projects-integration-capabilities" });
       for (const capability of capabilitiesOf(def)) {
         desc.createSpan({
@@ -79,24 +105,37 @@ export class AxoniteProjectsSettingTab extends PluginSettingTab {
           text: CAPABILITY_LABELS[capability],
         });
       }
-      desc.createSpan({
-        cls: `axonite-projects-integration-state${ready ? " is-ready" : ""}`,
-        text: ready ? "Настроена" : "Не настроена",
-      });
-      setting.addButton((button) =>
+      if (ready) {
+        const tick = setting.controlEl.createSpan({ cls: "axonite-projects-integration-ready" });
+        setIcon(tick, "check");
+        setTooltip(tick, "Настроена");
+      }
+      setting.addExtraButton((button) =>
         button
-          .setButtonText("Настроить")
+          .setIcon("settings")
+          .setTooltip("Настроить")
           .onClick(() =>
-            new IntegrationModal(this.app, this.plugin, id, () => this.display()).open(),
+            new IntegrationModal(this.app, this.plugin, def.id, () => this.display()).open(),
           ),
       );
     }
-
-    new Setting(containerEl)
-      .setName("Обновить дежурства")
-      .setDesc("Дежурства обновляются при запуске и раз в час; эта кнопка — сразу.")
-      .addButton((button) =>
-        button.setButtonText("Обновить").onClick(() => void this.plugin.syncDuties(true)),
-      );
   }
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+/** An integration's colored logo. */
+function renderIntegrationLogo(logo: IntegrationLogo): HTMLSpanElement {
+  const el = createSpan({ cls: "axonite-projects-integration-logo" });
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "svg-icon");
+  svg.setAttribute("viewBox", logo.viewBox ?? "0 0 24 24");
+  for (const glyph of logo.glyphs) {
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", glyph.d);
+    path.setAttribute("fill", glyph.fill);
+    svg.appendChild(path);
+  }
+  el.appendChild(svg);
+  return el;
 }

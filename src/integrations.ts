@@ -1,5 +1,6 @@
 import type { DutyShift } from "@/duty";
 import { jiraVelocity } from "@/jira";
+import type { LinkServiceGlyph } from "@/linkServices";
 import { opsgenieDuties } from "@/opsgenie";
 import { rootlyDuties } from "@/rootly";
 
@@ -87,9 +88,19 @@ export interface VelocityProvider {
   fetchVelocity(board: string, auth: IntegrationAuth): Promise<VelocitySprint[]>;
 }
 
+/**
+ * An integration's logo in the settings: a colored mark split into its sub-paths,
+ * each with its own fill, drawn in `viewBox` (default `0 0 24 24`, Simple Icons').
+ */
+export interface IntegrationLogo {
+  glyphs: readonly LinkServiceGlyph[];
+  viewBox?: string;
+}
+
 export interface IntegrationDef {
   id: IntegrationId;
   title: string;
+  logo: IntegrationLogo;
   description: string;
   /** What the API key is, and where it is made — the hint under the key's field. */
   keyHint: string;
@@ -107,6 +118,16 @@ export const INTEGRATIONS: Record<IntegrationId, IntegrationDef> = {
   opsgenie: {
     id: "opsgenie",
     title: "OpsGenie",
+    // Simple Icons «Opsgenie» (CC0-1.0): the circle and the wing, in Atlassian's blues.
+    logo: {
+      glyphs: [
+        { d: "M12.002 0a5.988 5.988 0 1 1 0 11.975 5.988 5.988 0 0 1 0-11.975z", fill: "#2684FF" },
+        {
+          d: "M21.725 13.026h-.03l-4.527-2.242a.671.671 0 0 0-.876.268 22.408 22.408 0 0 1-4.306 5.217 22.407 22.407 0 0 1-4.286-5.2.671.671 0 0 0-.876-.269l-4.535 2.226h-.03a.671.671 0 0 0-.248.902 28.85 28.85 0 0 0 4.55 5.933l-.002.001c.024.025.05.048.075.072.335.335.676.664 1.027.981.081.074.165.144.247.217.315.278.632.555.96.82.144.117.295.227.441.341.277.216.552.434.837.639.44.318.888.625 1.346.917a.963.963 0 0 0 1.007.017c.487-.312.962-.64 1.428-.98.068-.05.132-.103.2-.153.358-.266.713-.537 1.06-.82.234-.19.46-.39.688-.588.17-.147.34-.291.506-.442.295-.268.58-.545.864-.825.061-.06.127-.118.188-.179l-.004-.002a28.852 28.852 0 0 0 4.565-5.949.671.671 0 0 0-.269-.902z",
+          fill: "#0052CC",
+        },
+      ],
+    },
     description: "Расписания дежурств OpsGenie на Ганте.",
     keyHint:
       "Ключ API-интеграции команды (Teams → команда → Integrations → API, только Read Access) " +
@@ -118,6 +139,17 @@ export const INTEGRATIONS: Record<IntegrationId, IntegrationDef> = {
   rootly: {
     id: "rootly",
     title: "Rootly",
+    // Not in Simple Icons — the glyph from rootly.com/brand (rootly-logo-glyph.svg) in
+    // its brand purple, the view box cropped to the mark.
+    logo: {
+      viewBox: "56 52 208 208",
+      glyphs: [
+        {
+          d: "M61.0137 188.461C61.2244 188.422 130.915 175.603 159.987 213.25C188.312 176.087 258.964 188.461 258.964 188.461L255.758 208.956C255.758 208.956 178 191.901 172 241.25H148C142 192.024 64.2188 208.956 64.2188 208.956L61.0137 188.461ZM160 136C160 136 173.5 150.25 173.5 165.25C173.5 174.25 167.456 182.5 160 182.5C152.544 182.5 146.5 174.25 146.5 165.25C146.5 150.25 160 136 160 136ZM72.4951 148.146C72.4951 148.146 90.1026 139.467 104.431 143.906C113.027 146.57 119.118 154.785 116.912 161.906C114.706 169.028 105.037 172.36 96.4404 169.697C82.1238 165.262 72.5105 148.173 72.4951 148.146ZM215.478 143.906C229.798 139.47 247.393 148.136 247.412 148.146C247.37 148.219 237.765 165.268 223.468 169.697C214.871 172.361 205.202 169.028 202.995 161.906C200.789 154.784 206.881 146.57 215.478 143.906ZM96.7393 106.145C96.7873 106.135 116.022 102.402 128.667 110.436C136.264 115.262 139.986 124.787 135.988 131.08C131.99 137.373 121.785 138.051 114.188 133.225C101.528 125.181 96.7393 106.145 96.7393 106.145ZM190.788 110.436C203.433 102.402 222.668 106.135 222.716 106.145C222.716 106.145 217.927 125.181 205.267 133.225C197.67 138.051 187.465 137.373 183.467 131.08C179.469 124.787 183.192 115.262 190.788 110.436ZM160 70.75C160 70.75 173.5 85 173.5 100C173.5 109 167.456 117.25 160 117.25C152.544 117.25 146.5 109 146.5 100C146.5 85 160 70.75 160 70.75Z",
+          fill: "#8D6FDE",
+        },
+      ],
+    },
     description: "Расписания дежурств Rootly на Ганте.",
     keyHint: "API-ключ Rootly (например, Team API Key) с доступом к расписаниям.",
     regions: false,
@@ -127,6 +159,23 @@ export const INTEGRATIONS: Record<IntegrationId, IntegrationDef> = {
   jira: {
     id: "jira",
     title: "Jira",
+    // Simple Icons «Jira» (CC0-1.0): its three tiles, back to front, light to dark blue.
+    logo: {
+      glyphs: [
+        {
+          d: "M23.013 0H11.455a5.215 5.215 0 0 0 5.215 5.215h2.129v2.057A5.215 5.215 0 0 0 24 12.483V1.005A1.001 1.001 0 0 0 23.013 0Z",
+          fill: "#2684FF",
+        },
+        {
+          d: "M17.294 5.757H5.736a5.215 5.215 0 0 0 5.215 5.214h2.129v2.058a5.218 5.218 0 0 0 5.215 5.214V6.758a1.001 1.001 0 0 0-1.001-1.001z",
+          fill: "#1868DB",
+        },
+        {
+          d: "M11.571 11.513H0a5.218 5.218 0 0 0 5.232 5.215h2.13v2.057A5.215 5.215 0 0 0 12.575 24V12.518a1.005 1.005 0 0 0-1.005-1.005z",
+          fill: "#0052CC",
+        },
+      ],
+    },
     description: "Сделанные сторипоинты закрытых спринтов — для прогноза капасити.",
     keyHint:
       "API-токен Atlassian (id.atlassian.com → Security → API tokens) вместе с email аккаунта; " +
