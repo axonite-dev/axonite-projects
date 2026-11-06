@@ -264,9 +264,15 @@ export interface AxoniteProjectsSettings {
   rootFolder: string;
   /** Each integration's settings (see `integrations.ts`); the keys stay in secret storage. */
   integrations: Record<IntegrationId, IntegrationSettings>;
+  /** The velocity chart's heading statistic in the capacity popup, for every team and sprint. */
+  velocityStat: "median" | "mean";
+  /** Over how many sprints that statistic is taken (one of `CHART_STAT_WINDOWS`). */
+  velocityWindow: number;
 }
 
 export const DEFAULT_SETTINGS: AxoniteProjectsSettings = {
   rootFolder: "Projects",
   integrations: defaultIntegrationSettings(),
+  velocityStat: "median",
+  velocityWindow: 5,
 };

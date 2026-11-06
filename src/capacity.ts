@@ -217,15 +217,17 @@ export type ChartBarState = "done" | "nodata" | "running" | "future";
 export interface ChartBar {
   sprint: Sprint;
   state: ChartBarState;
-  /** `done_points / capacity_days` of an ended sprint that has both. */
-  rate?: number;
+  /** `done_points` of an ended sprint — the team's velocity, in SP. */
+  done?: number;
+  /** `planned_points` — the commitment, drawn left of the fact like Jira's. */
+  planned?: number;
 }
 
 /** How many sprints the velocity chart shows — a view only; the median reads further back. */
 export const CHART_BARS = 5;
 
 /**
- * The bars of the velocity chart: `count` consecutive dated sprints of the team with
+ * The bars of the velocity chart — the team's SP per sprint, as Jira draws it: `count` consecutive dated sprints of the team with
  * `selected` in the middle (moved off the middle at either end of the list), ended,
  * running and future alike. Sprints without dates are left out.
  */
@@ -240,18 +242,38 @@ export function velocityChart(
   if (index < 0) return [];
   const first = Math.max(0, Math.min(index - Math.floor(count / 2), dated.length - count));
   return dated.slice(first, first + count).map((sprint): ChartBar => {
+    const planned = sprint.plannedPoints;
     if (!sprintEnded(sprint, today)) {
-      return { sprint, state: sprintRunning(sprint, today) ? "running" : "future" };
+      return { sprint, state: sprintRunning(sprint, today) ? "running" : "future", planned };
     }
-    const rated = sprint.donePoints !== undefined && (sprint.capacityDays ?? 0) > 0;
-    return rated
-      ? { sprint, state: "done", rate: (sprint.donePoints ?? 0) / (sprint.capacityDays ?? 1) }
-      : { sprint, state: "nodata" };
+    if (sprint.donePoints === undefined) return { sprint, state: "nodata", planned };
+    return { sprint, state: "done", done: sprint.donePoints, planned };
   });
 }
 
-/** The median of `values` (not empty). */
-function median(sorted: readonly number[]): number {
+/** How many sprints the chart's median / mean may be taken over, switched in its heading. */
+export const CHART_STAT_WINDOWS = [3, 5, 7, 10] as const;
+
+/**
+ * The last `count` sprints of `sprints` (sorted by start) ended before `before` (a day
+ * index) that have `done_points` and are not left out of the velocity — what the chart's
+ * median / mean of points is taken over. Unlike the forecast's history, `capacity_days`
+ * is not needed: the team's points alone, as Jira averages them.
+ */
+export function pointsHistory(sprints: readonly Sprint[], before: number, count: number): Sprint[] {
+  return sprints
+    .filter(
+      (sprint) =>
+        sprint.end !== undefined &&
+        dayIndexOf(sprint.end) < before &&
+        sprint.donePoints !== undefined &&
+        !sprint.velocityExclude,
+    )
+    .slice(-count);
+}
+
+/** The median of `sorted` (not empty, ascending). */
+export function median(sorted: readonly number[]): number {
   const middle = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }

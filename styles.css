@@ -3273,9 +3273,9 @@
 .axonite-projects-capacity-bars {
   display: flex;
   align-items: flex-end;
-  gap: var(--size-4-1);
+  gap: var(--size-4-2);
   height: 72px;
-  margin-top: var(--size-4-1);
+  margin-top: var(--size-4-3);
 }
 
 /*
@@ -3284,6 +3284,7 @@
  */
 .axonite-projects-capacity-bar {
   --axonite-capacity-bar-color: color-mix(in srgb, var(--interactive-accent) 32%, transparent);
+  --axonite-capacity-plan-color: var(--background-modifier-border-hover);
   display: flex;
   box-sizing: border-box;
   flex: 1;
@@ -3293,26 +3294,97 @@
   gap: var(--size-2-1);
   min-width: 0;
   height: 100%;
-  padding: var(--size-2-1) var(--size-2-1) 0;
-  border-radius: var(--radius-s);
   cursor: pointer;
-  transition: background-color 120ms ease;
+}
+
+/* Ховер — цветом самих столбиков, без подложки вокруг пары. */
+.axonite-projects-capacity-bar:hover {
+  --axonite-capacity-bar-color: color-mix(in srgb, var(--interactive-accent) 55%, transparent);
+  --axonite-capacity-plan-color: var(--text-faint);
+}
+
+.axonite-projects-capacity-bar.is-current:hover {
+  --axonite-capacity-bar-color: var(--interactive-accent-hover);
+  --axonite-capacity-plan-color: var(--text-muted);
 }
 
 .axonite-projects-capacity-bar.is-current {
   --axonite-capacity-bar-color: var(--interactive-accent);
+  --axonite-capacity-plan-color: var(--text-faint);
+}
+
+/* Пара столбиков спринта, как в velocity Jira: слева коммитмент (серый), справа факт. */
+.axonite-projects-capacity-bar-pair {
+  display: flex;
+  flex: 1;
+  align-items: flex-end;
+  width: 100%;
+  min-height: 0;
+}
+
+.axonite-projects-capacity-bar-plan,
+.axonite-projects-capacity-bar-column {
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
+  border-radius: var(--radius-s) var(--radius-s) 0 0;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.axonite-projects-capacity-bar-plan {
+  background-color: var(--axonite-capacity-plan-color);
+}
+
+/* Плана нет — всё равно тонкая полоска, чтобы пара не выглядела пустой. */
+.axonite-projects-capacity-bar-plan.is-empty {
+  height: 3px;
 }
 
 .axonite-projects-capacity-bar-column {
-  box-sizing: border-box;
-  width: 100%;
-  max-height: calc(100% - 1.4em);
-  border-radius: var(--radius-s);
   background-color: var(--axonite-capacity-bar-color);
 }
 
-.axonite-projects-capacity-bar:hover {
-  background-color: var(--background-modifier-hover);
+.axonite-projects-capacity-chart-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--size-2-1) var(--size-4-2);
+}
+
+/* «медиана» / «среднее» над графиком: клик переключает одно на другое. */
+.axonite-projects-capacity-stat {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.axonite-projects-capacity-stat:hover {
+  color: var(--text-normal);
+}
+
+.axonite-projects-capacity-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-1);
+  color: var(--text-faint);
+}
+
+.axonite-projects-capacity-legend-mark {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.axonite-projects-capacity-legend-mark.is-plan {
+  background-color: var(--background-modifier-border-hover);
+}
+
+/* Факт в легенде — цветом факта невыбранного спринта. */
+.axonite-projects-capacity-legend-mark.is-fact {
+  margin-left: var(--size-2-3);
+  background-color: color-mix(in srgb, var(--interactive-accent) 32%, transparent);
 }
 
 .axonite-projects-capacity-bar:hover .axonite-projects-capacity-bar-label {
@@ -3342,15 +3414,6 @@
   background-color: var(--interactive-accent);
 }
 
-.axonite-projects-capacity-bar.is-excluded .axonite-projects-capacity-bar-column {
-  border: 1px dashed var(--text-faint);
-  background-color: transparent;
-}
-
-.axonite-projects-capacity-bar.is-current.is-excluded .axonite-projects-capacity-bar-column {
-  border-color: var(--interactive-accent);
-}
-
 .axonite-projects-capacity-bar.is-future .axonite-projects-capacity-bar-label {
   color: var(--text-faint);
 }
@@ -3364,39 +3427,30 @@
   white-space: nowrap;
 }
 
-/* Название спринта с номером: многоточие перед номером («OTA… 52»), как на Ганте; в узком столбике — только номер. */
-.axonite-projects-capacity-bar-label.is-split {
-  display: flex;
+/* Спринт вне скорости: столбики как обычно, поверх них красный крестик, номер красный. */
+.axonite-projects-capacity-bars
+  .axonite-projects-capacity-bar.is-excluded
+  .axonite-projects-capacity-bar-label {
+  color: var(--text-error);
 }
 
-.axonite-projects-capacity-bar-label.is-split > span {
-  white-space: pre;
+.axonite-projects-capacity-bar-pair {
+  position: relative;
 }
 
-.axonite-projects-capacity-bar-label .axonite-projects-sprint-head {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.axonite-projects-capacity-bar-label .axonite-projects-sprint-number {
-  flex: none;
-}
-
-.axonite-projects-capacity-bar-label.is-number-only .axonite-projects-sprint-head,
-.axonite-projects-capacity-bar-label.is-number-only .axonite-projects-sprint-gap {
-  display: none;
-}
-
-.axonite-projects-capacity-bar-label.is-probe {
+.axonite-projects-capacity-excluded-icon {
   position: absolute;
-  max-width: none;
-  visibility: hidden;
+  left: 50%;
+  display: flex;
+  color: var(--text-error);
+  transform: translate(-50%, 50%);
   pointer-events: none;
 }
 
-.axonite-projects-capacity-bar.is-excluded .axonite-projects-capacity-bar-label {
-  text-decoration: line-through;
+.axonite-projects-capacity-excluded-icon svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 3px;
 }
 
 .axonite-projects-capacity-bar.is-current .axonite-projects-capacity-bar-label {

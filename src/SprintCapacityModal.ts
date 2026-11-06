@@ -14,7 +14,10 @@ import type AxoniteProjectsPlugin from "@/main";
 import {
   dutyDaysByEmail,
   forecastOf,
+  CHART_STAT_WINDOWS,
   formatAmount,
+  median,
+  pointsHistory,
   snapshotWindow,
   sprintCapacity,
   sprintEnded,
@@ -23,7 +26,6 @@ import {
   velocityHistory,
   velocityOf,
   MIN_VELOCITY_HISTORY,
-  VELOCITY_HISTORY,
 } from "@/capacity";
 import { dayIndexOf, todayDayIndex } from "@/gantt";
 import { asShare } from "@/model";
@@ -95,6 +97,17 @@ function workdaysPhrase(count: number): string {
 }
 
 /** `HH:MM` of a moment. */
+/** «спринт» agreeing with `count`: 1 спринт, 3 спринта, 5 спринтов. */
+function sprintsWord(count: number): string {
+  const tens = count % 100;
+  const ones = count % 10;
+  if (tens < 11 || tens > 14) {
+    if (ones === 1) return "спринт";
+    if (ones >= 2 && ones <= 4) return "спринта";
+  }
+  return "спринтов";
+}
+
 function clock(date: Date): string {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
@@ -113,8 +126,6 @@ export class SprintCapacityModal extends Modal {
   private changedRef: EventRef | null = null;
   /** A redraw waits while the reason field is being typed into. */
   private redrawPending = false;
-  /** Watches the history bars' width to shorten their labels (see `fitBarLabels`). */
-  private barsObserver: ResizeObserver | null = null;
   private syncing = false;
   /** Bumped by every render, so a slower read of the roster never draws over a newer one. */
   private renderToken = 0;
@@ -143,8 +154,6 @@ export class SprintCapacityModal extends Modal {
   }
 
   onClose(): void {
-    this.barsObserver?.disconnect();
-    this.barsObserver = null;
     if (this.changedRef) this.app.metadataCache.offref(this.changedRef);
     this.contentEl.empty();
   }
@@ -212,6 +221,25 @@ export class SprintCapacityModal extends Modal {
     };
     button("chevron-left", "Предыдущий спринт (←)", previous);
     button("chevron-right", "Следующий спринт (→)", next);
+  }
+
+  /** The chart's heading shows the mean of the counted sprints instead of their median (a plugin setting). */
+  private get chartMean(): boolean {
+    return this.plugin.settings.velocityStat === "mean";
+  }
+
+  /** Over how many sprints the heading's median / mean is taken (a plugin setting, one of `CHART_STAT_WINDOWS`). */
+  private get chartWindow(): (typeof CHART_STAT_WINDOWS)[number] {
+    const saved = this.plugin.settings.velocityWindow;
+    return CHART_STAT_WINDOWS.find((count) => count === saved) ?? 5;
+  }
+
+  /** Remembers the chart's statistic and window in the plugin's settings and redraws. */
+  private setChartStat(mean: boolean, window: number): void {
+    this.plugin.settings.velocityStat = mean ? "mean" : "median";
+    this.plugin.settings.velocityWindow = window;
+    void this.plugin.saveSettings();
+    void this.render();
   }
 
   private findNotes(): { project: Project; team: Team; sprint: Sprint } | null {
@@ -304,7 +332,9 @@ export class SprintCapacityModal extends Modal {
     const cards = contentEl.createDiv({ cls: "axonite-projects-capacity-cards" });
     if (ended) this.renderFact(cards, sprint);
     else this.renderForecast(cards, capacity?.days ?? 0, velocity, history.length);
-    this.renderHistory(cards, team, sprint, history, velocity?.median);
+    const expected =
+      !ended && velocity ? forecastOf(capacity?.days ?? 0, velocity).points : undefined;
+    this.renderHistory(cards, team, sprint, expected);
 
     this.renderExclusion(contentEl, sprint, ended);
     this.renderJira(contentEl, team);
@@ -325,6 +355,9 @@ export class SprintCapacityModal extends Modal {
     for (const text of headers) head.createEl("th", { text });
     setTooltip(head.cells[2], `Дни дежурства × ${formatAmount(dutyLoad)} (duty_load команды)`);
     setTooltip(head.cells[3], "Доля времени в этом спринте");
+    if (rate !== undefined) {
+      setTooltip(head.cells[5], "Справочно: скорость команды между людьми не делится");
+    }
     const body = table.createTBody();
     for (const line of capacity.persons) {
       const row = body.insertRow();
@@ -380,12 +413,6 @@ export class SprintCapacityModal extends Modal {
     foot.insertCell();
     this.cell(foot, formatAmount(capacity.days));
     if (rate !== undefined) this.cell(foot, String(Math.round(capacity.days * rate)));
-    if (rate !== undefined) {
-      parent.createDiv({
-        cls: "axonite-projects-capacity-hint",
-        text: "SP по людям — справочно: скорость команды между людьми не делится.",
-      });
-    }
   }
 
   /**
@@ -430,22 +457,8 @@ export class SprintCapacityModal extends Modal {
   }
 
   /** Where the roster comes from, and the rows of the note's table that could not be read. */
+  /** The roster's unreadable rows, if any (where the roster comes from is the «Участники» tooltip). */
   private renderRosterNote(parent: HTMLElement, found: Found): void {
-    const note = parent.createDiv({ cls: "axonite-projects-capacity-hint" });
-    if (found.explicit) {
-      note.appendText("Состав — таблица «Участники» в ");
-      const link = note.createEl("a", { text: "заметке спринта", cls: "internal-link" });
-      link.addEventListener("click", (event) => {
-        event.preventDefault();
-        void this.app.workspace.openLinkText(found.sprint.path, "", false);
-        this.close();
-      });
-      note.appendText(".");
-    } else {
-      note.setText(
-        "Состав по команде. Он запишется в заметку спринта, когда спринт начнётся или его поправят здесь.",
-      );
-    }
     for (const problem of found.problems) {
       parent.createDiv({ cls: "axonite-projects-capacity-hint mod-warning", text: problem });
     }
@@ -460,6 +473,12 @@ export class SprintCapacityModal extends Modal {
   private renderMembersButton(parent: HTMLElement, found: Found): void {
     const { project, team, participants } = found;
     const button = parent.createEl("button", { cls: "axonite-projects-capacity-members" });
+    setTooltip(
+      button,
+      found.explicit
+        ? "Состав — таблица «Участники» в заметке спринта"
+        : "Состав по команде. Он запишется в заметку спринта, когда спринт начнётся или его поправят здесь",
+    );
     setIcon(button.createSpan(), "users");
     button.createSpan({ text: "Участники" });
     button.addEventListener("click", () => {
@@ -616,117 +635,150 @@ export class SprintCapacityModal extends Modal {
     card.createDiv({ cls: "axonite-projects-capacity-card-note", text: notes.join(" · ") });
   }
 
+  /**
+   * The velocity chart: the team's SP per sprint, the commitment left of the fact like
+   * Jira's. An unfinished sprint stands at what it is expected to make — the forecast for
+   * the shown one, the heading's median (or mean) of the counted sprints for the rest.
+   */
   private renderHistory(
     parent: HTMLElement,
     team: Team,
     current: Sprint,
-    history: ReturnType<typeof velocityHistory>,
-    median: number | undefined,
+    expected: number | undefined,
   ): void {
     const today = todayDayIndex();
     const chart = velocityChart(team.sprints, current, today);
+    const before =
+      sprintEnded(current, today) || !current.start ? today : dayIndexOf(current.start);
+    const span = this.chartWindow;
+    const countedSprints = pointsHistory(team.sprints, before, span);
+    const counted = new Set(countedSprints.map((sprint) => sprint.path));
+    const countedDone = countedSprints
+      .map((sprint) => sprint.donePoints ?? 0)
+      .sort((a, b) => a - b);
+    const mean = this.chartMean;
+    const typical =
+      countedDone.length === 0
+        ? undefined
+        : mean
+          ? countedDone.reduce((sum, value) => sum + value, 0) / countedDone.length
+          : median(countedDone);
     const card = parent.createDiv({ cls: "axonite-projects-capacity-card is-history" });
-    card.createDiv({
-      cls: "axonite-projects-capacity-card-label",
-      text:
-        median === undefined
-          ? "SP на чел-день"
-          : `SP на чел-день · медиана ${formatAmount(median)}`,
+    const heading = card.createDiv({
+      cls: "axonite-projects-capacity-card-label axonite-projects-capacity-chart-heading",
     });
-    if (!chart.some((item) => item.rate !== undefined)) {
+    const title = heading.createSpan({ text: "Velocity" });
+    if (typical !== undefined) {
+      title.appendText(", ");
+      // The underlined words switch what the heading shows: median ⇄ mean (Jira shows
+      // the mean), and over how many sprints (3 → 5 → 7 → 10).
+      const stat = title.createSpan({
+        cls: "axonite-projects-capacity-stat",
+        text: mean ? "среднее" : "медиана",
+      });
+      setTooltip(stat, mean ? "Показать медиану" : "Показать среднее, как в Jira");
+      stat.addEventListener("click", () => {
+        this.setChartStat(!mean, span);
+      });
+      title.appendText(` ${formatAmount(typical)} за `);
+      const windows = CHART_STAT_WINDOWS;
+      const nextWindow = windows[(windows.indexOf(span) + 1) % windows.length];
+      const count = title.createSpan({
+        cls: "axonite-projects-capacity-stat",
+        text: String(span),
+      });
+      setTooltip(
+        count,
+        countedSprints.length < span
+          ? `Закрытых спринтов с очками пока ${countedSprints.length}. Показать за ${nextWindow}`
+          : `Показать за ${nextWindow}`,
+      );
+      count.addEventListener("click", () => {
+        this.setChartStat(mean, nextWindow);
+      });
+      title.appendText(` ${sprintsWord(span)}`);
+    }
+    const legend = heading.createSpan({ cls: "axonite-projects-capacity-legend" });
+    legend.createSpan({ cls: "axonite-projects-capacity-legend-mark is-plan" });
+    legend.createSpan({ text: "план" });
+    legend.createSpan({ cls: "axonite-projects-capacity-legend-mark is-fact" });
+    legend.createSpan({ text: "факт" });
+    if (!chart.some((item) => item.done !== undefined)) {
       card.createDiv({ cls: "axonite-projects-capacity-card-note", text: "Истории пока нет." });
     }
     if (chart.length === 0) return;
     const bars = card.createDiv({ cls: "axonite-projects-capacity-bars" });
-    const fitted: { el: HTMLElement; readable: string; width?: number }[] = [];
-    const max = Math.max(...chart.map((item) => item.rate ?? 0), median ?? 0) || 1;
-    const counted = new Set(
-      history
-        .filter((point) => !point.excluded)
-        .slice(-VELOCITY_HISTORY)
-        .map((point) => point.sprint.path),
-    );
-    for (const { sprint, state, rate } of chart) {
+    const expectOf = (sprint: Sprint): number | undefined =>
+      sprint.path === current.path && expected !== undefined ? expected : typical;
+    const max =
+      Math.max(
+        ...chart.map((item) =>
+          Math.max(
+            item.done ?? 0,
+            item.planned ?? 0,
+            item.state === "running" || item.state === "future" ? (expectOf(item.sprint) ?? 0) : 0,
+          ),
+        ),
+      ) || 1;
+    const percent = (value: number): string => `${Math.max(4, Math.round((value / max) * 100))}%`;
+    for (const { sprint, state, done, planned } of chart) {
       const item = bars.createDiv({ cls: `axonite-projects-capacity-bar is-${state}` });
       item.toggleClass("is-excluded", state === "done" && sprint.velocityExclude);
       item.toggleClass("is-current", sprint.path === current.path);
-      const column = item.createDiv({ cls: "axonite-projects-capacity-bar-column" });
-      // An unfinished sprint stands at the median — what it is expected to make.
-      const height =
-        rate !== undefined
-          ? (rate / max) * 100
+      const pair = item.createDiv({ cls: "axonite-projects-capacity-bar-pair" });
+      const plan = pair.createDiv({ cls: "axonite-projects-capacity-bar-plan" });
+      if (planned === undefined) plan.addClass("is-empty");
+      else plan.style.height = percent(planned);
+      const column = pair.createDiv({ cls: "axonite-projects-capacity-bar-column" });
+      const expect = expectOf(sprint);
+      column.style.height =
+        done !== undefined
+          ? percent(done)
           : state === "nodata"
-            ? 0
-            : median !== undefined
-              ? (median / max) * 100
-              : 50;
-      column.style.height = `${Math.max(4, Math.round(height))}%`;
-      const label = item.createDiv({ cls: "axonite-projects-capacity-bar-label" });
-      const parts = splitSprintTitle(sprint.title);
-      if (parts) {
-        label.addClass("is-split");
-        label.createSpan({ cls: "axonite-projects-sprint-head", text: parts.head });
-        label.createSpan({ cls: "axonite-projects-sprint-gap", text: parts.gap });
-        label.createSpan({ cls: "axonite-projects-sprint-number", text: parts.number });
-        if (parts.readable !== sprint.title) {
-          fitted.push({ el: label, readable: parts.readable });
-        }
-      } else {
-        label.setText(sprint.title);
+            ? percent(0)
+            : expect !== undefined
+              ? percent(expect)
+              : "50%";
+      // A sprint left out of the velocity: a red cross laid over its bars, at half the
+      // taller one's height, and a red number.
+      if (state === "done" && sprint.velocityExclude) {
+        const cross = pair.createSpan({ cls: "axonite-projects-capacity-excluded-icon" });
+        setIcon(cross, "x");
+        const top = (Math.max(planned ?? 0, done ?? 0) / max) * 100;
+        cross.style.bottom = `${Math.max(4, top) / 2}%`;
       }
+      // Only the sprint's number under its bars; the full title is in the tooltip.
+      item.createDiv({
+        cls: "axonite-projects-capacity-bar-label",
+        text: splitSprintTitle(sprint.title)?.number ?? sprint.title,
+      });
       const tip = [sprint.title];
+      const planText = planned === undefined ? "" : `план ${formatAmount(planned)} · `;
       if (state === "done") {
-        tip[0] += `: ${formatAmount(rate ?? 0)} SP/чел-день`;
-        tip.push(
-          `${formatAmount(sprint.donePoints ?? 0)} SP за ${formatAmount(sprint.capacityDays ?? 0)} чел-дн`,
-        );
+        tip.push(`${planText}факт ${formatAmount(done ?? 0)} SP`);
+        if (sprint.capacityDays) {
+          tip.push(
+            `${formatAmount(sprint.capacityDays)} чел-дн · ` +
+              `${formatAmount((done ?? 0) / sprint.capacityDays)} SP/чел-день`,
+          );
+        }
         if (sprint.velocityExclude) {
           tip.push(
             `Не учитывается${sprint.velocityExcludeReason ? `: ${sprint.velocityExcludeReason}` : ""}`,
           );
         } else if (!counted.has(sprint.path)) {
-          tip.push("Не входит в медиану");
+          tip.push(`Не входит в ${this.chartMean ? "среднее" : "медиану"}`);
         }
+      } else if (state === "nodata") {
+        tip.push(`${planText}нет очков из Jira`);
       } else {
-        tip.push(
-          state === "running"
-            ? "Идёт, итогов пока нет"
-            : state === "future"
-              ? "Ещё не начался"
-              : "Нет данных: очков из Jira или чел-дней",
-        );
+        if (planned !== undefined) tip.push(`план ${formatAmount(planned)} SP`);
+        tip.push(state === "running" ? "Идёт, итогов пока нет" : "Ещё не начался");
+        if (expect !== undefined) tip.push(`ожидается ~${Math.round(expect)} SP`);
       }
       setTooltip(item, tip.join("\n"));
       item.addEventListener("click", () => this.showSprint(sprint.path));
     }
-    this.fitBarLabels(bars, fitted);
-  }
-
-  /**
-   * Keeps the history's sprint labels readable as on the Gantt: the head is ellipsized
-   * before the number, and a bar narrower than the shortest readable form («OTA… 52»)
-   * shows the number alone. Rechecked whenever the bars change width.
-   */
-  private fitBarLabels(
-    bars: HTMLElement,
-    labels: { el: HTMLElement; readable: string; width?: number }[],
-  ): void {
-    this.barsObserver?.disconnect();
-    this.barsObserver = null;
-    if (labels.length === 0) return;
-    const probe = bars.createSpan({ cls: "axonite-projects-capacity-bar-label is-probe" });
-    const fit = (): void => {
-      for (const label of labels) {
-        if (label.width === undefined || label.width === 0) {
-          probe.setText(label.readable);
-          label.width = probe.offsetWidth;
-        }
-        const room = label.el.parentElement?.clientWidth ?? 0;
-        label.el.toggleClass("is-number-only", room > 0 && room < label.width);
-      }
-    };
-    this.barsObserver = new ResizeObserver(fit);
-    this.barsObserver.observe(bars);
   }
 
   /**
