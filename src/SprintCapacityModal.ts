@@ -111,6 +111,9 @@ function sprintsWord(count: number): string {
  * A share typed as whole percent, as the table shows it: «50» is half. Only digits,
  * 0…100, returned as 0…1; `undefined` for anything else (an empty field included).
  */
+/** The stops of the slider under a share's field, in percent. */
+const SHARE_PRESETS = [0, 10, 25, 30, 50, 60, 75, 90, 100] as const;
+
 function parsePercentShare(text: string): number | undefined {
   const value = text.trim();
   if (!/^\d{1,3}$/.test(value)) return undefined;
@@ -139,6 +142,8 @@ export class SprintCapacityModal extends Modal {
   private syncing = false;
   /** Bumped by every render, so a slower read of the roster never draws over a newer one. */
   private renderToken = 0;
+  /** Closes the share's field and dropdown, if one is open, giving the edit up. */
+  private closeShareEditor: (() => void) | null = null;
 
   constructor(
     app: App,
@@ -164,6 +169,7 @@ export class SprintCapacityModal extends Modal {
   }
 
   onClose(): void {
+    this.closeShareEditor?.();
     if (this.changedRef) this.app.metadataCache.offref(this.changedRef);
     this.contentEl.empty();
   }
@@ -426,8 +432,9 @@ export class SprintCapacityModal extends Modal {
   }
 
   /**
-   * A share's cell: the share as a percentage, a click turning it into a field — Enter
-   * or leaving it writes the roster, Escape gives up.
+   * A share's cell: the share as a percentage, a click turning it into a field with a
+   * dropdown under it (a slider stopping only at `SHARE_PRESETS`) — Enter,
+   * the tick or leaving them writes the roster, Escape gives up.
    */
   private shareCell(row: HTMLTableRowElement, share: number, found: Found, person: Person): void {
     const cell = row.insertCell();
@@ -486,6 +493,74 @@ export class SprintCapacityModal extends Modal {
       const accept = field.createSpan({ cls: "axonite-projects-capacity-share-accept" });
       setIcon(accept, "check");
       setTooltip(accept, "Принять (Enter)");
+      // Under the cell a dropdown with a slider that stops only at the usual shares
+      // (`SHARE_PRESETS`, evenly spaced whatever their values) and their scale beneath;
+      // it lives in the document's body, above the popup, so no cell clips it.
+      const dropdown = document.body.createDiv({ cls: "axonite-projects-capacity-share-dropdown" });
+      const slider = dropdown.createEl("input", { type: "range" });
+      slider.min = "0";
+      slider.max = String(SHARE_PRESETS.length - 1);
+      slider.step = "1";
+      const scale = dropdown.createDiv({ cls: "axonite-projects-capacity-share-scale" });
+      const marks = SHARE_PRESETS.map((value, index) => {
+        const mark = scale.createSpan({ text: String(value) });
+        mark.style.left = `${(index / (SHARE_PRESETS.length - 1)) * 100}%`;
+        if (value === percent(person.capacity)) {
+          mark.addClass("is-default");
+          setTooltip(mark, "По умолчанию — из профиля");
+        }
+        // A press on a mark moves the slider there; the field keeps the focus.
+        mark.addEventListener("mousedown", (event) => {
+          event.preventDefault();
+          input.value = String(value);
+          fit();
+          sync();
+        });
+        return mark;
+      });
+      // The field and the slider show one value: a typed share between the stops puts
+      // the slider at the nearest one, the field keeping what was typed.
+      const sync = (): void => {
+        const value = parsePercentShare(input.value);
+        if (value === undefined) return;
+        const target = percent(value);
+        let nearest = 0;
+        SHARE_PRESETS.forEach((preset, index) => {
+          if (Math.abs(preset - target) < Math.abs(SHARE_PRESETS[nearest] - target))
+            nearest = index;
+        });
+        slider.value = String(nearest);
+        marks.forEach((mark, index) =>
+          mark.toggleClass("is-active", SHARE_PRESETS[index] === target),
+        );
+      };
+      input.addEventListener("input", sync);
+      slider.addEventListener("input", () => {
+        input.value = String(SHARE_PRESETS[Number(slider.value)]);
+        fit();
+        sync();
+      });
+      sync();
+      const place = (): void => {
+        const rect = cell.getBoundingClientRect();
+        const width = dropdown.offsetWidth;
+        const left = Math.min(Math.max(8, rect.right - width), window.innerWidth - width - 8);
+        dropdown.style.left = `${left}px`;
+        // Clear of the corner on its top edge, which points at the middle of the field's frame.
+        const frame = box.getBoundingClientRect();
+        dropdown.style.top = `${Math.max(rect.bottom, frame.bottom) + 8}px`;
+        dropdown.style.setProperty(
+          "--axonite-share-arrow-x",
+          `${frame.left + frame.width / 2 - left}px`,
+        );
+      };
+      place();
+      // It follows the cell while the popup scrolls.
+      window.addEventListener("scroll", place, true);
+      // A press on the dropdown's empty parts keeps the focus where it is; the slider takes it.
+      dropdown.addEventListener("mousedown", (event) => {
+        if (event.target !== slider) event.preventDefault();
+      });
       input.focus();
       input.select();
       let done = false;
@@ -493,12 +568,16 @@ export class SprintCapacityModal extends Modal {
         if (done) return;
         done = true;
         closedAt = performance.now();
+        this.closeShareEditor = null;
         const value = parsePercentShare(input.value);
         const changed =
           save && value !== undefined && Math.round(value * 100) !== Math.round(share * 100);
         // Out of the field first: the popup holds its redraw while a text field has the
         // focus, so the change written below would otherwise never be drawn.
-        if (document.activeElement === input) input.blur();
+        const active = document.activeElement;
+        if (active === input || active === slider) (active as HTMLElement).blur();
+        window.removeEventListener("scroll", place, true);
+        dropdown.remove();
         cell.empty();
         cell.style.width = cell.style.minWidth = cell.style.maxWidth = "";
         paint(changed && value !== undefined ? value : share);
@@ -512,12 +591,14 @@ export class SprintCapacityModal extends Modal {
           void this.render();
         }
       };
+      this.closeShareEditor?.();
+      this.closeShareEditor = () => finish(false);
       // Pressed before the field loses the focus, so the tick is not a mere blur.
       accept.addEventListener("mousedown", (event) => {
         event.preventDefault();
         finish(true);
       });
-      input.addEventListener("keydown", (event) => {
+      const onKey = (event: KeyboardEvent): void => {
         if (event.key === "Enter") {
           event.preventDefault();
           finish(true);
@@ -525,8 +606,17 @@ export class SprintCapacityModal extends Modal {
           event.stopPropagation();
           finish(false);
         }
-      });
-      input.addEventListener("blur", () => finish(true));
+      };
+      input.addEventListener("keydown", onKey);
+      slider.addEventListener("keydown", onKey);
+      // Leaving both the field and the dropdown accepts; moving between them does not.
+      const onFocusOut = (event: FocusEvent): void => {
+        const next = event.relatedTarget;
+        if (next instanceof Node && (field.contains(next) || dropdown.contains(next))) return;
+        finish(true);
+      };
+      input.addEventListener("blur", onFocusOut);
+      slider.addEventListener("blur", onFocusOut);
     });
   }
 
