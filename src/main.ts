@@ -86,6 +86,8 @@ import { CreateDutyModal } from "@/CreateDutyModal";
 import {
   dayWindow,
   dutyDaysByEmail,
+  backfillSprints,
+  CAPACITY_SNAPSHOT_DEPTH,
   matchVelocitySprints,
   snapshotDue,
   sprintCapacity,
@@ -1122,15 +1124,16 @@ export default class AxoniteProjectsPlugin extends Plugin {
         for (const team of project.teams) {
           if (onlyTeam !== undefined && team.path !== onlyTeam) continue;
           const errors: string[] = [];
+          let sprints = team.sprints;
           if (team.jiraBoard) {
             try {
-              await this.syncTeamPoints(team.sprints, team.jiraBoard);
+              sprints = await this.syncTeamPoints(project, team, team.jiraBoard, today);
             } catch (error) {
               errors.push(error instanceof Error ? error.message : String(error));
             }
           }
           try {
-            await this.snapshotTeamCapacity(project, team, today);
+            await this.snapshotTeamCapacity(project, { ...team, sprints }, today);
           } catch (error) {
             errors.push(error instanceof Error ? error.message : String(error));
           }
@@ -1156,17 +1159,35 @@ export default class AxoniteProjectsPlugin extends Plugin {
     return this.velocityQueue;
   }
 
-  /** Writes the points of the board's closed sprints into the matching sprint notes. */
-  private async syncTeamPoints(sprints: readonly Sprint[], board: string): Promise<void> {
+  /**
+   * Writes the points of the board's closed sprints into the matching sprint notes, and
+   * makes the notes of the recent closed sprints that have none (`backfillSprints`), so
+   * a team that has just picked its board gets its velocity history at once. Returns
+   * the team's sprints with the new ones, sorted by start.
+   */
+  private async syncTeamPoints(
+    project: Project,
+    team: Team,
+    board: string,
+    today: number,
+  ): Promise<Sprint[]> {
     const def = INTEGRATIONS.jira;
     const auth = this.integrationAuth("jira");
     if (!auth || !def.velocity) {
       throw new Error("интеграция Jira не настроена (Настройки → Интеграции)");
     }
-    const jiraSprints = await def.velocity.fetchVelocity(board, auth);
-    for (const { sprint, jira } of matchVelocitySprints(sprints, jiraSprints)) {
+    const jiraSprints = await def.velocity.fetchVelocity(board, auth, CAPACITY_SNAPSHOT_DEPTH);
+    const matched = new Set<string>();
+    for (const { sprint, jira } of matchVelocitySprints(team.sprints, jiraSprints)) {
+      matched.add(jira.id);
       await this.repository.setSprintVelocity(sprint, jira.id, jira.planned, jira.done);
     }
+    const backfill = backfillSprints(team.sprints, jiraSprints, matched, team.cadence, today);
+    if (backfill.length === 0) return team.sprints;
+    const created = await this.repository.createBackfillSprints(project, team, backfill);
+    return [...team.sprints, ...created].sort((a, b) =>
+      (a.start ?? "").localeCompare(b.start ?? ""),
+    );
   }
 
   /** Writes `capacity_days` into the team's ended sprints that lack it. */

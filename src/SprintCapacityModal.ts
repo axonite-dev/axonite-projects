@@ -8,6 +8,7 @@ import {
   setIcon,
   setTooltip,
   Setting,
+  TextComponent,
 } from "obsidian";
 import type AxoniteProjectsPlugin from "@/main";
 import {
@@ -18,6 +19,7 @@ import {
   sprintCapacity,
   sprintEnded,
   teamParticipants,
+  velocityChart,
   velocityHistory,
   velocityOf,
   MIN_VELOCITY_HISTORY,
@@ -38,7 +40,7 @@ import { INTEGRATIONS } from "@/integrations";
 import { IntegrationModal } from "@/IntegrationModal";
 import type { DutyShift } from "@/duty";
 import type { Project } from "@/model";
-import type { Sprint, Team } from "@/teams";
+import { splitSprintTitle, type Sprint, type Team } from "@/teams";
 import { fillTeamMembersMenu, setTeamMember } from "@/teamMembersMenu";
 import type { Person } from "@/persons";
 
@@ -111,6 +113,8 @@ export class SprintCapacityModal extends Modal {
   private changedRef: EventRef | null = null;
   /** A redraw waits while the reason field is being typed into. */
   private redrawPending = false;
+  /** Watches the history bars' width to shorten their labels (see `fitBarLabels`). */
+  private barsObserver: ResizeObserver | null = null;
   private syncing = false;
   /** Bumped by every render, so a slower read of the roster never draws over a newer one. */
   private renderToken = 0;
@@ -127,6 +131,8 @@ export class SprintCapacityModal extends Modal {
   }
 
   onOpen(): void {
+    this.scope.register([], "ArrowLeft", () => this.step(-1));
+    this.scope.register([], "ArrowRight", () => this.step(1));
     void this.render();
     const redraw = debounce(() => this.requestRender(), 300, true);
     this.changedRef = this.app.metadataCache.on("changed", (file) => {
@@ -137,17 +143,75 @@ export class SprintCapacityModal extends Modal {
   }
 
   onClose(): void {
+    this.barsObserver?.disconnect();
+    this.barsObserver = null;
     if (this.changedRef) this.app.metadataCache.offref(this.changedRef);
     this.contentEl.empty();
   }
 
   private requestRender(): void {
+    // Only a text field being typed into holds the redraw — a toggle keeps the focus after a click.
     const active = document.activeElement;
-    if (active instanceof HTMLInputElement && this.contentEl.contains(active)) {
+    if (
+      active instanceof HTMLInputElement &&
+      active.type !== "checkbox" &&
+      this.contentEl.contains(active)
+    ) {
       this.redrawPending = true;
       return;
     }
     void this.render();
+  }
+
+  /** Shows another sprint of the team in the same popup. */
+  private showSprint(path: string): void {
+    if (path === this.sprintPath) return;
+    this.sprintPath = path;
+    void this.render();
+  }
+
+  /** The team's dated sprints (sorted by start) and where the shown one stands among them. */
+  private neighbours(team: Team, sprint: Sprint): { previous?: Sprint; next?: Sprint } {
+    const dated = team.sprints.filter((item) => item.start && item.end);
+    const index = dated.findIndex((item) => item.path === sprint.path);
+    return index < 0 ? {} : { previous: dated[index - 1], next: dated[index + 1] };
+  }
+
+  /**
+   * ← / → step to the team's previous / next sprint, unless a text field has the focus
+   * (then the arrow moves its caret). Returns `false` to stop the key once handled.
+   */
+  private step(direction: -1 | 1): boolean {
+    const active = document.activeElement;
+    if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return true;
+    const notes = this.findNotes();
+    if (!notes) return true;
+    const { previous, next } = this.neighbours(notes.team, notes.sprint);
+    const target = direction < 0 ? previous : next;
+    if (target) this.showSprint(target.path);
+    return false;
+  }
+
+  /** The title with the previous / next sprint buttons beside it. */
+  private renderTitle(team: Team, sprint: Sprint): void {
+    const { titleEl } = this;
+    titleEl.empty();
+    titleEl.addClass("axonite-projects-capacity-title");
+    titleEl.createSpan({ text: `Капасити ${sprint.title}` });
+    const nav = titleEl.createDiv({ cls: "axonite-projects-capacity-nav" });
+    const { previous, next } = this.neighbours(team, sprint);
+    const button = (icon: string, tip: string, target: Sprint | undefined): void => {
+      const el = nav.createDiv({ cls: "clickable-icon" });
+      setIcon(el, icon);
+      if (!target) {
+        el.addClass("is-disabled");
+        return;
+      }
+      setTooltip(el, `${tip}: ${target.title}`);
+      el.addEventListener("click", () => this.showSprint(target.path));
+    };
+    button("chevron-left", "Предыдущий спринт (←)", previous);
+    button("chevron-right", "Следующий спринт (→)", next);
   }
 
   private findNotes(): { project: Project; team: Team; sprint: Sprint } | null {
@@ -203,7 +267,7 @@ export class SprintCapacityModal extends Modal {
     const today = todayDayIndex();
     const ended = sprintEnded(sprint, today);
 
-    this.setTitle(`Капасити ${sprint.title}`);
+    this.renderTitle(team, sprint);
     const start = dayIndexOf(startIso);
     const end = dayIndexOf(endIso);
 
@@ -240,9 +304,9 @@ export class SprintCapacityModal extends Modal {
     const cards = contentEl.createDiv({ cls: "axonite-projects-capacity-cards" });
     if (ended) this.renderFact(cards, sprint);
     else this.renderForecast(cards, capacity?.days ?? 0, velocity, history.length);
-    this.renderHistory(cards, history, sprint, velocity?.median);
+    this.renderHistory(cards, team, sprint, history, velocity?.median);
 
-    if (ended) this.renderExclusion(contentEl, sprint);
+    this.renderExclusion(contentEl, sprint, ended);
     this.renderJira(contentEl, team);
   }
 
@@ -554,10 +618,13 @@ export class SprintCapacityModal extends Modal {
 
   private renderHistory(
     parent: HTMLElement,
-    history: ReturnType<typeof velocityHistory>,
+    team: Team,
     current: Sprint,
+    history: ReturnType<typeof velocityHistory>,
     median: number | undefined,
   ): void {
+    const today = todayDayIndex();
+    const chart = velocityChart(team.sprints, current, today);
     const card = parent.createDiv({ cls: "axonite-projects-capacity-card is-history" });
     card.createDiv({
       cls: "axonite-projects-capacity-card-label",
@@ -566,44 +633,108 @@ export class SprintCapacityModal extends Modal {
           ? "SP на чел-день"
           : `SP на чел-день · медиана ${formatAmount(median)}`,
     });
-    if (history.length === 0) {
+    if (!chart.some((item) => item.rate !== undefined)) {
       card.createDiv({ cls: "axonite-projects-capacity-card-note", text: "Истории пока нет." });
-      return;
     }
+    if (chart.length === 0) return;
     const bars = card.createDiv({ cls: "axonite-projects-capacity-bars" });
-    const max = Math.max(...history.map((point) => point.rate), median ?? 0) || 1;
+    const fitted: { el: HTMLElement; readable: string; width?: number }[] = [];
+    const max = Math.max(...chart.map((item) => item.rate ?? 0), median ?? 0) || 1;
     const counted = new Set(
       history
         .filter((point) => !point.excluded)
         .slice(-VELOCITY_HISTORY)
         .map((point) => point.sprint.path),
     );
-    for (const point of history) {
-      const item = bars.createDiv({ cls: "axonite-projects-capacity-bar" });
-      item.toggleClass("is-excluded", point.excluded);
-      item.toggleClass("is-uncounted", !point.excluded && !counted.has(point.sprint.path));
-      item.toggleClass("is-current", point.sprint.path === current.path);
+    for (const { sprint, state, rate } of chart) {
+      const item = bars.createDiv({ cls: `axonite-projects-capacity-bar is-${state}` });
+      item.toggleClass("is-excluded", state === "done" && sprint.velocityExclude);
+      item.toggleClass("is-current", sprint.path === current.path);
       const column = item.createDiv({ cls: "axonite-projects-capacity-bar-column" });
-      column.style.height = `${Math.max(4, Math.round((point.rate / max) * 100))}%`;
-      item.createDiv({ cls: "axonite-projects-capacity-bar-label", text: point.sprint.title });
-      const tip = [
-        `${point.sprint.title}: ${formatAmount(point.rate)} SP/чел-день`,
-        `${formatAmount(point.sprint.donePoints ?? 0)} SP за ${formatAmount(point.sprint.capacityDays ?? 0)} чел-дн`,
-      ];
-      if (point.excluded) {
+      // An unfinished sprint stands at the median — what it is expected to make.
+      const height =
+        rate !== undefined
+          ? (rate / max) * 100
+          : state === "nodata"
+            ? 0
+            : median !== undefined
+              ? (median / max) * 100
+              : 50;
+      column.style.height = `${Math.max(4, Math.round(height))}%`;
+      const label = item.createDiv({ cls: "axonite-projects-capacity-bar-label" });
+      const parts = splitSprintTitle(sprint.title);
+      if (parts) {
+        label.addClass("is-split");
+        label.createSpan({ cls: "axonite-projects-sprint-head", text: parts.head });
+        label.createSpan({ cls: "axonite-projects-sprint-gap", text: parts.gap });
+        label.createSpan({ cls: "axonite-projects-sprint-number", text: parts.number });
+        if (parts.readable !== sprint.title) {
+          fitted.push({ el: label, readable: parts.readable });
+        }
+      } else {
+        label.setText(sprint.title);
+      }
+      const tip = [sprint.title];
+      if (state === "done") {
+        tip[0] += `: ${formatAmount(rate ?? 0)} SP/чел-день`;
         tip.push(
-          `Не учитывается${point.sprint.velocityExcludeReason ? `: ${point.sprint.velocityExcludeReason}` : ""}`,
+          `${formatAmount(sprint.donePoints ?? 0)} SP за ${formatAmount(sprint.capacityDays ?? 0)} чел-дн`,
+        );
+        if (sprint.velocityExclude) {
+          tip.push(
+            `Не учитывается${sprint.velocityExcludeReason ? `: ${sprint.velocityExcludeReason}` : ""}`,
+          );
+        } else if (!counted.has(sprint.path)) {
+          tip.push("Не входит в медиану");
+        }
+      } else {
+        tip.push(
+          state === "running"
+            ? "Идёт, итогов пока нет"
+            : state === "future"
+              ? "Ещё не начался"
+              : "Нет данных: очков из Jira или чел-дней",
         );
       }
       setTooltip(item, tip.join("\n"));
-      item.addEventListener("click", () => {
-        this.sprintPath = point.sprint.path;
-        void this.render();
-      });
+      item.addEventListener("click", () => this.showSprint(sprint.path));
     }
+    this.fitBarLabels(bars, fitted);
   }
 
-  private renderExclusion(parent: HTMLElement, sprint: Sprint): void {
+  /**
+   * Keeps the history's sprint labels readable as on the Gantt: the head is ellipsized
+   * before the number, and a bar narrower than the shortest readable form («OTA… 52»)
+   * shows the number alone. Rechecked whenever the bars change width.
+   */
+  private fitBarLabels(
+    bars: HTMLElement,
+    labels: { el: HTMLElement; readable: string; width?: number }[],
+  ): void {
+    this.barsObserver?.disconnect();
+    this.barsObserver = null;
+    if (labels.length === 0) return;
+    const probe = bars.createSpan({ cls: "axonite-projects-capacity-bar-label is-probe" });
+    const fit = (): void => {
+      for (const label of labels) {
+        if (label.width === undefined || label.width === 0) {
+          probe.setText(label.readable);
+          label.width = probe.offsetWidth;
+        }
+        const room = label.el.parentElement?.clientWidth ?? 0;
+        label.el.toggleClass("is-number-only", room > 0 && room < label.width);
+      }
+    };
+    this.barsObserver = new ResizeObserver(fit);
+    this.barsObserver.observe(bars);
+  }
+
+  /**
+   * «Не учитывать в скорости» and its reason. Always drawn, so stepping between sprints
+   * does not make the popup jump: greyed out while the sprint is not over, and the
+   * reason greyed out while the sprint counts.
+   */
+  private renderExclusion(parent: HTMLElement, sprint: Sprint, ended: boolean): void {
     let reason = sprint.velocityExcludeReason ?? "";
     const save = async (excluded: boolean): Promise<void> => {
       try {
@@ -613,15 +744,34 @@ export class SprintCapacityModal extends Modal {
         new Notice("Axonite Projects: не удалось сохранить спринт. Подробности в консоли.");
       }
     };
-    new Setting(parent)
+    let reasonRow: Setting | null = null;
+    let reasonField: TextComponent | null = null;
+    // The reason opens as soon as the toggle is on, not after the note is written and read back.
+    const setEditable = (editable: boolean): void => {
+      reasonRow?.settingEl.toggleClass("axonite-projects-capacity-inactive", !editable);
+      reasonRow?.setDisabled(!editable);
+      reasonField?.setDisabled(!editable);
+    };
+    const toggleRow = new Setting(parent)
       .setName("Не учитывать в скорости")
       .setDesc("Провальный спринт: виден в истории, но не влияет на прогноз.")
       .addToggle((toggle) =>
-        toggle.setValue(sprint.velocityExclude).onChange((value) => void save(value)),
+        toggle
+          .setValue(ended && sprint.velocityExclude)
+          .setDisabled(!ended)
+          .onChange((value) => {
+            setEditable(value);
+            void save(value);
+          }),
       );
-    if (!sprint.velocityExclude) return;
-    new Setting(parent).setName("Причина").addText((text) => {
-      text.setPlaceholder("Инцидент, смена скоупа…").setValue(reason);
+    if (!ended) {
+      toggleRow.setDisabled(true);
+      toggleRow.settingEl.addClass("axonite-projects-capacity-inactive");
+      setTooltip(toggleRow.settingEl, "Спринт ещё не закончился");
+    }
+    reasonRow = new Setting(parent).setName("Причина").addText((text) => {
+      reasonField = text;
+      text.setPlaceholder("Инцидент, смена скоупа…").setValue(ended ? reason : "");
       text.onChange((value) => (reason = value));
       const commit = (): void => {
         if (reason.trim() !== (sprint.velocityExcludeReason ?? "")) void save(true);
@@ -632,6 +782,7 @@ export class SprintCapacityModal extends Modal {
         if (event.key === "Enter") text.inputEl.blur();
       });
     });
+    setEditable(ended && sprint.velocityExclude);
   }
 
   private renderJira(parent: HTMLElement, team: Team): void {

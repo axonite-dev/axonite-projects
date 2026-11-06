@@ -2,7 +2,7 @@ import { dayIndexOf, isWeekend, isoOfDayIndex } from "@/gantt";
 import { DutyShift, dutyRuns, localNoonOfDay } from "@/duty";
 import type { Person } from "@/persons";
 import type { SprintParticipant } from "@/sprintRoster";
-import type { Sprint, Team } from "@/teams";
+import type { Sprint, Team, TeamCadence } from "@/teams";
 import type { VelocitySprint } from "@/integrations";
 
 /**
@@ -210,6 +210,46 @@ export function velocityHistory(
   return points.slice(-limit);
 }
 
+/** What a sprint's bar on the velocity chart stands for. */
+export type ChartBarState = "done" | "nodata" | "running" | "future";
+
+/** One bar of the velocity chart in the capacity popup. */
+export interface ChartBar {
+  sprint: Sprint;
+  state: ChartBarState;
+  /** `done_points / capacity_days` of an ended sprint that has both. */
+  rate?: number;
+}
+
+/** How many sprints the velocity chart shows — a view only; the median reads further back. */
+export const CHART_BARS = 5;
+
+/**
+ * The bars of the velocity chart: `count` consecutive dated sprints of the team with
+ * `selected` in the middle (moved off the middle at either end of the list), ended,
+ * running and future alike. Sprints without dates are left out.
+ */
+export function velocityChart(
+  sprints: readonly Sprint[],
+  selected: Sprint,
+  today: number,
+  count = CHART_BARS,
+): ChartBar[] {
+  const dated = sprints.filter((sprint) => sprint.start && sprint.end);
+  const index = dated.findIndex((sprint) => sprint.path === selected.path);
+  if (index < 0) return [];
+  const first = Math.max(0, Math.min(index - Math.floor(count / 2), dated.length - count));
+  return dated.slice(first, first + count).map((sprint): ChartBar => {
+    if (!sprintEnded(sprint, today)) {
+      return { sprint, state: sprintRunning(sprint, today) ? "running" : "future" };
+    }
+    const rated = sprint.donePoints !== undefined && (sprint.capacityDays ?? 0) > 0;
+    return rated
+      ? { sprint, state: "done", rate: (sprint.donePoints ?? 0) / (sprint.capacityDays ?? 1) }
+      : { sprint, state: "nodata" };
+  });
+}
+
 /** The median of `values` (not empty). */
 function median(sorted: readonly number[]): number {
   const middle = Math.floor(sorted.length / 2);
@@ -334,6 +374,68 @@ export function matchVelocitySprints(
     usedNotes.add(sprint.path);
   }
   return matches;
+}
+
+/** A past sprint note to make from a closed Jira sprint that has none. */
+export interface BackfillSprint {
+  /** The cadence's number, when the Jira sprint sits exactly on the cadence's grid. */
+  number?: number;
+  title: string;
+  start: string;
+  end: string;
+  jira: VelocitySprint;
+}
+
+/**
+ * The board's closed sprints that have no note yet, among its last
+ * {@link CAPACITY_SNAPSHOT_DEPTH} ended before `today` — older ones the velocity never
+ * reads. `matched` are the Jira ids already paired with a note; a Jira sprint whose
+ * days overlap any dated note is skipped too, so the row never shows a sprint twice
+ * when the notes and Jira disagree by a day. An end that runs into the next closed
+ * sprint's first day (Jira closes and starts on the same morning) is cut back a day.
+ * The number comes from `cadence` only when the start falls on its grid, since the
+ * cadence knows its sprints by number and a wrong one could stand in for a future sprint.
+ */
+export function backfillSprints(
+  sprints: readonly Sprint[],
+  jiraSprints: readonly VelocitySprint[],
+  matched: ReadonlySet<string>,
+  cadence: TeamCadence | null,
+  today: number,
+): BackfillSprint[] {
+  const dated = jiraSprints
+    .flatMap((jira) => {
+      const from = localDayOf(jira.start);
+      const to = localDayOf(jira.end);
+      return from === null || to === null || to < from ? [] : [{ jira, from, to }];
+    })
+    .sort((a, b) => a.from - b.from);
+  for (let i = 0; i + 1 < dated.length; i++) {
+    const next = dated[i + 1].from;
+    if (dated[i].to >= next && next - 1 >= dated[i].from) dated[i].to = next - 1;
+  }
+  const taken = sprints.flatMap((sprint) =>
+    sprint.start && sprint.end ? [[dayIndexOf(sprint.start), dayIndexOf(sprint.end)]] : [],
+  );
+  const overlaps = (from: number, to: number): boolean =>
+    taken.some(([start, end]) => from <= end && start <= to);
+  const anchor = cadence ? dayIndexOf(cadence.start) : 0;
+  const result: BackfillSprint[] = [];
+  for (const { jira, from, to } of dated
+    .filter((d) => d.to < today)
+    .slice(-CAPACITY_SNAPSHOT_DEPTH)) {
+    if (matched.has(jira.id) || overlaps(from, to)) continue;
+    const title = jira.name.trim();
+    if (title.length === 0) continue;
+    taken.push([from, to]);
+    const offset = from - anchor;
+    const number =
+      cadence && offset >= 0 && offset % cadence.days === 0
+        ? cadence.firstNumber + offset / cadence.days
+        : undefined;
+    result.push({ number, title, start: isoOfDayIndex(from), end: isoOfDayIndex(to), jira });
+  }
+  return result;
 }
 
 /** The `[from, to)` instants covering the days `[first, last]`, for fetching shifts. */

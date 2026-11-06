@@ -1617,10 +1617,21 @@
   opacity: 1;
 }
 
-/* Название с ответственным ужато плотнее, чтобы две строки уместились в высоту
-   компактной строки, не раздвигая её; поле ввода — по высоте строки. */
+/* У подстрима ответственный — в скобках в той же строке, после названия: название
+   сжимается первым, ответственный — не шире половины ячейки. */
 .axonite-projects-gantt-label.is-child .axonite-projects-streams-name {
-  line-height: 1.1;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 0.3em;
+}
+
+.axonite-projects-gantt-label.is-child .axonite-projects-streams-title-text {
+  flex: 0 1 auto;
+}
+
+.axonite-projects-gantt-label.is-child .axonite-projects-streams-owner {
+  flex: 0 0 auto;
+  max-width: 50%;
 }
 
 .axonite-projects-gantt-label.is-child .axonite-projects-gantt-draft-input {
@@ -3267,8 +3278,14 @@
   margin-top: var(--size-4-1);
 }
 
+/*
+ * История скорости: выбранный спринт — акцентным цветом, остальные — одним светлым;
+ * идущий — штриховкой, будущий — пунктирным контуром (оба на высоте медианы).
+ */
 .axonite-projects-capacity-bar {
+  --axonite-capacity-bar-color: color-mix(in srgb, var(--interactive-accent) 32%, transparent);
   display: flex;
+  box-sizing: border-box;
   flex: 1;
   flex-direction: column;
   align-items: center;
@@ -3276,23 +3293,66 @@
   gap: var(--size-2-1);
   min-width: 0;
   height: 100%;
+  padding: var(--size-2-1) var(--size-2-1) 0;
+  border-radius: var(--radius-s);
   cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.axonite-projects-capacity-bar.is-current {
+  --axonite-capacity-bar-color: var(--interactive-accent);
 }
 
 .axonite-projects-capacity-bar-column {
+  box-sizing: border-box;
   width: 100%;
   max-height: calc(100% - 1.4em);
   border-radius: var(--radius-s);
-  background-color: var(--interactive-accent);
+  background-color: var(--axonite-capacity-bar-color);
 }
 
-.axonite-projects-capacity-bar.is-uncounted .axonite-projects-capacity-bar-column {
-  opacity: 0.4;
+.axonite-projects-capacity-bar:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+.axonite-projects-capacity-bar:hover .axonite-projects-capacity-bar-label {
+  color: var(--text-normal);
+}
+
+.axonite-projects-capacity-bar.is-running .axonite-projects-capacity-bar-column {
+  border: 1.5px solid var(--axonite-capacity-bar-color);
+  background-color: transparent;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--axonite-capacity-bar-color) 0 3px,
+    transparent 3px 7px
+  );
+}
+
+.axonite-projects-capacity-bar.is-future .axonite-projects-capacity-bar-column {
+  border: 1.5px dashed var(--axonite-capacity-bar-color);
+  background-color: transparent;
+}
+
+.axonite-projects-capacity-bar.is-nodata .axonite-projects-capacity-bar-column {
+  background-color: var(--background-modifier-border);
+}
+
+.axonite-projects-capacity-bar.is-current.is-nodata .axonite-projects-capacity-bar-column {
+  background-color: var(--interactive-accent);
 }
 
 .axonite-projects-capacity-bar.is-excluded .axonite-projects-capacity-bar-column {
   border: 1px dashed var(--text-faint);
   background-color: transparent;
+}
+
+.axonite-projects-capacity-bar.is-current.is-excluded .axonite-projects-capacity-bar-column {
+  border-color: var(--interactive-accent);
+}
+
+.axonite-projects-capacity-bar.is-future .axonite-projects-capacity-bar-label {
+  color: var(--text-faint);
 }
 
 .axonite-projects-capacity-bar-label {
@@ -3304,6 +3364,37 @@
   white-space: nowrap;
 }
 
+/* Название спринта с номером: многоточие перед номером («OTA… 52»), как на Ганте; в узком столбике — только номер. */
+.axonite-projects-capacity-bar-label.is-split {
+  display: flex;
+}
+
+.axonite-projects-capacity-bar-label.is-split > span {
+  white-space: pre;
+}
+
+.axonite-projects-capacity-bar-label .axonite-projects-sprint-head {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.axonite-projects-capacity-bar-label .axonite-projects-sprint-number {
+  flex: none;
+}
+
+.axonite-projects-capacity-bar-label.is-number-only .axonite-projects-sprint-head,
+.axonite-projects-capacity-bar-label.is-number-only .axonite-projects-sprint-gap {
+  display: none;
+}
+
+.axonite-projects-capacity-bar-label.is-probe {
+  position: absolute;
+  max-width: none;
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .axonite-projects-capacity-bar.is-excluded .axonite-projects-capacity-bar-label {
   text-decoration: line-through;
 }
@@ -3311,6 +3402,32 @@
 .axonite-projects-capacity-bar.is-current .axonite-projects-capacity-bar-label {
   color: var(--text-normal);
   font-weight: var(--font-semibold);
+}
+
+.axonite-projects-capacity-title {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+}
+
+.axonite-projects-capacity-nav {
+  display: flex;
+  gap: var(--size-2-1);
+}
+
+.axonite-projects-capacity-nav .clickable-icon.is-disabled {
+  opacity: 0.3;
+  pointer-events: none;
+}
+
+/* Под карточками прогноза и истории разделитель не нужен. */
+.axonite-projects-capacity-cards + .setting-item {
+  border-top: none;
+}
+
+/* Неприменимый к спринту блок остаётся на месте, но серым — окно не прыгает по высоте. */
+.axonite-projects-capacity-modal .setting-item.axonite-projects-capacity-inactive {
+  opacity: 0.5;
 }
 
 .axonite-projects-capacity-modal .setting-item:first-of-type {

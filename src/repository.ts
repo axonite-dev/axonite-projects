@@ -79,7 +79,7 @@ import {
 import type { DutySource } from "@/duty";
 import { todayDayIndex } from "@/gantt";
 import { parseSubstreamMirror, substreamEntryKey, substreamMirrorText } from "@/substreamLog";
-import { sprintRunning, teamParticipants } from "@/capacity";
+import { BackfillSprint, sprintRunning, teamParticipants } from "@/capacity";
 import {
   addRosterRow,
   emptyTable,
@@ -863,6 +863,48 @@ export class ProjectsRepository {
           created++;
         }
       }
+    }
+    return created;
+  }
+
+  /**
+   * Creates the notes of a team's past sprints taken from Jira (see `backfillSprints`),
+   * carrying `jira_sprint` and the points, and returns them as sprints — the metadata
+   * cache has not read the new notes yet. A taken path is skipped, never rewritten.
+   */
+  async createBackfillSprints(
+    project: Project,
+    team: Team,
+    backfill: readonly BackfillSprint[],
+  ): Promise<Sprint[]> {
+    const root = this.settings.rootFolder.trim();
+    const teamFile = this.app.vault.getAbstractFileByPath(team.path);
+    if (!this.getRootFolder() || !(teamFile instanceof TFile)) return [];
+    const created: Sprint[] = [];
+    for (const item of backfill) {
+      const name = sanitizePathName(item.title);
+      if (name.length === 0) continue;
+      const { folder: dir, notePath } = buildSprintPath(
+        root,
+        project.folder,
+        team.folder,
+        item.start.slice(0, 4),
+        name,
+      );
+      if (this.app.vault.getAbstractFileByPath(notePath)) continue;
+      await this.ensureFolder(dir);
+      const link = `[[${this.app.metadataCache.fileToLinktext(teamFile, notePath)}]]`;
+      const seed = {
+        number: item.number,
+        title: item.title,
+        start: item.start,
+        end: item.end,
+        jiraSprint: item.jira.id,
+        plannedPoints: item.jira.planned,
+        donePoints: item.jira.done,
+      };
+      await this.app.vault.create(notePath, serializeSprintNote(seed, link));
+      created.push({ ...seed, path: notePath, velocityExclude: false });
     }
     return created;
   }

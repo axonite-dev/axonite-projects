@@ -97,7 +97,7 @@ import {
   streamToRow,
 } from "@/streamsView";
 import { StreamsRefreshTarget } from "@/StreamsWidget";
-import { Sprint, sprintSegments, Team } from "@/teams";
+import { Sprint, sprintSegments, splitSprintTitle, Team } from "@/teams";
 import {
   Absence,
   absenceLabel,
@@ -178,9 +178,6 @@ interface ScrollLabel {
 }
 /** Letters an ellipsized name must keep to stay readable; with fewer, its initials are shown. */
 const MIN_ELLIPSIS_CHARS = 4;
-/** Letters a sprint's title must keep before the ellipsis; with fewer, only its number is shown. */
-const MIN_SPRINT_HEAD_CHARS = 3;
-
 /** `text` cut to `chars` letters and an ellipsis, or nothing when it is no longer than that. */
 function endEllipsis(text: string, chars: number): string | undefined {
   return text.length > chars ? `${text.slice(0, chars)}…` : undefined;
@@ -189,21 +186,22 @@ function endEllipsis(text: string, chars: number): string | undefined {
 /**
  * A sprint's label: the title's head and its number in spans of their own, so a narrow
  * cell ellipsizes the head and keeps the number («OTA Pay… 52»), and below
- * {@link MIN_SPRINT_HEAD_CHARS} letters of head shows the number alone.
+ * `MIN_SPRINT_HEAD_CHARS` letters of head shows the number alone (`splitSprintTitle`).
  */
 function sprintLabel(
   cell: HTMLElement,
   title: string,
 ): Pick<ScrollLabel, "el" | "short" | "readableText"> {
-  const match = /^(.*?)(\s*\d+)(\D*)$/.exec(title);
-  if (!match || match[1].trim().length === 0) return { el: cell.createSpan({ text: title }) };
-  const [, head, number, rest] = match;
+  const parts = splitSprintTitle(title);
+  if (!parts) return { el: cell.createSpan({ text: title }) };
   const el = cell.createSpan({ cls: "is-split" });
-  el.createSpan({ cls: "axonite-projects-gantt-sprint-head", text: head });
-  el.createSpan({ cls: "axonite-projects-gantt-sprint-number", text: number + rest });
-  const short = number.trim() + rest;
-  const cut = endEllipsis(head, MIN_SPRINT_HEAD_CHARS);
-  return { el, short: [short], readableText: cut ? cut + number + rest : undefined };
+  el.createSpan({ cls: "axonite-projects-gantt-sprint-head", text: parts.head });
+  el.createSpan({ cls: "axonite-projects-gantt-sprint-number", text: parts.gap + parts.number });
+  return {
+    el,
+    short: [parts.number],
+    readableText: parts.readable === title ? undefined : parts.readable,
+  };
 }
 
 /** The short forms of a cell naming `names`, each name shortened alike: «АЧ, МГ», then «А, М». */
@@ -3302,10 +3300,16 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     // can be off-screen while the name cell — sticky — is not.
     const warn = isParent ? label.createSpan({ cls: "axonite-projects-gantt-warn" }) : null;
     if (warn) setIcon(warn, "triangle-alert");
-    // The owner, when there is one, goes under the title in small grey type.
+    // The owner, when there is one, goes under the title in small grey type — on a
+    // substream, whose row is too low for two lines, in parentheses after the title.
     const name = label.createDiv({ cls: "axonite-projects-streams-name" });
     const title = name.createSpan({ cls: "axonite-projects-streams-title-text", text: row.title });
-    if (row.owner) name.createSpan({ cls: "axonite-projects-streams-owner", text: row.owner });
+    if (row.owner) {
+      name.createSpan({
+        cls: "axonite-projects-streams-owner",
+        text: isSubstream ? `(${row.owner})` : row.owner,
+      });
+    }
     // «+ подстрим» right of the title, shown on hover (see `styles.css`) — on a
     // top-level stream only: nesting is one level deep, a substream has no substreams.
     if (!isSubstream) {

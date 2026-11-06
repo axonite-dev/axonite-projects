@@ -85,7 +85,8 @@ export interface VelocitySprint {
 /** The `velocity` capability: a tracker's boards and their closed sprints. */
 export interface VelocityProvider {
   listBoards(auth: IntegrationAuth): Promise<VelocityBoard[]>;
-  fetchVelocity(board: string, auth: IntegrationAuth): Promise<VelocitySprint[]>;
+  /** The board's closed sprints; points for at least the last `recent` of them where Jira has any. */
+  fetchVelocity(board: string, auth: IntegrationAuth, recent?: number): Promise<VelocitySprint[]>;
 }
 
 /**

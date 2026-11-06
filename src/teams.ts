@@ -173,6 +173,27 @@ export function parseSprintFrontmatter(
   };
 }
 
+/** Letters a sprint's title must keep before the ellipsis; with fewer, only its number is shown. */
+export const MIN_SPRINT_HEAD_CHARS = 3;
+
+/**
+ * A sprint title cut before its number, so a narrow place ellipsizes the head and keeps
+ * the number («OTA Pay… 52»): `head`, the whitespace `gap`, and `number` with whatever
+ * follows it; `readable` is the shortest form still worth reading (the head cut to
+ * {@link MIN_SPRINT_HEAD_CHARS} letters), below which the number alone is shown.
+ * `null` for a title with no number after some text.
+ */
+export function splitSprintTitle(
+  title: string,
+): { head: string; gap: string; number: string; readable: string } | null {
+  const match = /^(.*?)(\s*)(\d+\D*)$/.exec(title);
+  if (!match || match[1].trim().length === 0) return null;
+  const [, head, gap, number] = match;
+  const cut =
+    head.length > MIN_SPRINT_HEAD_CHARS ? `${head.slice(0, MIN_SPRINT_HEAD_CHARS)}…` : head;
+  return { head, gap, number, readable: cut + gap + number };
+}
+
 /** The title of sprint `number` by the cadence's pattern: `{n}` replaced, or the number appended. */
 export function sprintTitle(pattern: string, number: number): string {
   return pattern.includes("{n}")
@@ -215,16 +236,36 @@ export function cadenceSprintsDue(
   return due;
 }
 
+/**
+ * What a new sprint note is made of: a cadence's sprint, or a past one taken from
+ * Jira (no number unless the cadence knows it, plus what Jira says of it).
+ */
+export interface SprintNoteSeed {
+  number?: number;
+  title: string;
+  start: string;
+  end: string;
+  jiraSprint?: string;
+  plannedPoints?: number;
+  donePoints?: number;
+}
+
 /** Serializes a new sprint note: flat frontmatter and an empty goal heading. */
-export function serializeSprintNote(sprint: CadenceSprint, teamLink: string): string {
+export function serializeSprintNote(sprint: SprintNoteSeed, teamLink: string): string {
+  const jira = sprint.jiraSprint;
   return [
     "---",
     "type: sprint",
     `team: ${JSON.stringify(teamLink)}`,
     `title: ${JSON.stringify(sprint.title)}`,
-    `number: ${sprint.number}`,
+    ...(sprint.number === undefined ? [] : [`number: ${sprint.number}`]),
     `start: ${sprint.start}`,
     `end: ${sprint.end}`,
+    ...(jira === undefined
+      ? []
+      : [`jira_sprint: ${/^\d+$/.test(jira) ? jira : JSON.stringify(jira)}`]),
+    ...(sprint.plannedPoints === undefined ? [] : [`planned_points: ${sprint.plannedPoints}`]),
+    ...(sprint.donePoints === undefined ? [] : [`done_points: ${sprint.donePoints}`]),
     "---",
     "",
     "## Цель",

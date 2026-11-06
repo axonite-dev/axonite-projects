@@ -76,9 +76,12 @@ export const jiraVelocity: VelocityProvider = {
   /**
    * The board's closed sprints with dates (`GET /rest/agile/1.0/board/{id}/sprint?state=closed`)
    * joined with the velocity report (`GET /rest/greenhopper/1.0/rapid/charts/velocity`),
-   * which covers the latest closed sprints only; older ones come without points.
+   * which covers the latest closed sprints only (about seven). Of the last `recent`
+   * closed sprints, one the report leaves out takes its done points from its sprint
+   * report (`GET /rest/greenhopper/1.0/rapid/charts/sprintreport`), which has no
+   * committed sum; older ones come without points.
    */
-  async fetchVelocity(board: string, auth: IntegrationAuth): Promise<VelocitySprint[]> {
+  async fetchVelocity(board: string, auth: IntegrationAuth, recent = 0): Promise<VelocitySprint[]> {
     const base = siteBase(auth);
     const id = encodeURIComponent(board);
     const sprints = await pagedValues(
@@ -109,6 +112,20 @@ export const jiraVelocity: VelocityProvider = {
         planned: estimate(entry?.estimated),
         done: estimate(entry?.completed),
       });
+    }
+    const latest = [...result].sort((a, b) => Date.parse(a.end) - Date.parse(b.end));
+    const missing =
+      recent > 0 ? latest.slice(-recent).filter((sprint) => sprint.done === undefined) : [];
+    for (const sprint of missing) {
+      const sprintReport = asObject(
+        await getJson(
+          "Jira",
+          `${base}/rest/greenhopper/1.0/rapid/charts/sprintreport?rapidViewId=${id}` +
+            `&sprintId=${encodeURIComponent(sprint.id)}`,
+          headers(auth),
+        ),
+      );
+      sprint.done = estimate(asObject(sprintReport?.contents)?.completedIssuesEstimateSum);
     }
     return result;
   },
