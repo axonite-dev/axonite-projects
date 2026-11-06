@@ -3211,17 +3211,73 @@
   cursor: pointer;
 }
 
-.axonite-projects-capacity-table td.axonite-projects-capacity-share:hover {
+.axonite-projects-capacity-table td.axonite-projects-capacity-share:hover:not(:has(input)) {
   color: var(--text-normal);
   text-decoration: underline dotted;
 }
 
-.axonite-projects-capacity-share input {
-  width: 5em;
+/* Поле доли не меняет ни ширину колонки, ни высоту строки: без рамки и отступов, обводка — тенью. */
+.axonite-projects-capacity-share-field {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  width: 100%;
+}
+
+/* Рамка поля доли: число и «%» внутри, отступы слева и справа одинаковые; редактируется только число. */
+.axonite-projects-capacity-share-box {
+  display: inline-flex;
+  align-items: baseline;
+  padding: 0 3px;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px var(--interactive-accent);
+  color: var(--text-normal);
+  cursor: text;
+}
+
+.axonite-projects-capacity-share-box input[type="text"] {
+  flex: none;
+  box-sizing: content-box;
+  width: 3ch;
   height: auto;
-  padding: 0 var(--size-2-2);
-  font-size: inherit;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
   text-align: right;
+}
+
+.axonite-projects-capacity-share-box input[type="text"]:focus {
+  box-shadow: none;
+}
+
+/* Галочка «принять» — за пределами ячейки, в отступе соседней колонки, чтобы ничего не сдвинуть. */
+.axonite-projects-capacity-share-accept {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + var(--size-2-2));
+  display: flex;
+  padding: 1px;
+  border-radius: var(--radius-s);
+  color: var(--interactive-accent);
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+.axonite-projects-capacity-share-accept:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+.axonite-projects-capacity-share-accept svg {
+  width: 14px;
+  height: 14px;
+  stroke-width: 2.5px;
 }
 
 .axonite-projects-capacity-members {

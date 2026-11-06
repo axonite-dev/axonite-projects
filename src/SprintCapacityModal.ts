@@ -28,7 +28,6 @@ import {
   MIN_VELOCITY_HISTORY,
 } from "@/capacity";
 import { dayIndexOf, todayDayIndex } from "@/gantt";
-import { asShare } from "@/model";
 import {
   addRosterRow,
   findRosterRow,
@@ -106,6 +105,17 @@ function sprintsWord(count: number): string {
     if (ones >= 2 && ones <= 4) return "спринта";
   }
   return "спринтов";
+}
+
+/**
+ * A share typed as whole percent, as the table shows it: «50» is half. Only digits,
+ * 0…100, returned as 0…1; `undefined` for anything else (an empty field included).
+ */
+function parsePercentShare(text: string): number | undefined {
+  const value = text.trim();
+  if (!/^\d{1,3}$/.test(value)) return undefined;
+  const percent = Number(value);
+  return percent <= 100 ? percent / 100 : undefined;
 }
 
 function clock(date: Date): string {
@@ -425,17 +435,65 @@ export class SprintCapacityModal extends Modal {
     cell.setText(formatShare(share));
     if (share === 1) cell.addClass("is-muted");
     setTooltip(cell, "Доля в спринте — щёлкните, чтобы изменить");
+    // When the field was just closed by a press inside the cell (the tick), the click that
+    // ends that press lands on the cell and must not open the field again.
+    let closedAt = 0;
     cell.addEventListener("click", () => {
-      if (cell.querySelector("input")) return;
+      if (cell.querySelector("input") || performance.now() - closedAt < 500) return;
+      // The column keeps its width while the field is open: the cell is pinned to the
+      // width it has now, and the field fills it, so nothing in the table moves.
+      // Pinned as a border box, whatever the theme's `box-sizing`: the content-box width
+      // put on a border-box cell shrank it by its padding.
+      const width = cell.getBoundingClientRect().width;
+      cell.style.boxSizing = "border-box";
+      cell.style.width = cell.style.minWidth = cell.style.maxWidth = `${width}px`;
       cell.empty();
-      const input = cell.createEl("input", { type: "text", value: formatShare(share) });
+      // Typed as it is shown — whole percent: «50» is half. The «%» sits inside the
+      // field's frame but only the number is edited; the frame hugs the digits. The tick
+      // after it accepts, as Enter and leaving the field do.
+      const field = cell.createSpan({ cls: "axonite-projects-capacity-share-field" });
+      const box = field.createSpan({ cls: "axonite-projects-capacity-share-box" });
+      const input = box.createEl("input", {
+        type: "text",
+        value: String(Math.round(share * 100)),
+      });
+      input.inputMode = "numeric";
+      const fit = (): void => {
+        input.style.width = `${Math.max(1, input.value.length)}ch`;
+      };
+      input.addEventListener("input", () => {
+        const digits = input.value.replace(/\D/g, "").replace(/^0+(?=\d)/, "");
+        const capped = digits === "" ? "" : String(Math.min(Number(digits), 100));
+        if (capped !== input.value) input.value = capped;
+        fit();
+      });
+      fit();
+      const percent = box.createSpan({ text: "%" });
+      // A press on the «%» keeps the caret in the number.
+      percent.addEventListener("mousedown", (event) => {
+        event.preventDefault();
+        input.focus();
+      });
+      const accept = field.createSpan({ cls: "axonite-projects-capacity-share-accept" });
+      setIcon(accept, "check");
+      setTooltip(accept, "Принять (Enter)");
+      input.focus();
       input.select();
       let done = false;
       const finish = (save: boolean): void => {
         if (done) return;
         done = true;
-        const value = asShare(input.value.trim().replace(",", "."));
-        if (save && value !== undefined && value !== share) {
+        closedAt = performance.now();
+        const value = parsePercentShare(input.value);
+        const changed =
+          save && value !== undefined && Math.round(value * 100) !== Math.round(share * 100);
+        // Out of the field first: the popup holds its redraw while a text field has the
+        // focus, so the change written below would otherwise never be drawn.
+        if (document.activeElement === input) input.blur();
+        cell.empty();
+        cell.style.width = cell.style.minWidth = cell.style.maxWidth = "";
+        cell.setText(formatShare(changed && value !== undefined ? value : share));
+        if (changed && value !== undefined) {
           void this.editRoster(found, (table, resolve) => {
             const target = findRosterRow(table, person, resolve);
             if (target) setRosterShare(table, target, value);
@@ -445,9 +503,16 @@ export class SprintCapacityModal extends Modal {
           void this.render();
         }
       };
+      // Pressed before the field loses the focus, so the tick is not a mere blur.
+      accept.addEventListener("mousedown", (event) => {
+        event.preventDefault();
+        finish(true);
+      });
       input.addEventListener("keydown", (event) => {
-        if (event.key === "Enter") finish(true);
-        else if (event.key === "Escape") {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          finish(true);
+        } else if (event.key === "Escape") {
           event.stopPropagation();
           finish(false);
         }
@@ -456,7 +521,6 @@ export class SprintCapacityModal extends Modal {
     });
   }
 
-  /** Where the roster comes from, and the rows of the note's table that could not be read. */
   /** The roster's unreadable rows, if any (where the roster comes from is the «Участники» tooltip). */
   private renderRosterNote(parent: HTMLElement, found: Found): void {
     for (const problem of found.problems) {
