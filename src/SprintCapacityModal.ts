@@ -432,9 +432,18 @@ export class SprintCapacityModal extends Modal {
   private shareCell(row: HTMLTableRowElement, share: number, found: Found, person: Person): void {
     const cell = row.insertCell();
     cell.addClass("axonite-projects-capacity-share");
-    cell.setText(formatShare(share));
-    if (share === 1) cell.addClass("is-muted");
-    setTooltip(cell, "Доля в спринте — щёлкните, чтобы изменить");
+    // The person's own `capacity` (100% when the profile names none) is the default and
+    // shown grey; a share set for this sprint apart from it, in the usual colour.
+    const percent = (value: number): number => Math.round(value * 100);
+    const paint = (value: number): void => {
+      cell.setText(formatShare(value));
+      cell.toggleClass("is-muted", percent(value) === percent(person.capacity));
+    };
+    paint(share);
+    setTooltip(
+      cell,
+      `Доля в спринте (по умолчанию ${formatShare(person.capacity)} — из профиля) — щёлкните, чтобы изменить`,
+    );
     // When the field was just closed by a press inside the cell (the tick), the click that
     // ends that press lands on the cell and must not open the field again.
     let closedAt = 0;
@@ -468,9 +477,9 @@ export class SprintCapacityModal extends Modal {
         fit();
       });
       fit();
-      const percent = box.createSpan({ text: "%" });
+      const sign = box.createSpan({ text: "%" });
       // A press on the «%» keeps the caret in the number.
-      percent.addEventListener("mousedown", (event) => {
+      sign.addEventListener("mousedown", (event) => {
         event.preventDefault();
         input.focus();
       });
@@ -492,7 +501,7 @@ export class SprintCapacityModal extends Modal {
         if (document.activeElement === input) input.blur();
         cell.empty();
         cell.style.width = cell.style.minWidth = cell.style.maxWidth = "";
-        cell.setText(formatShare(changed && value !== undefined ? value : share));
+        paint(changed && value !== undefined ? value : share);
         if (changed && value !== undefined) {
           void this.editRoster(found, (table, resolve) => {
             const target = findRosterRow(table, person, resolve);
