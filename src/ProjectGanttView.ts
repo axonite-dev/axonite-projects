@@ -315,6 +315,11 @@ function formatDutyMoment(iso: string): string {
 /** How long a duty's icon shows the outcome of a refresh before it rests again. */
 const DUTY_FEEDBACK_MS = 1500;
 
+/** The {@link ProjectGanttView.dutyFeedback} key of a track fed from a Jira board. */
+function jiraTrackKey(trackPath: string): string {
+  return `jira-board:${trackPath}`;
+}
+
 function tintMenuIcon(item: MenuItem, color: string): void {
   const iconEl = (item as unknown as { iconEl?: HTMLElement }).iconEl;
   if (iconEl) iconEl.style.color = color;
@@ -623,6 +628,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
      * plugin redraws the views when they land.
      */
     private readonly syncDuty: (source: DutySource, schedule: string) => Promise<void>,
+    /** The last sync of a track fed from a Jira board, or `null` before its first one. */
+    private readonly jiraTrackState: (trackPath: string) => { at: Date; error?: string } | null,
+    /** Brings the period notes of one Jira-fed track in step with its board. */
+    private readonly syncJiraTrack: (trackPath: string) => Promise<void>,
     /** Opens the capacity popup of a team's sprint. */
     private readonly openCapacity: (
       projectFolder: string,
@@ -2139,7 +2148,9 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     if (track.source && track.schedule) {
       this.renderDutyTrack(label, row, track, track.source, track.schedule, range);
     } else {
-      for (const period of track.periods) this.renderPeriodCell(row, period, range);
+      const locked = track.jiraBoard !== undefined;
+      if (locked) this.renderJiraTrackState(label, track);
+      for (const period of track.periods) this.renderPeriodCell(row, period, range, locked);
     }
     return label;
   }
@@ -2323,6 +2334,95 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
+   * The sync-state icon of a track fed from a Jira board, after its title — the duty
+   * icon's twin (same element, same {@link dutyFeedback}, keyed by the track's path):
+   * a click, or «Обновить из Jira» in the title's menu, syncs that track's periods.
+   */
+  private renderJiraTrackState(label: HTMLElement, track: PeriodTrack): void {
+    const state = label.createSpan({ cls: "axonite-projects-gantt-duty-state" });
+    state.dataset.dutyKey = jiraTrackKey(track.path);
+    this.paintJiraTrackState(state, track.path);
+    state.addEventListener("click", (event) => {
+      // The title's own click opens the track note.
+      event.stopPropagation();
+      void this.refreshJiraTrack(track.path);
+    });
+    label.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      const menu = new Menu();
+      menu.setUseNativeMenu(false);
+      menu.addItem((item) =>
+        item
+          .setTitle("Обновить из Jira")
+          .setIcon("refresh-cw")
+          .onClick(() => void this.refreshJiraTrack(track.path)),
+      );
+      menu.addItem((item) =>
+        item
+          .setTitle("Открыть шкалу")
+          .setIcon("file-text")
+          .onClick(() => this.openStream(track.path)),
+      );
+      menu.showAtMouseEvent(event);
+    });
+  }
+
+  /** Paints a Jira-fed track's icon: spinner, tick, warning with the error, or the resting cloud. */
+  private paintJiraTrackState(el: HTMLElement, trackPath: string): void {
+    const last = this.jiraTrackState(trackPath);
+    const feedback = this.dutyFeedback.get(jiraTrackKey(trackPath));
+    const failed = last?.error !== undefined;
+    el.removeClass("is-syncing", "is-done", "is-error");
+    if (feedback === "loading") {
+      el.addClass("is-syncing");
+      setIcon(el, "loader-2");
+      setTooltip(el, "Jira · обновляю…");
+    } else if (feedback === "done" && !failed) {
+      el.addClass("is-done");
+      setIcon(el, "check");
+      setTooltip(el, "Jira · обновлено");
+    } else if (failed) {
+      el.addClass("is-error");
+      setIcon(el, "alert-triangle");
+      setTooltip(el, `Jira: ${last.error}\nНажмите, чтобы повторить.`);
+    } else {
+      setIcon(el, "cloud");
+      setTooltip(
+        el,
+        last
+          ? `Jira · обновлено ${formatDutyMoment(last.at.toISOString())}\nНажмите, чтобы обновить.`
+          : "Jira · ещё не загружено\nНажмите, чтобы загрузить.",
+      );
+    }
+  }
+
+  /** Syncs one Jira-fed track on demand, showing the progress on its icon (see {@link refreshDuty}). */
+  private async refreshJiraTrack(trackPath: string): Promise<void> {
+    const key = jiraTrackKey(trackPath);
+    if (this.dutyFeedback.get(key) === "loading") return;
+    const repaint = (): void => {
+      this.contentEl
+        .querySelectorAll<HTMLElement>(".axonite-projects-gantt-duty-state")
+        .forEach((el) => {
+          if (el.dataset.dutyKey === key) this.paintJiraTrackState(el, trackPath);
+        });
+    };
+    this.dutyFeedback.set(key, "loading");
+    repaint();
+    try {
+      await this.syncJiraTrack(trackPath);
+    } finally {
+      this.dutyFeedback.set(key, "done");
+      repaint();
+      window.setTimeout(() => {
+        if (this.dutyFeedback.get(key) !== "done") return;
+        this.dutyFeedback.delete(key);
+        repaint();
+      }, DUTY_FEEDBACK_MS);
+    }
+  }
+
+  /**
    * The sync-state icon of a duty track: a spinner while a refresh asked from here runs,
    * then a tick (or a warning) for a moment, then the resting state — a cloud with the
    * last sync's time, or a warning with its error when it failed.
@@ -2390,9 +2490,15 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    * A period drawn as a sprint-like cell with a stream bar's gestures: the body moves
    * it, the edges move one end, in whole days; the dates are written to the period note
    * on release. A press without travel opens the note. Hovering lays its window over
-   * the rows like a sprint's.
+   * the rows like a sprint's. A `locked` one — of a track fed from a Jira board, which
+   * owns its dates — neither moves nor is deleted from here: a click opens the note.
    */
-  private renderPeriodCell(trackEl: HTMLElement, period: Period, range: GanttRange): void {
+  private renderPeriodCell(
+    trackEl: HTMLElement,
+    period: Period,
+    range: GanttRange,
+    locked = false,
+  ): void {
     if (period.start === undefined || period.end === undefined) return;
     const dayWidth = GANTT_SCALE_DEFS[this.state.scale].dayWidth;
     const bar: Bar = { start: dayIndexOf(period.start), end: dayIndexOf(period.end) };
@@ -2407,8 +2513,11 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       short: person ? namesShortForms([person.title]) : undefined,
       readableText: person ? endEllipsis(text, MIN_ELLIPSIS_CHARS) : undefined,
     };
-    const startHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-start" });
-    const endHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-end" });
+    el.toggleClass("is-locked", locked);
+    const startHandle = locked
+      ? null
+      : el.createDiv({ cls: "axonite-projects-gantt-handle is-start" });
+    const endHandle = locked ? null : el.createDiv({ cls: "axonite-projects-gantt-handle is-end" });
     const band = (shown: Bar): { offset: number; days: number } => ({
       offset: shown.start - range.start,
       days: shown.end - shown.start + 1,
@@ -2444,16 +2553,26 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
           .setIcon("file-text")
           .onClick(() => this.openStream(period.path)),
       );
-      menu.addSeparator();
-      menu.addItem((item) => {
-        item
-          .setTitle("Удалить период")
-          .setIcon("trash-2")
-          .onClick(() => void this.trashNote(period.path, "период"));
-        tintMenuIcon(item, "var(--text-error)");
-      });
+      // A period kept by Jira would come back with the next sync.
+      if (!locked) {
+        menu.addSeparator();
+        menu.addItem((item) => {
+          item
+            .setTitle("Удалить период")
+            .setIcon("trash-2")
+            .onClick(() => void this.trashNote(period.path, "период"));
+          tintMenuIcon(item, "var(--text-error)");
+        });
+      }
       menu.showAtMouseEvent(event);
     });
+    if (locked) {
+      el.addEventListener("click", () => {
+        this.showSprintBand(null);
+        this.openStream(period.path);
+      });
+      return;
+    }
     el.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
       event.preventDefault();

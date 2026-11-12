@@ -83,6 +83,8 @@ import {
   INTEGRATIONS,
 } from "@/integrations";
 import { CreateDutyModal } from "@/CreateDutyModal";
+import { fetchBoardSprints } from "@/jira";
+import { planJiraPeriods } from "@/jiraPeriods";
 import {
   dayWindow,
   dutyDaysByEmail,
@@ -174,6 +176,13 @@ export default class AxoniteProjectsPlugin extends Plugin {
   private dutyCache: Record<string, DutyCacheEntry> = {};
   /** Serializes the velocity syncs (Jira points and capacity snapshots). */
   private velocityQueue: Promise<void> = Promise.resolve();
+  /** Serializes the syncs of the period tracks fed from Jira boards. */
+  private jiraPeriodsQueue: Promise<void> = Promise.resolve();
+  /**
+   * The last sync of each track fed from a Jira board, by track note path: when it ran
+   * and why it failed, when it did. Kept in memory only — the period notes carry the data.
+   */
+  readonly jiraPeriodsState = new Map<string, { at: Date; error?: string }>();
   /**
    * The last velocity sync of each team, by team note path: when it ran and why it
    * failed, when it did. Kept in memory only — the sprint notes carry the data.
@@ -295,6 +304,23 @@ export default class AxoniteProjectsPlugin extends Plugin {
     this.registerEvent(
       this.app.metadataCache.on("changed", (file) => {
         if (this.repository.isPeriodTrackPath(file)) syncDutiesSoon();
+      }),
+    );
+
+    this.addCommand({
+      id: "sync-jira-periods",
+      name: "Обновить периоды из Jira",
+      callback: () => void this.syncJiraPeriods(true),
+    });
+
+    // Period notes of the tracks fed from a Jira board (суперспринты): at start-up,
+    // hourly, and shortly after a track note changes (its `board` may just be set).
+    this.app.workspace.onLayoutReady(() => void this.syncJiraPeriods());
+    this.registerInterval(window.setInterval(() => void this.syncJiraPeriods(), 60 * 60 * 1000));
+    const syncJiraPeriodsSoon = debounce(() => void this.syncJiraPeriods(), 1500, true);
+    this.registerEvent(
+      this.app.metadataCache.on("changed", (file) => {
+        if (this.repository.isPeriodTrackPath(file)) syncJiraPeriodsSoon();
       }),
     );
 
@@ -454,6 +480,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
           (projectFolder) => this.openCreateDutyModal(projectFolder),
           (source, schedule) => this.dutyCache[dutyCacheKey(source, schedule)] ?? null,
           (source, schedule) => this.syncDuties(false, dutyCacheKey(source, schedule)),
+          (trackPath) => this.jiraPeriodsState.get(trackPath) ?? null,
+          (trackPath) => this.syncJiraPeriods(false, trackPath),
           (projectFolder, teamPath, sprintPath) =>
             this.openSprintCapacity(projectFolder, teamPath, sprintPath),
         ),
@@ -1092,6 +1120,66 @@ export default class AxoniteProjectsPlugin extends Plugin {
       }
     });
     return this.dutyQueue;
+  }
+
+  /**
+   * Brings the period notes of every track fed from a Jira board (`source: jira` +
+   * `board`, see `jiraPeriods.ts`) in step with the board's sprints: missing notes are
+   * created, changed titles and dates rewritten, nothing deleted. A track's failure
+   * leaves its notes as they were and is kept in {@link jiraPeriodsState}, which the
+   * track's row shows. Runs are chained; `notify` reports the outcome (the command), the
+   * background runs stay silent. `onlyTrack` limits the run to the track at that path —
+   * a refresh asked from its row's icon.
+   */
+  syncJiraPeriods(notify = false, onlyTrack?: string): Promise<void> {
+    this.jiraPeriodsQueue = this.jiraPeriodsQueue.then(async () => {
+      let projects;
+      try {
+        projects = this.repository.buildTree().projects;
+      } catch (error) {
+        if (!(error instanceof RootFolderMissingError)) console.error(error);
+        return;
+      }
+      const failed: string[] = [];
+      let tracks = 0;
+      let written = 0;
+      for (const project of projects) {
+        for (const track of project.periodTracks) {
+          if (!track.jiraBoard) continue;
+          if (onlyTrack !== undefined && track.path !== onlyTrack) continue;
+          tracks++;
+          try {
+            const auth = this.integrationAuth("jira");
+            if (!auth) throw new Error("интеграция Jira не настроена (Настройки → Интеграции)");
+            const sprints = await fetchBoardSprints(track.jiraBoard, auth);
+            const plan = planJiraPeriods(track.periods, sprints);
+            written += await this.repository.applyJiraPeriods(project, track, plan);
+            this.jiraPeriodsState.set(track.path, { at: new Date() });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            console.error(`Axonite Projects: периоды шкалы ${track.title} из Jira`, error);
+            failed.push(`${track.title}: ${message}`);
+            this.jiraPeriodsState.set(track.path, { at: new Date(), error: message });
+          }
+        }
+      }
+      if (tracks > 0) this.refreshViews();
+      if (!notify) return;
+      if (tracks === 0) {
+        new Notice(
+          "Axonite Projects: шкал из Jira пока нет. Укажите в заметке шкалы «source: jira» и «board: <id доски>».",
+        );
+      } else if (failed.length > 0) {
+        new Notice(`Axonite Projects: не удалось обновить периоды из Jira.\n${failed.join("\n")}`);
+      } else {
+        new Notice(
+          written > 0
+            ? `Axonite Projects: периоды из Jira обновлены (заметок — ${written}).`
+            : "Axonite Projects: периоды из Jira уже актуальны.",
+        );
+      }
+    });
+    return this.jiraPeriodsQueue;
   }
 
   /** The cached shifts of a duty schedule, or `null` before its first sync. */

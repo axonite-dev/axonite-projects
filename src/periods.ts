@@ -18,7 +18,9 @@ import { INTEGRATIONS, isIntegrationId } from "@/integrations";
  * A period may name a `person` (a link to a person of the project): it is then that
  * person's turn — a hand-kept on-call rota — and the cell shows the person. A track may
  * instead be fed from an integration (`source` + `schedule`, see `duty.ts`): its period
- * notes are then ignored and the cells are the schedule's shifts, read-only.
+ * notes are then ignored and the cells are the schedule's shifts, read-only. Or its
+ * period notes may be made from the sprints of a Jira board (`source: jira` + `board`,
+ * see `jiraPeriods.ts`): ordinary period notes, but Jira owns their dates.
  */
 
 /** A period note. Drawn only when it has both dates. */
@@ -35,6 +37,10 @@ export interface Period {
   person?: string;
   /** Vault path of the person note `person` resolves to. Filled by the repository. */
   personPath: string | null;
+  /** `jira_sprint`: the id of the Jira sprint the period is kept in step with (see `jiraPeriods.ts`). */
+  jiraSprint?: string;
+  /** `jira`: the address of that sprint in Jira. */
+  jira?: string;
 }
 
 /** A track note with its periods (sorted by start). */
@@ -49,6 +55,11 @@ export interface PeriodTrack {
   source?: DutySource;
   /** The schedule's id (or OpsGenie name) at the `source`. */
   schedule?: string;
+  /**
+   * The Jira board whose sprints the track's period notes are made from (`source: jira`
+   * + `board`, see `jiraPeriods.ts`): Jira owns their dates, so the cells do not move.
+   */
+  jiraBoard?: string;
   periods: Period[];
 }
 
@@ -59,6 +70,12 @@ export interface NewPeriod {
   end: string;
   /** Vault path of the person whose turn the period is, when it is one. */
   personPath?: string;
+  /** The id of the Jira sprint the period is made from. */
+  jiraSprint?: string;
+  /** The address of that sprint in Jira (`jira`). */
+  jira?: string;
+  /** The text under the goal heading (a Jira sprint's goal). */
+  goal?: string;
 }
 
 /** The length a new period is offered with, in days: about a quarter. */
@@ -85,7 +102,9 @@ export function parsePeriodTrackFrontmatter(
     source !== undefined &&
     isIntegrationId(source) &&
     INTEGRATIONS[source].duties !== undefined;
+  const board = asTrimmedString(fm.board);
   return {
+    jiraBoard: source === "jira" ? board : undefined,
     path,
     folder,
     title: asTrimmedString(fm.title) ?? folder,
@@ -117,6 +136,8 @@ export function parsePeriodFrontmatter(
     end: dated ? end : undefined,
     person: person === undefined ? undefined : linkpathOf(person) || undefined,
     personPath: null,
+    jiraSprint: asTrimmedString(fm.jira_sprint),
+    jira: asTrimmedString(fm.jira),
   };
 }
 
@@ -144,6 +165,7 @@ export function serializePeriodNote(
   trackLink: string,
   personLink?: string,
 ): string {
+  const jira = period.jiraSprint;
   return [
     "---",
     "type: period",
@@ -152,8 +174,10 @@ export function serializePeriodNote(
     ...(personLink ? [`person: ${JSON.stringify(personLink)}`] : []),
     `start: ${period.start}`,
     `end: ${period.end}`,
+    ...(jira ? [`jira_sprint: ${/^\d+$/.test(jira) ? jira : JSON.stringify(jira)}`] : []),
+    ...(period.jira ? [`jira: ${JSON.stringify(period.jira)}`] : []),
     "---",
     "",
-    ...(personLink ? [] : ["## Цель", ""]),
+    ...(personLink ? [] : ["## Цель", "", ...(period.goal ? [period.goal, ""] : [])]),
   ].join("\n");
 }

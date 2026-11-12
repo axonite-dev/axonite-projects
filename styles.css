@@ -2088,6 +2088,11 @@
   cursor: grab;
 }
 
+/* Период из Jira (шкала с `source: jira`) — только для чтения: датами владеет Jira. */
+.axonite-projects-gantt-sprint.is-period.is-locked {
+  cursor: pointer;
+}
+
 .axonite-projects-gantt-sprint.is-period.is-dragging {
   cursor: grabbing;
   background-image: linear-gradient(

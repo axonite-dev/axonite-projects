@@ -80,6 +80,7 @@ import type { DutySource } from "@/duty";
 import { todayDayIndex } from "@/gantt";
 import { parseSubstreamMirror, substreamEntryKey, substreamMirrorText } from "@/substreamLog";
 import { BackfillSprint, sprintRunning, teamParticipants } from "@/capacity";
+import type { JiraPeriodPlan } from "@/jiraPeriods";
 import {
   addRosterRow,
   emptyTable,
@@ -825,6 +826,54 @@ export class ProjectsRepository {
       fm.start = start;
       fm.end = end;
     });
+  }
+
+  /**
+   * Brings a Jira-fed track's period notes in step with its board (see
+   * `planJiraPeriods`): the planned notes are created at
+   * `<track>/<YYYY>/<title>.md` — a taken path is skipped, never rewritten, so a run
+   * racing the metadata cache makes no duplicates — and the changed ones get their
+   * `title`, dates and `jira_sprint`. Returns how many notes were written.
+   */
+  async applyJiraPeriods(
+    project: Project,
+    track: PeriodTrack,
+    plan: JiraPeriodPlan,
+  ): Promise<number> {
+    const root = this.settings.rootFolder.trim();
+    const trackFile = this.app.vault.getAbstractFileByPath(track.path);
+    if (!this.getRootFolder() || !(trackFile instanceof TFile)) return 0;
+    let written = 0;
+    for (const period of plan.create) {
+      const name = sanitizePathName(period.title);
+      if (name.length === 0) continue;
+      const paths = buildPeriodPath(
+        root,
+        project.folder,
+        track.folder,
+        period.start.slice(0, 4),
+        name,
+      );
+      if (this.app.vault.getAbstractFileByPath(paths.notePath)) continue;
+      await this.ensureFolder(paths.folder);
+      const link = `[[${this.app.metadataCache.fileToLinktext(trackFile, paths.notePath)}]]`;
+      await this.app.vault.create(paths.notePath, serializePeriodNote(period, link));
+      written++;
+    }
+    for (const update of plan.update) {
+      const file = this.app.vault.getAbstractFileByPath(update.path);
+      if (!(file instanceof TFile)) continue;
+      const id = update.jiraSprint;
+      await this.app.fileManager.processFrontMatter(file, (fm) => {
+        fm.title = update.title;
+        fm.start = update.start;
+        fm.end = update.end;
+        fm.jira_sprint = /^\d+$/.test(id) ? Number(id) : id;
+        fm.jira = update.jira;
+      });
+      written++;
+    }
+    return written;
   }
 
   /**

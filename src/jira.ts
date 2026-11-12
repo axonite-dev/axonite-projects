@@ -60,6 +60,54 @@ function estimate(value: unknown): number | undefined {
   return typeof raw === "number" && Number.isFinite(raw) ? raw : undefined;
 }
 
+/** A sprint of a board in any state, as a period track fed from Jira takes it. */
+export interface BoardSprint {
+  id: string;
+  name: string;
+  /** `future`, `active` or `closed`. */
+  state: string;
+  /** Start, an ISO date-time. */
+  start: string;
+  /** End, an ISO date-time. */
+  end: string;
+  goal?: string;
+  /** The sprint's issues in Jira's search — the page the period note links to. */
+  url: string;
+}
+
+/**
+ * The board's own dated sprints in every state (`GET /rest/agile/1.0/board/{id}/sprint`).
+ * A board also lists the sprints of other boards its issues sit in — those are left
+ * out by `originBoardId`; a sprint without dates (a future one not planned yet) too.
+ */
+export async function fetchBoardSprints(
+  board: string,
+  auth: IntegrationAuth,
+): Promise<BoardSprint[]> {
+  const base = siteBase(auth);
+  const id = encodeURIComponent(board);
+  const result: BoardSprint[] = [];
+  for (const raw of await pagedValues(`${base}/rest/agile/1.0/board/${id}/sprint`, auth)) {
+    const item = asObject(raw);
+    const sprintId = asText(item?.id);
+    const start = asText(item?.startDate);
+    const end = asText(item?.endDate) ?? asText(item?.completeDate);
+    const origin = asText(item?.originBoardId);
+    if (!sprintId || !start || !end) continue;
+    if (origin !== undefined && origin !== board.trim()) continue;
+    result.push({
+      id: sprintId,
+      name: asText(item?.name) ?? sprintId,
+      state: asText(item?.state)?.toLowerCase() ?? "",
+      start,
+      end,
+      goal: asText(item?.goal),
+      url: `${base}/issues/?jql=${encodeURIComponent(`sprint = ${sprintId}`)}`,
+    });
+  }
+  return result;
+}
+
 export const jiraVelocity: VelocityProvider = {
   /** `GET /rest/agile/1.0/board`: the boards the account sees (scrum ones are what matter). */
   async listBoards(auth: IntegrationAuth): Promise<VelocityBoard[]> {
