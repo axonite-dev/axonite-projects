@@ -141,10 +141,13 @@ export class CreatePeriodModal extends Modal {
 
   /**
    * Refills the track list for the selected project: its tracks, then «Новая шкала…».
-   * A track fed from a scheduler is left out — its period notes are not drawn.
+   * Only the tracks kept by hand are offered: one fed from a scheduler does not draw
+   * its period notes, and one fed from a Jira board has its periods made by Jira.
    */
   private fillTracks(): void {
-    const tracks = (this.selectedProject()?.periodTracks ?? []).filter((track) => !track.source);
+    const tracks = (this.selectedProject()?.periodTracks ?? []).filter(
+      (track) => !track.source && !track.jiraBoard,
+    );
     this.trackDropdown.selectEl.empty();
     for (const track of tracks) this.trackDropdown.addOption(track.title, track.title);
     this.trackDropdown.addOption(NEW_TRACK, "Новая шкала…");

@@ -37,6 +37,7 @@ import { streamStatusPanelExtension } from "@/StreamStatusPanel";
 import { projectToolbarPanelExtension } from "@/ProjectToolbarPanel";
 import { CreateAbsenceModal } from "@/CreateAbsenceModal";
 import { CreatePeriodModal } from "@/CreatePeriodModal";
+import { CreateTrackModal } from "@/CreateTrackModal";
 import { NewPeriod } from "@/periods";
 import { CreatePersonModal } from "@/CreatePersonModal";
 import { NewAbsence, NewPerson, Person } from "@/persons";
@@ -83,7 +84,6 @@ import {
   INTEGRATIONS,
 } from "@/integrations";
 import { CreateDutyModal } from "@/CreateDutyModal";
-import { fetchBoardSprints } from "@/jira";
 import { planJiraPeriods } from "@/jiraPeriods";
 import {
   dayWindow,
@@ -264,6 +264,12 @@ export default class AxoniteProjectsPlugin extends Plugin {
       id: "add-period",
       name: "Добавить период",
       callback: () => this.openCreatePeriodModal(),
+    });
+
+    this.addCommand({
+      id: "add-period-track",
+      name: "Добавить шкалу периодов",
+      callback: () => this.openCreateTrackModal(),
     });
 
     this.addCommand({
@@ -477,6 +483,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
           (projectFolder, personPath) => this.openCreateAbsenceModal(projectFolder, personPath),
           (projectFolder, teamPaths) => this.promptNewPersonIn(projectFolder, teamPaths),
           (projectFolder) => this.openCreatePeriodModal(projectFolder),
+          (projectFolder) => this.openCreateTrackModal(projectFolder),
           (projectFolder) => this.openCreateDutyModal(projectFolder),
           (source, schedule) => this.dutyCache[dutyCacheKey(source, schedule)] ?? null,
           (source, schedule) => this.syncDuties(false, dutyCacheKey(source, schedule)),
@@ -792,6 +799,26 @@ export default class AxoniteProjectsPlugin extends Plugin {
   }
 
   /**
+   * Opens «Добавить шкалу периодов» for the project in `projectFolder` (the Gantt's add
+   * menu) — the prompt has no project field. From the command it is the active note's
+   * project, or the only one there is; otherwise a notice sends the user to the chart.
+   */
+  private openCreateTrackModal(projectFolder?: string): void {
+    const projects = this.projectsForPicker();
+    if (!projects) return;
+    const folder = projectFolder ?? this.activeProjectFolder();
+    const project =
+      projects.find((p) => p.folder === folder) ?? (projects.length === 1 ? projects[0] : null);
+    if (!project) {
+      new Notice("Axonite Projects: откройте Гант проекта и добавьте шкалу из меню «+».");
+      return;
+    }
+    new CreateTrackModal(this.app, this, project, (title, board) =>
+      this.createPeriodTrack(project, title, board),
+    ).open();
+  }
+
+  /**
    * The projects a creation prompt picks from, or `null` (with a notice) when there
    * are none or the tree cannot be read.
    */
@@ -1020,6 +1047,30 @@ export default class AxoniteProjectsPlugin extends Plugin {
   }
 
   /**
+   * Creates a period track, kept by hand or fed from the Jira board `board`. The
+   * periods of a Jira-fed one are made by the sync that the new track note sets off
+   * once the metadata cache has read it (see `onload`).
+   */
+  private async createPeriodTrack(
+    project: Project,
+    title: string,
+    board?: string,
+  ): Promise<boolean> {
+    try {
+      await this.repository.createPeriodTrack(project, title, board);
+      new Notice(
+        board === undefined
+          ? `Шкала «${title}» создана.`
+          : `Шкала «${title}» создана, загружаю спринты из Jira…`,
+      );
+      return true;
+    } catch (error) {
+      this.reportCreateError(error, "шкалу");
+      return false;
+    }
+  }
+
+  /**
    * Creates the sprint notes the teams' cadences are due (see
    * `ProjectsRepository.ensureCadenceSprints`). Runs are chained, so two triggers
    * close together never race to create the same note. The running sprints then get
@@ -1151,7 +1202,9 @@ export default class AxoniteProjectsPlugin extends Plugin {
           try {
             const auth = this.integrationAuth("jira");
             if (!auth) throw new Error("интеграция Jira не настроена (Настройки → Интеграции)");
-            const sprints = await fetchBoardSprints(track.jiraBoard, auth);
+            const provider = INTEGRATIONS.jira.sprints;
+            if (!provider) throw new Error("Jira не предоставляет спринты");
+            const sprints = await provider.fetchSprints(track.jiraBoard, auth);
             const plan = planJiraPeriods(track.periods, sprints);
             written += await this.repository.applyJiraPeriods(project, track, plan);
             this.jiraPeriodsState.set(track.path, { at: new Date() });

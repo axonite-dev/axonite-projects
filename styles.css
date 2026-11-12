@@ -3130,6 +3130,144 @@
   stroke-width: 2.5;
 }
 
+/* «Новая шкала периодов»: тип шкалы и интеграция — свои выпадающие списки со значками
+   (у `<select>` значков нет): кнопка со значком выбранного и шевроном открывает меню,
+   пункты которого нарисованы так же; доска — поле поиска и под ним список на пять строк. */
+.axonite-projects-pick,
+.axonite-projects-pick-option {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-2);
+}
+
+.axonite-projects-pick {
+  min-width: 180px;
+}
+
+.axonite-projects-pick-label {
+  flex: 1;
+  text-align: left;
+}
+
+.axonite-projects-pick-icon,
+.axonite-projects-pick-chevron {
+  display: inline-flex;
+  flex: none;
+}
+
+.axonite-projects-pick-icon .svg-icon,
+.axonite-projects-pick .axonite-projects-integration-logo .svg-icon,
+.axonite-projects-pick-option .axonite-projects-integration-logo .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
+.axonite-projects-pick-chevron {
+  color: var(--text-faint);
+}
+
+.axonite-projects-pick-chevron .svg-icon {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}
+
+/* «Доска» — не строка настроек, а блок во всю ширину: подпись, поле поиска с лупой
+   (`SearchComponent`), список досок, подпись и список примеров спринтов. */
+.axonite-projects-board-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  padding: 0.75em 0;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.axonite-projects-board-block .search-input-container {
+  width: 100%;
+}
+
+.axonite-projects-board-list {
+  --axonite-board-row-h: 28px;
+  flex: none;
+  height: calc(var(--axonite-board-row-h) * 5 + 2px);
+  overflow-y: auto;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background-color: var(--background-primary);
+}
+
+.axonite-projects-board-caption {
+  margin-top: var(--size-4-1);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+/* Примеры спринтов — только для чтения: строки не выбираются и не подсвечиваются. */
+.axonite-projects-board-list.is-readonly {
+  background-color: transparent;
+}
+
+.axonite-projects-board-list.is-readonly .axonite-projects-board-row {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.axonite-projects-board-list.is-readonly .axonite-projects-board-row:hover {
+  background-color: transparent;
+}
+
+.axonite-projects-board-list.is-readonly .axonite-projects-board-row.is-current {
+  color: var(--text-normal);
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-board-row {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  height: var(--axonite-board-row-h);
+  padding: 0 var(--size-4-2);
+  font-size: var(--font-ui-small);
+  cursor: pointer;
+}
+
+.axonite-projects-board-row:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+.axonite-projects-board-row.is-selected {
+  background-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.axonite-projects-board-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.axonite-projects-board-meta {
+  flex: none;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.axonite-projects-board-row.is-selected .axonite-projects-board-meta {
+  color: inherit;
+  opacity: 0.8;
+}
+
+.axonite-projects-board-note {
+  padding: var(--size-4-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.axonite-projects-board-note.mod-warning {
+  color: var(--text-error);
+}
+
 /* «Новый сотрудник»: the project's teams as checkboxes, wrapping like tags. */
 .axonite-projects-person-teams {
   display: flex;

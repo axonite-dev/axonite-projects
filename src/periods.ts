@@ -141,19 +141,25 @@ export function parsePeriodFrontmatter(
   };
 }
 
-/** Serializes a new track note; `feed` connects it to a schedule of an integration. */
+/**
+ * Serializes a new track note; `feed` connects it to a schedule of an integration, or
+ * to a Jira board (`board`).
+ */
 export function serializePeriodTrackNote(
   title: string,
-  feed?: { source: DutySource; schedule: string },
+  feed?: { source: DutySource; schedule: string } | { board: string },
 ): string {
-  return [
-    "---",
-    "type: period_track",
-    `title: ${JSON.stringify(title)}`,
-    ...(feed ? [`source: ${feed.source}`, `schedule: ${JSON.stringify(feed.schedule)}`] : []),
-    "---",
-    "",
-  ].join("\n");
+  const lines = !feed
+    ? []
+    : "board" in feed
+      ? [
+          "source: jira",
+          `board: ${/^\d+$/.test(feed.board) ? feed.board : JSON.stringify(feed.board)}`,
+        ]
+      : [`source: ${feed.source}`, `schedule: ${JSON.stringify(feed.schedule)}`];
+  return ["---", "type: period_track", `title: ${JSON.stringify(title)}`, ...lines, "---", ""].join(
+    "\n",
+  );
 }
 
 /**

@@ -125,7 +125,7 @@ export class AxoniteProjectsSettingTab extends PluginSettingTab {
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 /** An integration's colored logo. */
-function renderIntegrationLogo(logo: IntegrationLogo): HTMLSpanElement {
+export function renderIntegrationLogo(logo: IntegrationLogo): HTMLSpanElement {
   const el = createSpan({ cls: "axonite-projects-integration-logo" });
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("class", "svg-icon");

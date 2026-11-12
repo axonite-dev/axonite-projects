@@ -619,6 +619,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     ) => Promise<Person | null>,
     /** Opens the period prompt for the project. */
     private readonly addPeriod: (projectFolder: string) => void,
+    /** Opens «Добавить шкалу периодов» for the project. */
+    private readonly addTrack: (projectFolder: string) => void,
     /** Opens «Добавить дежурство» for the project. */
     private readonly addDuty: (projectFolder: string) => void,
     /** The cached on-call shifts of a scheduler's schedule, or `null` before its first sync. */
@@ -858,7 +860,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    * The «+» menu: what can be added to the project from the chart — the corner's
    * (`parentPath` `null`) and a top-level stream's name cell (its path) share it. The
    * stream item opens the inline draft row, at the top of the list or under the parent
-   * as a substream; a person, an absence, a period and a duty (the corner's menu only)
+   * as a substream; a person, an absence, a period, a period track and a duty (the corner's menu only)
    * open the plugin's prompts for this project.
    */
   private openAddMenu(anchor: HTMLElement, parentPath: string | null): void {
@@ -894,6 +896,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
           .setTitle("Добавить период")
           .setIcon("calendar-range")
           .onClick(() => this.addPeriod(this.projectFolder)),
+      );
+      menu.addItem((item) =>
+        item
+          .setTitle("Добавить шкалу периодов")
+          .setIcon("rows-3")
+          .onClick(() => this.addTrack(this.projectFolder)),
       );
       menu.addItem((item) =>
         item

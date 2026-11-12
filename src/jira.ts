@@ -1,6 +1,8 @@
 import { asArray, asObject, asText, getJson } from "@/apiJson";
 import type {
+  BoardSprint,
   IntegrationAuth,
+  SprintsProvider,
   VelocityBoard,
   VelocityProvider,
   VelocitySprint,
@@ -60,34 +62,36 @@ function estimate(value: unknown): number | undefined {
   return typeof raw === "number" && Number.isFinite(raw) ? raw : undefined;
 }
 
-/** A sprint of a board in any state, as a period track fed from Jira takes it. */
-export interface BoardSprint {
-  id: string;
-  name: string;
-  /** `future`, `active` or `closed`. */
-  state: string;
-  /** Start, an ISO date-time. */
-  start: string;
-  /** End, an ISO date-time. */
-  end: string;
-  goal?: string;
-  /** The sprint's issues in Jira's search — the page the period note links to. */
-  url: string;
+/** A board of the Agile API's list or `GET board/{id}`; `null` without an id and a name. */
+function boardOf(raw: unknown): VelocityBoard | null {
+  const item = asObject(raw);
+  const id = asText(item?.id);
+  const name = asText(item?.name);
+  return id && name ? { id, name, type: asText(item?.type) } : null;
 }
 
+/** How many boards a search shows at most: one page of the Agile API. */
+const BOARD_SEARCH_LIMIT = 50;
+
 /**
- * The board's own dated sprints in every state (`GET /rest/agile/1.0/board/{id}/sprint`).
- * A board also lists the sprints of other boards its issues sit in — those are left
- * out by `originBoardId`; a sprint without dates (a future one not planned yet) too.
+ * How many sprints from the end of a board's list `fetchRecentSprints` reads: one page,
+ * with room for the foreign and undated ones that are dropped.
  */
-export async function fetchBoardSprints(
+const SPRINT_TAIL = 50;
+
+/**
+ * The board's own dated sprints among the raw items of its sprint list. A board also
+ * lists the sprints of other boards its issues sit in — those are left out by
+ * `originBoardId`; a sprint without dates (a future one not planned yet) too.
+ */
+function boardSprints(
+  items: readonly unknown[],
   board: string,
   auth: IntegrationAuth,
-): Promise<BoardSprint[]> {
+): BoardSprint[] {
   const base = siteBase(auth);
-  const id = encodeURIComponent(board);
   const result: BoardSprint[] = [];
-  for (const raw of await pagedValues(`${base}/rest/agile/1.0/board/${id}/sprint`, auth)) {
+  for (const raw of items) {
     const item = asObject(raw);
     const sprintId = asText(item?.id);
     const start = asText(item?.startDate);
@@ -108,15 +112,68 @@ export async function fetchBoardSprints(
   return result;
 }
 
+/** Jira's `sprints` capability: the boards and their sprints, for a period track. */
+export const jiraSprints: SprintsProvider = {
+  /**
+   * `GET /rest/agile/1.0/board?name=<query>`: one page of the boards whose name contains
+   * the query. A query of digits is also tried as an id (`GET board/{id}`; a miss is
+   * not an error), so a board known by its number is found too.
+   */
+  async searchBoards(auth: IntegrationAuth, query: string): Promise<VelocityBoard[]> {
+    const base = `${siteBase(auth)}/rest/agile/1.0/board`;
+    const text = query.trim();
+    const filter = text ? `&name=${encodeURIComponent(text)}` : "";
+    const byName = getJson(
+      "Jira",
+      `${base}?maxResults=${BOARD_SEARCH_LIMIT}${filter}`,
+      headers(auth),
+    );
+    const byId = /^\d+$/.test(text)
+      ? getJson("Jira", `${base}/${text}`, headers(auth)).catch(() => undefined)
+      : Promise.resolve(undefined);
+    const [page, exact] = await Promise.all([byName, byId]);
+    const boards: VelocityBoard[] = [];
+    const first = boardOf(exact);
+    if (first) boards.push(first);
+    for (const raw of asArray(asObject(page)?.values)) {
+      const board = boardOf(raw);
+      if (board && board.id !== first?.id) boards.push(board);
+    }
+    return boards;
+  },
+
+  /** The board's own dated sprints in every state (`GET /rest/agile/1.0/board/{id}/sprint`), all pages. */
+  async fetchSprints(board: string, auth: IntegrationAuth): Promise<BoardSprint[]> {
+    const url = `${siteBase(auth)}/rest/agile/1.0/board/${encodeURIComponent(board)}/sprint`;
+    return boardSprints(await pagedValues(url, auth), board, auth);
+  },
+
+  /**
+   * The tail of the board's sprint list, without reading the whole of it: a first
+   * request asks only for the list's `total`, a second for its last page. Jira lists
+   * sprints oldest first, so these are the latest ones. A server that tells no `total`
+   * gets the whole list read instead.
+   */
+  async fetchRecentSprints(board: string, auth: IntegrationAuth): Promise<BoardSprint[]> {
+    const url = `${siteBase(auth)}/rest/agile/1.0/board/${encodeURIComponent(board)}/sprint`;
+    const probe = asObject(await getJson("Jira", `${url}?maxResults=1`, headers(auth)));
+    const total = probe?.total;
+    if (typeof total !== "number" || !Number.isFinite(total)) return this.fetchSprints(board, auth);
+    const startAt = Math.max(total - SPRINT_TAIL, 0);
+    const page = asObject(
+      await getJson("Jira", `${url}?startAt=${startAt}&maxResults=${SPRINT_TAIL}`, headers(auth)),
+    );
+    return boardSprints(asArray(page?.values), board, auth);
+  },
+};
+
 export const jiraVelocity: VelocityProvider = {
   /** `GET /rest/agile/1.0/board`: the boards the account sees (scrum ones are what matter). */
   async listBoards(auth: IntegrationAuth): Promise<VelocityBoard[]> {
     const boards: VelocityBoard[] = [];
-    for (const raw of await pagedValues(`${siteBase(auth)}/rest/agile/1.0/board`, auth, 4)) {
-      const item = asObject(raw);
-      const id = asText(item?.id);
-      const name = asText(item?.name);
-      if (id && name) boards.push({ id, name, type: asText(item?.type) });
+    for (const raw of await pagedValues(`${siteBase(auth)}/rest/agile/1.0/board`, auth)) {
+      const board = boardOf(raw);
+      if (board) boards.push(board);
     }
     return boards;
   },

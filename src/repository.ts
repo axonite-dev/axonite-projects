@@ -818,6 +818,28 @@ export class ProjectsRepository {
     );
   }
 
+  /**
+   * Creates a period track at `<root>/<project>/Periods/<title>/<title>.md` — kept by
+   * hand, or with `board` fed from that Jira board (see `jiraPeriods.ts`), whose sync
+   * then makes its periods.
+   *
+   * @throws {EntityCreateError} on an unusable name or a track of that name already there.
+   */
+  async createPeriodTrack(project: Project, title: string, board?: string): Promise<TFile> {
+    const root = this.requireRoot();
+    const name = title.trim();
+    const folder = this.toFolderName(name);
+    const paths = buildPeriodTrackPaths(root, project.folder, folder);
+    if (this.app.vault.getAbstractFileByPath(paths.folder)) {
+      throw new EntityCreateError(`Шкала «${name}» уже есть в проекте.`);
+    }
+    await this.ensureFolder(paths.folder);
+    return this.app.vault.create(
+      paths.notePath,
+      serializePeriodTrackNote(name, board === undefined ? undefined : { board }),
+    );
+  }
+
   /** Writes a period note's `start` / `end` (`YYYY-MM-DD`, inclusive). */
   async setPeriodDates(path: string, start: string, end: string): Promise<void> {
     const file = this.app.vault.getAbstractFileByPath(path);

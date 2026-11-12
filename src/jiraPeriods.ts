@@ -1,5 +1,5 @@
 import { dayIndexOf, isoOfDayIndex } from "@/gantt";
-import type { BoardSprint } from "@/jira";
+import type { BoardSprint } from "@/integrations";
 import type { NewPeriod, Period } from "@/periods";
 
 /**
@@ -45,18 +45,19 @@ function sprintDays(start: string, end: string): { from: number; to: number } | 
   return to < from ? null : { from, to };
 }
 
+/** A sprint with its title and inclusive local days. */
+interface DatedSprint {
+  sprint: BoardSprint;
+  title: string;
+  from: number;
+  to: number;
+}
+
 /**
- * What to write so the track's period notes match the board's sprints: the open ones
- * (active and future), the last {@link JIRA_PERIOD_CLOSED} closed, and every sprint a
- * note already names. A sprint finds its note by `jira_sprint`, else a note of the same
- * title that names no sprint (a period made by hand before the track was connected);
- * without one a note is created. An end running into the next sprint's first day is cut
- * back a day. A note already matching is left alone.
+ * The board's sprints that have a name and a window of days, by start. An end running
+ * into the next sprint's first day is cut back a day.
  */
-export function planJiraPeriods(
-  periods: readonly Period[],
-  sprints: readonly BoardSprint[],
-): JiraPeriodPlan {
+function datedSprints(sprints: readonly BoardSprint[]): DatedSprint[] {
   const dated = sprints
     .flatMap((sprint) => {
       const days = sprintDays(sprint.start, sprint.end);
@@ -68,6 +69,52 @@ export function planJiraPeriods(
     const next = dated[i + 1].from;
     if (dated[i].to >= next && next - 1 >= dated[i].from) dated[i].to = next - 1;
   }
+  return dated;
+}
+
+/** How many sprints a board's preview shows. */
+export const SPRINT_PREVIEW_COUNT = 5;
+
+/** A sprint as a board's preview lists it. */
+export interface SprintPreview {
+  title: string;
+  /** First day, `YYYY-MM-DD`. */
+  start: string;
+  /** Last day, inclusive, `YYYY-MM-DD`. */
+  end: string;
+  /** The active sprint, else the one `today` falls into. */
+  current: boolean;
+}
+
+/**
+ * A sample of a board's sprints, to see what a track fed from it would hold: the last
+ * {@link SPRINT_PREVIEW_COUNT} of `sprints` by start, the current one among them marked.
+ */
+export function previewSprints(sprints: readonly BoardSprint[], today: number): SprintPreview[] {
+  const shown = datedSprints(sprints).slice(-SPRINT_PREVIEW_COUNT);
+  const current =
+    shown.find((d) => d.sprint.state === "active") ??
+    shown.find((d) => d.from <= today && today <= d.to);
+  return shown.map((d) => ({
+    title: d.title,
+    start: isoOfDayIndex(d.from),
+    end: isoOfDayIndex(d.to),
+    current: d === current,
+  }));
+}
+
+/**
+ * What to write so the track's period notes match the board's sprints: the open ones
+ * (active and future), the last {@link JIRA_PERIOD_CLOSED} closed, and every sprint a
+ * note already names. A sprint finds its note by `jira_sprint`, else a note of the same
+ * title that names no sprint (a period made by hand before the track was connected);
+ * without one a note is created. A note already matching is left alone.
+ */
+export function planJiraPeriods(
+  periods: readonly Period[],
+  sprints: readonly BoardSprint[],
+): JiraPeriodPlan {
+  const dated = datedSprints(sprints);
   const byJira = new Map<string, Period>();
   for (const period of periods) if (period.jiraSprint) byJira.set(period.jiraSprint, period);
   const recentClosed = new Set(

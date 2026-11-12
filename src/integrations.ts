@@ -1,14 +1,15 @@
 import type { DutyShift } from "@/duty";
-import { jiraVelocity } from "@/jira";
+import { jiraSprints, jiraVelocity } from "@/jira";
 import type { LinkServiceGlyph } from "@/linkServices";
 import { opsgenieDuties } from "@/opsgenie";
 import { rootlyDuties } from "@/rootly";
 
 /**
  * Integrations — external services the plugin talks to, each an adapter offering one
- * or more **capabilities** (what it can feed the plugin with). Today the only one is
- * `duties` (on-call schedules and their shifts, see `duty.ts`); a tracker integration
- * (Jira, …) would add its own. The settings tab lists them all, with their capabilities
+ * or more **capabilities** (what it can feed the plugin with): `duties` (on-call
+ * schedules and their shifts, see `duty.ts`), `sprints` (a board's sprints as the
+ * periods of a track, see `jiraPeriods.ts`) and `velocity` (the points of a team's
+ * closed sprints, see `capacity.ts`). The settings tab lists them all, with their capabilities
  * and state; each is configured on its own screen (`IntegrationModal`). The credentials
  * live in Obsidian's secret storage — the settings keep only the secret's name.
  */
@@ -18,10 +19,11 @@ export const INTEGRATION_IDS = ["opsgenie", "rootly", "jira"] as const;
 export type IntegrationId = (typeof INTEGRATION_IDS)[number];
 
 /** What an integration can provide. */
-export type IntegrationCapability = "duties" | "velocity";
+export type IntegrationCapability = "duties" | "sprints" | "velocity";
 
 export const CAPABILITY_LABELS: Record<IntegrationCapability, string> = {
   duties: "Дежурства",
+  sprints: "Спринты",
   velocity: "Итоги спринтов",
 };
 
@@ -89,6 +91,35 @@ export interface VelocityProvider {
   fetchVelocity(board: string, auth: IntegrationAuth, recent?: number): Promise<VelocitySprint[]>;
 }
 
+/** A sprint of a board in any state, as a period track of the «Спринты» type takes it. */
+export interface BoardSprint {
+  id: string;
+  name: string;
+  /** `future`, `active` or `closed`. */
+  state: string;
+  /** Start, an ISO date-time. */
+  start: string;
+  /** End, an ISO date-time. */
+  end: string;
+  goal?: string;
+  /** The sprint's page at the service — what the period note links to. */
+  url: string;
+}
+
+/** The `sprints` capability: a tracker's boards and their sprints, feeding a period track. */
+export interface SprintsProvider {
+  /**
+   * One page of the boards whose name contains `query` (the first boards for an empty
+   * one) — a picker's search, cheap where the account sees hundreds of boards. A query
+   * of digits also finds the board of that id, listed first.
+   */
+  searchBoards(auth: IntegrationAuth, query: string): Promise<VelocityBoard[]>;
+  /** The board's own dated sprints in every state. */
+  fetchSprints(board: string, auth: IntegrationAuth): Promise<BoardSprint[]>;
+  /** The board's latest dated sprints only — enough for a preview, cheap on a long history. */
+  fetchRecentSprints(board: string, auth: IntegrationAuth): Promise<BoardSprint[]>;
+}
+
 /**
  * An integration's logo in the settings: a colored mark split into its sub-paths,
  * each with its own fill, drawn in `viewBox` (default `0 0 24 24`, Simple Icons').
@@ -111,6 +142,8 @@ export interface IntegrationDef {
   account: boolean;
   /** The `duties` capability, when the integration has it. */
   duties?: DutyProvider;
+  /** The `sprints` capability, when the integration has it. */
+  sprints?: SprintsProvider;
   /** The `velocity` capability, when the integration has it. */
   velocity?: VelocityProvider;
 }
@@ -177,12 +210,14 @@ export const INTEGRATIONS: Record<IntegrationId, IntegrationDef> = {
         },
       ],
     },
-    description: "Сделанные сторипоинты закрытых спринтов — для прогноза капасити.",
+    description:
+      "Спринты досок — как периоды на Ганте; сделанные сторипоинты закрытых спринтов — для прогноза капасити.",
     keyHint:
       "API-токен Atlassian (id.atlassian.com → Security → API tokens) вместе с email аккаунта; " +
       "для Jira Server — персональный токен, email пустой.",
     regions: false,
     account: true,
+    sprints: jiraSprints,
     velocity: jiraVelocity,
   },
 };
@@ -191,6 +226,7 @@ export const INTEGRATIONS: Record<IntegrationId, IntegrationDef> = {
 export function capabilitiesOf(def: IntegrationDef): IntegrationCapability[] {
   const capabilities: IntegrationCapability[] = [];
   if (def.duties) capabilities.push("duties");
+  if (def.sprints) capabilities.push("sprints");
   if (def.velocity) capabilities.push("velocity");
   return capabilities;
 }
@@ -198,6 +234,11 @@ export function capabilitiesOf(def: IntegrationDef): IntegrationCapability[] {
 /** The integrations offering `duties`. */
 export function dutyIntegrations(): IntegrationDef[] {
   return INTEGRATION_IDS.map((id) => INTEGRATIONS[id]).filter((def) => def.duties);
+}
+
+/** The integrations offering `sprints`. */
+export function sprintIntegrations(): IntegrationDef[] {
+  return INTEGRATION_IDS.map((id) => INTEGRATIONS[id]).filter((def) => def.sprints);
 }
 
 /** `true` when `value` names an integration. */
