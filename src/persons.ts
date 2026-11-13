@@ -47,6 +47,8 @@ export interface Person {
    * part-time guest from another team); 1 when unset. See `capacity.ts`.
    */
   capacity: number;
+  /** `jira_account`: the person's Jira `accountId` — how a task's assignee finds them. */
+  jiraAccount?: string;
   absences: Absence[];
 }
 
@@ -60,6 +62,8 @@ export interface PersonName {
 export interface NewPerson extends PersonName {
   /** `email`, when given — how an on-call shift finds the person. */
   email?: string;
+  /** `jira_account`, for a person made from a Jira assignee. */
+  jiraAccount?: string;
   /** Vault paths of the project's team notes whose `members` the person joins. */
   teamPaths: string[];
 }
@@ -115,6 +119,7 @@ export function parsePersonFrontmatter(
     title: fullName.length > 0 ? fullName : (asTrimmedString(fm.title) ?? folder),
     email: asTrimmedString(fm.email)?.toLowerCase(),
     capacity: asShare(fm.capacity) ?? 1,
+    jiraAccount: asTrimmedString(fm.jira_account),
     absences: [],
   };
 }
@@ -148,6 +153,7 @@ export function serializePersonNote(person: NewPerson): string {
     `first_name: ${JSON.stringify(person.firstName)}`,
     `last_name: ${JSON.stringify(person.lastName)}`,
     ...(person.email ? [`email: ${JSON.stringify(person.email)}`] : []),
+    ...(person.jiraAccount ? [`jira_account: ${JSON.stringify(person.jiraAccount)}`] : []),
     "---",
     "",
   ].join("\n");

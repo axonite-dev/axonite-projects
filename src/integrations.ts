@@ -1,5 +1,5 @@
 import type { DutyShift } from "@/duty";
-import { jiraSprints, jiraVelocity } from "@/jira";
+import { jiraSprints, jiraTasks, jiraVelocity } from "@/jira";
 import type { LinkServiceGlyph } from "@/linkServices";
 import { opsgenieDuties } from "@/opsgenie";
 import { rootlyDuties } from "@/rootly";
@@ -8,8 +8,9 @@ import { rootlyDuties } from "@/rootly";
  * Integrations — external services the plugin talks to, each an adapter offering one
  * or more **capabilities** (what it can feed the plugin with): `duties` (on-call
  * schedules and their shifts, see `duty.ts`), `sprints` (a board's sprints as the
- * periods of a track, see `jiraPeriods.ts`) and `velocity` (the points of a team's
- * closed sprints, see `capacity.ts`). The settings tab lists them all, with their capabilities
+ * periods of a track, see `jiraPeriods.ts`), `velocity` (the points of a team's
+ * closed sprints, see `capacity.ts`) and `tasks` (the issues of a stream's epic as its
+ * task notes, see `trackerTasks.ts`). The settings tab lists them all, with their capabilities
  * and state; each is configured on its own screen (`IntegrationModal`). The credentials
  * live in Obsidian's secret storage — the settings keep only the secret's name.
  */
@@ -19,12 +20,13 @@ export const INTEGRATION_IDS = ["opsgenie", "rootly", "jira"] as const;
 export type IntegrationId = (typeof INTEGRATION_IDS)[number];
 
 /** What an integration can provide. */
-export type IntegrationCapability = "duties" | "sprints" | "velocity";
+export type IntegrationCapability = "duties" | "sprints" | "velocity" | "tasks";
 
 export const CAPABILITY_LABELS: Record<IntegrationCapability, string> = {
   duties: "Дежурства",
   sprints: "Спринты",
   velocity: "Итоги спринтов",
+  tasks: "Задачи",
 };
 
 /** An integration's settings, as `data.json` keeps them. */
@@ -37,6 +39,12 @@ export interface IntegrationSettings {
   site?: string;
   /** The account's email, signing in with the API token (Jira Cloud); empty for a server's token. */
   email?: string;
+  /**
+   * How the tracker's statuses read as a task's (Jira): project key → status id → one
+   * of `TASK_STATUSES`. A project is stored whole once its statuses are edited on the
+   * integration's screen; a status missing from a stored project is «не сопоставлен».
+   */
+  statusMaps?: Record<string, Record<string, string>>;
 }
 
 /** What a request to the service needs. */
@@ -120,6 +128,74 @@ export interface SprintsProvider {
   fetchRecentSprints(board: string, auth: IntegrationAuth): Promise<BoardSprint[]>;
 }
 
+/** A tracker status's category — what a status means whatever it is called. */
+export type TrackerStatusCategory = "new" | "indeterminate" | "done";
+
+/** A status of a tracker's project. */
+export interface TrackerStatus {
+  id: string;
+  name: string;
+  category: TrackerStatusCategory;
+}
+
+/** A tracker's user — an assignee. */
+export interface TrackerUser {
+  /** The stable id (Jira's `accountId`). */
+  accountId: string;
+  displayName: string;
+  /** When the tracker tells it (Jira Cloud often hides it). */
+  email?: string;
+}
+
+/** A container of a stream's tasks in the tracker: Jira's epic. */
+export interface TrackerContainer {
+  id: string;
+  /** `PAY-12`. */
+  key: string;
+  title: string;
+  url: string;
+}
+
+/** A task of a container as the tracker has it, in the neutral shape the notes take. */
+export interface TrackerIssue {
+  /** Stable id — a key changes when the issue moves between projects. */
+  id: string;
+  key: string;
+  url: string;
+  title: string;
+  /** The key of the tracker's project the issue is in (`PAY`) — whose status map applies. */
+  projectKey: string;
+  status: TrackerStatus;
+  assignee?: TrackerUser;
+  /** Story points, when the tracker has them. */
+  estimate?: number;
+  /** The description as Markdown; empty when there is none. */
+  description: string;
+  /** Ids of the issues this one is blocked by (Jira's «blocks» links). */
+  blockedBy: string[];
+}
+
+/** The `tasks` capability: a container's issues, pulled into the stream's task notes. */
+export interface TasksProvider {
+  /** Containers (epics) whose title or key matches `query`; recent open ones for an empty query. */
+  searchContainers(auth: IntegrationAuth, query: string): Promise<TrackerContainer[]>;
+  /**
+   * The issues of the container `key`; with `changedWithinMinutes`, only those changed
+   * within that many minutes (an incremental pull).
+   */
+  fetchTasks(
+    auth: IntegrationAuth,
+    key: string,
+    changedWithinMinutes?: number,
+  ): Promise<TrackerIssue[]>;
+  /** Every status of the tracker's project `projectKey` (over all its issue types). */
+  projectStatuses(auth: IntegrationAuth, projectKey: string): Promise<TrackerStatus[]>;
+  /** The users found by `email` (the search matches it even where the tracker hides addresses). */
+  findUsers(auth: IntegrationAuth, email: string): Promise<TrackerUser[]>;
+  /** The container's page in the tracker. */
+  containerUrl(auth: IntegrationAuth, key: string): string;
+}
+
 /**
  * An integration's logo in the settings: a colored mark split into its sub-paths,
  * each with its own fill, drawn in `viewBox` (default `0 0 24 24`, Simple Icons').
@@ -146,6 +222,8 @@ export interface IntegrationDef {
   sprints?: SprintsProvider;
   /** The `velocity` capability, when the integration has it. */
   velocity?: VelocityProvider;
+  /** The `tasks` capability, when the integration has it. */
+  tasks?: TasksProvider;
 }
 
 export const INTEGRATIONS: Record<IntegrationId, IntegrationDef> = {
@@ -211,7 +289,8 @@ export const INTEGRATIONS: Record<IntegrationId, IntegrationDef> = {
       ],
     },
     description:
-      "Спринты досок — как периоды на Ганте; сделанные сторипоинты закрытых спринтов — для прогноза капасити.",
+      "Спринты досок — как периоды на Ганте; сделанные сторипоинты закрытых спринтов — для прогноза капасити; " +
+      "задачи эпиков — как задачи стримов.",
     keyHint:
       "API-токен Atlassian (id.atlassian.com → Security → API tokens) вместе с email аккаунта; " +
       "для Jira Server — персональный токен, email пустой.",
@@ -219,6 +298,7 @@ export const INTEGRATIONS: Record<IntegrationId, IntegrationDef> = {
     account: true,
     sprints: jiraSprints,
     velocity: jiraVelocity,
+    tasks: jiraTasks,
   },
 };
 
@@ -228,6 +308,7 @@ export function capabilitiesOf(def: IntegrationDef): IntegrationCapability[] {
   if (def.duties) capabilities.push("duties");
   if (def.sprints) capabilities.push("sprints");
   if (def.velocity) capabilities.push("velocity");
+  if (def.tasks) capabilities.push("tasks");
   return capabilities;
 }
 

@@ -79,6 +79,7 @@ import {
 } from "@/periods";
 import type { DutySource } from "@/duty";
 import { parseTaskFrontmatter, serializeTaskNote, StreamTask, TaskFlag } from "@/tasks";
+import { readDescription, writeDescription } from "@/trackerTasks";
 import { todayDayIndex } from "@/gantt";
 import { parseSubstreamMirror, substreamEntryKey, substreamMirrorText } from "@/substreamLog";
 import { BackfillSprint, sprintRunning, teamParticipants } from "@/capacity";
@@ -676,6 +677,7 @@ export class ProjectsRepository {
         title: personFullName(person),
         email: person.email?.toLowerCase(),
         capacity: 1,
+        jiraAccount: person.jiraAccount,
         absences: [],
       },
     };
@@ -1422,7 +1424,10 @@ export class ProjectsRepository {
    * Writes a task's `depends_on`: links to the task notes at `paths`, followed by its
    * entries that resolve to no task (kept as they were); an empty list removes the field.
    */
-  async setTaskDependencies(task: StreamTask, paths: readonly string[]): Promise<void> {
+  async setTaskDependencies(
+    task: Pick<StreamTask, "path" | "danglingDependsOn">,
+    paths: readonly string[],
+  ): Promise<void> {
     const links = [
       ...paths
         .map((path) => this.app.vault.getAbstractFileByPath(path))
@@ -1433,6 +1438,76 @@ export class ProjectsRepository {
     await this.updateTask(task.path, (fm) => {
       if (links.length === 0) delete fm.depends_on;
       else fm.depends_on = links;
+    });
+  }
+
+  /**
+   * Creates the note of a tracker's task in the `Tasks/` folder of the top-level stream
+   * at `streamPath`, named after `title` (`fallback` — the issue's key — when the title
+   * makes no file name; a taken name gets « 2», …), without flags. The pull fills its
+   * fields next ({@link patchTask}).
+   */
+  async createTrackerTask(streamPath: string, title: string, fallback: string): Promise<TFile> {
+    try {
+      return await this.createTask(streamPath, title, []);
+    } catch (error) {
+      if (!(error instanceof EntityCreateError) || this.topStreamDir(streamPath) === null) {
+        throw error;
+      }
+      return this.createTask(streamPath, fallback, []);
+    }
+  }
+
+  /** Writes the frontmatter fields of `set` into the task note at `path` and removes those of `remove`. */
+  async patchTask(
+    path: string,
+    set: Record<string, unknown>,
+    remove: readonly string[] = [],
+  ): Promise<void> {
+    await this.updateTask(path, (fm) => {
+      for (const [key, value] of Object.entries(set)) fm[key] = value;
+      for (const key of remove) delete fm[key];
+    });
+  }
+
+  /** Replaces the `## Описание` section of the task note at `path` (made when missing). */
+  async setTaskDescription(path: string, description: string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return;
+    await this.app.vault.process(file, (content) => writeDescription(content, description));
+  }
+
+  /** The text of the `## Описание` section of the task note at `path`. */
+  async readTaskDescription(path: string): Promise<string> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return "";
+    return readDescription(await this.app.vault.cachedRead(file));
+  }
+
+  /**
+   * Links the stream note at `path` to the tracker's container `key` (`tracker` +
+   * `tracker_parent`), or unlinks it for `null`. A plain frontmatter write, no log.
+   */
+  async setStreamTrackerParent(path: string, tracker: string, key: string | null): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return;
+    await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+      if (key === null) {
+        delete fm.tracker;
+        delete fm.tracker_parent;
+      } else {
+        fm.tracker = tracker;
+        fm.tracker_parent = key;
+      }
+    });
+  }
+
+  /** Writes a person's `jira_account`. */
+  async setPersonJiraAccount(path: string, account: string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return;
+    await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+      fm.jira_account = account;
     });
   }
 

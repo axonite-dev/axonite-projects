@@ -1,4 +1,4 @@
-import { App, debounce, Editor, MarkdownView, Notice, Plugin, TFile } from "obsidian";
+import { App, debounce, Editor, MarkdownView, Menu, Notice, Plugin, TFile } from "obsidian";
 import {
   AxoniteProjectsSettings,
   DEFAULT_SETTINGS,
@@ -19,6 +19,7 @@ import {
   LogEntry,
   parseStreamFrontmatter,
   Project,
+  Stream,
   StreamRef,
   streamRefOf,
 } from "@/model";
@@ -59,8 +60,24 @@ import {
   STREAM_TASKS_VIEW_TYPE,
   StreamTasksView,
   TaskSlotStore,
+  TaskTrackerPort,
 } from "@/StreamTasksView";
-import { remapTaskSlots, sanitizeTaskSlots, TaskPosition } from "@/tasks";
+import { isTrackerTask, remapTaskSlots, sanitizeTaskSlots, TaskPosition } from "@/tasks";
+import {
+  baseKey,
+  describePersonMatch,
+  LocalTaskState,
+  PersonMatchReport,
+  planTaskPull,
+  projectKeyOf,
+  sameName,
+  sanitizeTrackerBases,
+  splitDisplayName,
+  TRACKER_JIRA,
+  TrackerBase,
+} from "@/trackerTasks";
+import { EpicPickerModal } from "@/EpicPickerModal";
+import { IntegrationModal } from "@/IntegrationModal";
 import { openProjectsMenuPopup } from "@/ProjectsMenuPopup";
 import { cloneStreamsViewState, LogPeriod, StreamsViewState } from "@/streamsView";
 import {
@@ -89,6 +106,8 @@ import {
   IntegrationId,
   INTEGRATION_IDS,
   INTEGRATIONS,
+  TasksProvider,
+  TrackerIssue,
 } from "@/integrations";
 import { CreateDutyModal } from "@/CreateDutyModal";
 import { planJiraPeriods } from "@/jiraPeriods";
@@ -126,6 +145,8 @@ interface PersistedData {
   dutyCache: Record<string, DutyCacheEntry>;
   /** Slots the tasks were dragged to on the tasks screens: stream path → task path → slot. */
   taskSlots?: Record<string, Record<string, TaskPosition>>;
+  /** The shared fields of each linked task at its last pull (`trackerTasks.ts`), by `tracker:id`. */
+  trackerBases?: Record<string, TrackerBase>;
 }
 
 /** Each integration's stored settings over its defaults, so a new integration starts unset. */
@@ -211,6 +232,23 @@ export default class AxoniteProjectsPlugin extends Plugin {
   private openProjectTabs: string[] = [];
   /** Slots of the tasks dragged on the tasks screens (see `TaskSlotStore`). */
   private taskSlots: Record<string, Record<string, TaskPosition>> = {};
+  /** The shared fields of the linked tasks at their last pull (see `trackerTasks.ts`). */
+  private trackerBases: Record<string, TrackerBase> = {};
+  /** Serializes the pulls of the streams' tasks from Jira. */
+  private trackerTasksQueue: Promise<void> = Promise.resolve();
+  /**
+   * The last pull of each stream linked to an epic, by stream path: when it ran and why
+   * it failed, when it did. Kept in memory only — the task notes carry the data.
+   */
+  readonly trackerTasksState = new Map<string, { at: Date; error?: string }>();
+  /** Streams whose pull is queued or running — their tasks screens show a spinner. */
+  readonly trackerTasksRunning = new Set<string>();
+  /** When each stream's last good pull started (ms): the cursor of the next, incremental one. */
+  private readonly trackerCursors = new Map<string, number>();
+  /** Emails searched for in Jira this session without exactly one match — not asked again hourly. */
+  private readonly jiraEmailMisses = new Set<string>();
+  /** Streams just linked to an epic: pulled once their note's new frontmatter is indexed. */
+  private readonly pendingTrackerPulls = new Set<string>();
   /** Set in `onunload`: the tab teardown it triggers must not erase the saved list. */
   private unloading = false;
   /** Coalesces the rapid saves of live filtering into one `data.json` write. */
@@ -346,6 +384,29 @@ export default class AxoniteProjectsPlugin extends Plugin {
     this.app.workspace.onLayoutReady(() => void this.syncVelocity());
     this.registerInterval(window.setInterval(() => void this.syncVelocity(), 60 * 60 * 1000));
 
+    // Tasks of the streams linked to a Jira epic: a full pull at start-up, an
+    // incremental one hourly, and a stream's own right after it is linked.
+    this.addCommand({
+      id: "sync-stream-tasks",
+      name: "Обновить задачи стримов из Jira",
+      callback: () => void this.syncStreamTasks(true),
+    });
+    this.addCommand({
+      id: "match-persons-jira",
+      name: "Сопоставить сотрудников с Jira",
+      callback: () => void this.matchPersonsWithJira(true),
+    });
+    this.app.workspace.onLayoutReady(() => void this.syncStreamTasks());
+    this.registerInterval(window.setInterval(() => void this.syncStreamTasks(), 60 * 60 * 1000));
+    this.registerEvent(
+      this.app.metadataCache.on("changed", (file, _data, cache) => {
+        if (!this.pendingTrackerPulls.has(file.path)) return;
+        if (!cache.frontmatter?.tracker_parent) return;
+        this.pendingTrackerPulls.delete(file.path);
+        void this.syncStreamTasks(false, file.path);
+      }),
+    );
+
     this.addCommand({
       id: "change-stream-status",
       name: "Изменить статус стрима",
@@ -390,6 +451,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
         (file, kind) => void this.changeStreamKind(file, kind),
         (file) => void this.openGanttForStream(file),
         (file) => void openStreamTasksTab(this.app.workspace, file.path),
+        (file, event) => this.openStreamTrackerMenu(file.path, event),
       ),
     );
 
@@ -517,6 +579,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
           (projectFolder) =>
             this.promptNewPersonIn(projectFolder).then((person) => person?.path ?? null),
           this.taskSlotStore,
+          this.taskTrackerPort,
         ),
     );
     // A task's slot is kept by its path: a renamed task, stream or folder takes it along.
@@ -628,6 +691,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       this.openProjectTabs = sanitizeOpenProjectTabs(data.openProjectTabs);
       this.dutyCache = sanitizeDutyCache(data.dutyCache);
       this.taskSlots = sanitizeTaskSlots(data.taskSlots);
+      this.trackerBases = sanitizeTrackerBases(data.trackerBases);
       // Sanitizing drops fields the current schema no longer has (`sortBy`/`sortDir`
       // of the removed date column, say). Rewrite the file when that actually changed
       // something, so stale keys go away instead of lingering until the next toolbar
@@ -661,6 +725,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       openProjectTabs: this.openProjectTabs,
       dutyCache: this.dutyCache,
       taskSlots: this.taskSlots,
+      trackerBases: this.trackerBases,
     };
     await this.saveData(data);
   }
@@ -1289,6 +1354,492 @@ export default class AxoniteProjectsPlugin extends Plugin {
       }
     });
     return this.jiraPeriodsQueue;
+  }
+
+  // --- Tasks from Jira (Задача 19) -----------------------------------------------------
+
+  /** Backs the tasks screens' {@link TaskTrackerPort}. */
+  private get taskTrackerPort(): TaskTrackerPort {
+    return {
+      state: (stream) => ({
+        ...(this.trackerTasksState.get(stream) ?? {}),
+        running: this.trackerTasksRunning.has(stream),
+      }),
+      epicUrl: (key) => this.jiraEpicUrl(key),
+      sync: (stream) => void this.syncStreamTasks(false, stream),
+      openMenu: (stream, event) => this.openStreamTrackerMenu(stream, event),
+    };
+  }
+
+  /** The epic's page in Jira, or `null` while Jira's address is not set. */
+  jiraEpicUrl(key: string): string | null {
+    const auth = this.integrationAuth("jira");
+    const provider = INTEGRATIONS.jira.tasks;
+    if (auth && provider) return provider.containerUrl(auth, key);
+    const site = this.settings.integrations.jira.site?.trim().replace(/\/+$/, "");
+    if (!site) return null;
+    return `${/^https?:\/\//i.test(site) ? site : `https://${site}`}/browse/${encodeURIComponent(key)}`;
+  }
+
+  /**
+   * The stream's Jira menu (the stream panel's and the tasks screen's epic button): an
+   * unlinked stream goes straight to the epic picker; a linked one offers to open the
+   * epic, pull its tasks, pick another one or unlink.
+   */
+  openStreamTrackerMenu(streamPath: string, event: MouseEvent): void {
+    const file = this.app.vault.getAbstractFileByPath(streamPath);
+    if (!(file instanceof TFile)) return;
+    const key = this.app.metadataCache.getFileCache(file)?.frontmatter?.tracker_parent;
+    const epic = typeof key === "string" && key.trim().length > 0 ? key.trim() : null;
+    if (epic === null) {
+      this.pickStreamEpic(streamPath);
+      return;
+    }
+    const menu = new Menu();
+    const url = this.jiraEpicUrl(epic);
+    if (url) {
+      menu.addItem((item) =>
+        item
+          .setTitle(`Открыть ${epic} в Jira`)
+          .setIcon("external-link")
+          .onClick(() => window.open(url)),
+      );
+    }
+    menu.addItem((item) =>
+      item
+        .setTitle("Обновить задачи из Jira")
+        .setIcon("refresh-cw")
+        .onClick(() => void this.syncStreamTasks(false, streamPath)),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("Сменить эпик…")
+        .setIcon("replace")
+        .onClick(() => this.pickStreamEpic(streamPath)),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("Отвязать эпик")
+        .setIcon("unlink")
+        .onClick(async () => {
+          await this.repository.setStreamTrackerParent(streamPath, TRACKER_JIRA, null);
+          this.trackerCursors.delete(streamPath);
+          this.trackerTasksState.delete(streamPath);
+        }),
+    );
+    menu.showAtMouseEvent(event);
+  }
+
+  /** «Привязать эпик Jira»: the epic picker; the pick links the stream and pulls its tasks. */
+  pickStreamEpic(streamPath: string): void {
+    const auth = this.integrationAuth("jira");
+    const provider = INTEGRATIONS.jira.tasks;
+    if (!auth || !provider) {
+      new Notice("Axonite Projects: настройте интеграцию Jira — ключ, адрес и email.");
+      new IntegrationModal(this.app, this, "jira").open();
+      return;
+    }
+    new EpicPickerModal(this.app, provider, auth, (epic) => {
+      void (async () => {
+        const file = this.app.vault.getAbstractFileByPath(streamPath);
+        const fm = file instanceof TFile ? this.app.metadataCache.getFileCache(file) : null;
+        this.trackerCursors.delete(streamPath);
+        this.trackerTasksState.delete(streamPath);
+        if (fm?.frontmatter?.tracker_parent === epic.key) {
+          await this.syncStreamTasks(false, streamPath);
+          return;
+        }
+        // The pull waits for the note's new frontmatter to be indexed (see onload).
+        this.trackerTasksRunning.add(streamPath);
+        this.pendingTrackerPulls.add(streamPath);
+        this.refreshViews();
+        try {
+          await this.repository.setStreamTrackerParent(streamPath, TRACKER_JIRA, epic.key);
+        } catch (error) {
+          this.trackerTasksRunning.delete(streamPath);
+          this.pendingTrackerPulls.delete(streamPath);
+          this.refreshViews();
+          new Notice(`Axonite Projects: не удалось привязать эпик. ${String(error)}`);
+        }
+      })();
+    }).open();
+  }
+
+  /**
+   * Pulls the tasks of every stream linked to a Jira epic (`tracker_parent`), or of
+   * the one at `onlyStream`: new issues become task notes, the known ones (by
+   * `tracker_id`) get the tracker's fields — see `planTaskPull` for which. The
+   * assignees are found among the project's persons by `jira_account` (after a lazy
+   * search by email, a name match, or a person made from Jira — `resolveJiraAssignees`).
+   * A background run after the first one reads only what changed since the stream's
+   * last pull; a run asked for (`notify`, `onlyStream`) reads the whole epic. A
+   * stream's failure is kept in {@link trackerTasksState}; nothing is deleted.
+   */
+  syncStreamTasks(notify = false, onlyStream?: string): Promise<void> {
+    const full = notify || onlyStream !== undefined;
+    if (onlyStream !== undefined) {
+      this.trackerTasksRunning.add(onlyStream);
+      this.refreshViews();
+    }
+    this.trackerTasksQueue = this.trackerTasksQueue.then(async () => {
+      let projects: Project[];
+      try {
+        projects = this.repository.buildTree().projects;
+      } catch (error) {
+        if (!(error instanceof RootFolderMissingError)) console.error(error);
+        if (onlyStream !== undefined) this.trackerTasksRunning.delete(onlyStream);
+        return;
+      }
+      const failed: string[] = [];
+      let streams = 0;
+      let written = 0;
+      const fail = (stream: Stream, error: unknown): void => {
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(`Axonite Projects: задачи стрима ${stream.title} из Jira`, error);
+        failed.push(`${stream.title}: ${message}`);
+        this.trackerTasksState.set(stream.path, { at: new Date(), error: message });
+      };
+      for (const project of projects) {
+        const linked = project.streams.filter(
+          (stream) =>
+            stream.trackerParent !== undefined &&
+            (stream.tracker ?? TRACKER_JIRA) === TRACKER_JIRA &&
+            (onlyStream === undefined || stream.path === onlyStream) &&
+            this.repository.canHaveTasks(stream.path),
+        );
+        if (linked.length === 0) continue;
+        streams += linked.length;
+        for (const stream of linked) this.trackerTasksRunning.add(stream.path);
+        this.refreshViews();
+        try {
+          const auth = this.integrationAuth("jira");
+          const provider = INTEGRATIONS.jira.tasks;
+          if (!auth || !provider) {
+            linked.forEach((stream) =>
+              fail(stream, new Error("интеграция Jira не настроена (Настройки → Интеграции)")),
+            );
+            continue;
+          }
+          const pulled: { stream: Stream; issues: TrackerIssue[]; startedAt: number }[] = [];
+          for (const stream of linked) {
+            const startedAt = Date.now();
+            const cursor = full ? undefined : this.trackerCursors.get(stream.path);
+            // A margin over the time since the last pull: clocks and indexing lag.
+            const within = cursor === undefined ? undefined : (startedAt - cursor) / 60000 + 15;
+            try {
+              const issues = await provider.fetchTasks(auth, stream.trackerParent ?? "", within);
+              pulled.push({ stream, issues, startedAt });
+            } catch (error) {
+              fail(stream, error);
+            }
+          }
+          if (pulled.length === 0) continue;
+          let assignees: Map<string, string>;
+          try {
+            assignees = await this.resolveJiraAssignees(
+              project,
+              auth,
+              provider,
+              pulled.flatMap((item) => item.issues),
+            );
+          } catch (error) {
+            pulled.forEach((item) => fail(item.stream, error));
+            continue;
+          }
+          for (const { stream, issues, startedAt } of pulled) {
+            try {
+              written += await this.applyStreamPull(project, stream, issues, assignees);
+              this.trackerCursors.set(stream.path, startedAt);
+              this.trackerTasksState.set(stream.path, { at: new Date() });
+            } catch (error) {
+              fail(stream, error);
+            }
+          }
+        } finally {
+          for (const stream of linked) this.trackerTasksRunning.delete(stream.path);
+        }
+      }
+      if (onlyStream !== undefined) this.trackerTasksRunning.delete(onlyStream);
+      if (streams > 0) await this.savePersisted();
+      this.refreshViews();
+      if (!notify) return;
+      if (streams === 0) {
+        new Notice(
+          "Axonite Projects: стримов с эпиком Jira пока нет. Привяжите эпик в панели стрима.",
+        );
+      } else if (failed.length > 0) {
+        new Notice(`Axonite Projects: не удалось обновить задачи из Jira.\n${failed.join("\n")}`);
+      } else {
+        new Notice(
+          written > 0
+            ? `Axonite Projects: задачи из Jira обновлены (заметок — ${written}).`
+            : "Axonite Projects: задачи из Jira уже актуальны.",
+        );
+      }
+    });
+    return this.trackerTasksQueue;
+  }
+
+  /**
+   * The persons of `project` the assignees of `issues` are, by Jira `accountId` → person
+   * note path. First, persons with an `email` and no `jira_account` are looked up in
+   * Jira (one match writes their `jira_account`; a miss is not asked again this
+   * session). An assignee still unknown takes the person of the same name without a
+   * `jira_account`, else becomes a new person of the project (in no team).
+   */
+  private async resolveJiraAssignees(
+    project: Project,
+    auth: IntegrationAuth,
+    provider: TasksProvider,
+    issues: readonly TrackerIssue[],
+  ): Promise<Map<string, string>> {
+    const persons: Person[] = project.persons.map((person) => ({ ...person }));
+    const byAccount = new Map<string, string>();
+    for (const person of persons) {
+      if (person.jiraAccount && !byAccount.has(person.jiraAccount)) {
+        byAccount.set(person.jiraAccount, person.path);
+      }
+    }
+    const link = async (person: Person, account: string): Promise<void> => {
+      await this.repository.setPersonJiraAccount(person.path, account);
+      person.jiraAccount = account;
+      byAccount.set(account, person.path);
+    };
+    for (const person of persons) {
+      if (person.jiraAccount || !person.email || this.jiraEmailMisses.has(person.email)) continue;
+      let users;
+      try {
+        users = await provider.findUsers(auth, person.email);
+      } catch (error) {
+        // No right to browse users, say: the pull goes on without the lookup.
+        console.warn(`Axonite Projects: поиск ${person.email} в Jira не удался`, error);
+        this.jiraEmailMisses.add(person.email);
+        continue;
+      }
+      if (users.length === 1 && !byAccount.has(users[0].accountId)) {
+        await link(person, users[0].accountId);
+      } else {
+        this.jiraEmailMisses.add(person.email);
+      }
+    }
+    const seen = new Set<string>();
+    for (const issue of issues) {
+      const user = issue.assignee;
+      if (!user || byAccount.has(user.accountId) || seen.has(user.accountId)) continue;
+      seen.add(user.accountId);
+      const twin = persons.find(
+        (person) => !person.jiraAccount && sameName(person.title, user.displayName),
+      );
+      if (twin) {
+        await link(twin, user.accountId);
+        continue;
+      }
+      try {
+        const { person } = await this.repository.createPerson(project, {
+          ...splitDisplayName(user.displayName),
+          email: user.email,
+          jiraAccount: user.accountId,
+          teamPaths: [],
+        });
+        persons.push(person);
+        byAccount.set(user.accountId, person.path);
+      } catch (error) {
+        console.warn(`Axonite Projects: исполнитель Jira «${user.displayName}» не создан`, error);
+      }
+    }
+    return byAccount;
+  }
+
+  /**
+   * Writes the pulled `issues` into the task notes of `stream`: makes the notes of the
+   * new ones, rewrites the tracker's fields of the known ones and the shared fields
+   * `planTaskPull` takes, then their links. Returns how many notes were written.
+   */
+  private async applyStreamPull(
+    project: Project,
+    stream: Stream,
+    issues: readonly TrackerIssue[],
+    assignees: ReadonlyMap<string, string>,
+  ): Promise<number> {
+    const personPaths = new Set([
+      ...project.persons.map((person) => person.path),
+      ...assignees.values(),
+    ]);
+    const tasks = this.repository.listStreamTasks(stream.path, personPaths);
+    const linked = tasks.filter(isTrackerTask);
+    const byId = new Map(linked.map((task) => [task.trackerId as string, task]));
+    const idOfPath = new Map(linked.map((task) => [task.path, task.trackerId as string]));
+    const pathOfId = new Map(linked.map((task) => [task.trackerId as string, task.path]));
+    const inEpic = new Set([...byId.keys(), ...issues.map((issue) => issue.id)]);
+    const maps = this.settings.integrations.jira.statusMaps ?? {};
+
+    const plans = [];
+    for (const issue of issues) {
+      const existing = byId.get(issue.id) ?? null;
+      const local: LocalTaskState | null = existing
+        ? {
+            task: existing,
+            description: await this.repository.readTaskDescription(existing.path),
+            dependsOn: existing.dependsOnPaths.flatMap((path) => idOfPath.get(path) ?? []),
+          }
+        : null;
+      const base = this.trackerBases[baseKey(TRACKER_JIRA, issue.id)];
+      plans.push(planTaskPull(issue, local, base, maps[issue.projectKey], inEpic));
+    }
+
+    let written = 0;
+    const pathOf = new Map<TrackerIssue, string>();
+    // New notes first, so the links below find every task of the epic.
+    for (const plan of plans) {
+      if (plan.existing) {
+        pathOf.set(plan.issue, plan.existing.path);
+        continue;
+      }
+      const file = await this.repository.createTrackerTask(
+        stream.path,
+        plan.issue.title,
+        plan.issue.key,
+      );
+      pathOf.set(plan.issue, file.path);
+      pathOfId.set(plan.issue.id, file.path);
+    }
+    // A new title renames the note, as the card's rename does; paths are followed.
+    for (const plan of plans) {
+      const task = plan.existing;
+      if (!task || plan.title === undefined) continue;
+      const before = task.path;
+      const after = await this.repository.renameTask(task, plan.title, tasks);
+      if (after === before) continue;
+      for (const other of tasks) {
+        if (other.path === before) other.path = after;
+        other.dependsOnPaths = other.dependsOnPaths.map((path) => (path === before ? after : path));
+      }
+      pathOf.set(plan.issue, after);
+      pathOfId.set(plan.issue.id, after);
+      idOfPath.delete(before);
+      idOfPath.set(after, plan.issue.id);
+    }
+
+    for (const plan of plans) {
+      const { issue, existing } = plan;
+      const path = pathOf.get(issue) as string;
+      const set: Record<string, unknown> = {};
+      const remove: string[] = [];
+      if (existing?.tracker !== TRACKER_JIRA) set.tracker = TRACKER_JIRA;
+      if (existing?.trackerId !== issue.id) set.tracker_id = issue.id;
+      if (existing?.trackerKey !== issue.key) set.tracker_key = issue.key;
+      if (existing?.trackerUrl !== issue.url) set.tracker_url = issue.url;
+      if (!existing || existing.status !== plan.status) set.status = plan.status;
+      if (existing?.trackerStatus !== issue.status.name) set.tracker_status = issue.status.name;
+      if (!plan.mapped && !existing?.trackerUnmapped) set.tracker_unmapped = true;
+      if (plan.mapped && existing?.trackerUnmapped) remove.push("tracker_unmapped");
+      if (!existing && plan.title !== undefined) set.title = plan.title;
+      if (plan.estimate !== undefined) {
+        if (plan.estimate === null) {
+          if (existing?.estimate !== undefined) remove.push("estimate");
+        } else {
+          set.estimate = plan.estimate;
+        }
+      }
+      let touched = false;
+      if (Object.keys(set).length > 0 || remove.length > 0) {
+        await this.repository.patchTask(path, set, remove);
+        touched = true;
+      }
+      // The assignee is the tracker's: none there is none here; one no person stands
+      // for (not made) leaves the note's as it was.
+      const account = issue.assignee?.accountId;
+      const assignee = account === undefined ? null : (assignees.get(account) ?? undefined);
+      if (assignee !== undefined && assignee !== (existing?.assigneePath ?? null)) {
+        if (assignee !== null || existing?.assignee !== undefined) {
+          await this.repository.setTaskAssignee(path, assignee);
+          touched = true;
+        }
+      }
+      if (plan.description !== undefined && (existing || plan.description.length > 0)) {
+        await this.repository.setTaskDescription(path, plan.description);
+        touched = true;
+      }
+      if (plan.dependsOn !== undefined) {
+        const tracked = plan.dependsOn.flatMap((id) => pathOfId.get(id) ?? []);
+        const own = (existing?.dependsOnPaths ?? []).filter((dep) => !idOfPath.has(dep));
+        if (existing || tracked.length > 0) {
+          await this.repository.setTaskDependencies(
+            { path, danglingDependsOn: existing?.danglingDependsOn ?? [] },
+            [...tracked, ...own],
+          );
+          touched = true;
+        }
+      }
+      this.trackerBases[baseKey(TRACKER_JIRA, issue.id)] = plan.base;
+      if (touched) written++;
+    }
+    return written;
+  }
+
+  /**
+   * «Сопоставить сотрудников с Jira»: every person of every project with an `email` and
+   * no `jira_account` is looked up in Jira by the email; exactly one match writes the
+   * `jira_account`. A filled one is never rewritten. `notify` reports the counts.
+   */
+  async matchPersonsWithJira(notify = false): Promise<PersonMatchReport | null> {
+    const auth = this.integrationAuth("jira");
+    const provider = INTEGRATIONS.jira.tasks;
+    if (!auth || !provider) {
+      if (notify) new Notice("Axonite Projects: интеграция Jira не настроена.");
+      return null;
+    }
+    let projects: Project[];
+    try {
+      projects = this.repository.buildTree().projects;
+    } catch (error) {
+      if (!(error instanceof RootFolderMissingError)) console.error(error);
+      return null;
+    }
+    const report: PersonMatchReport = { matched: 0, notFound: 0, ambiguous: 0, noEmail: 0 };
+    try {
+      for (const project of projects) {
+        const taken = new Set(project.persons.flatMap((person) => person.jiraAccount ?? []));
+        for (const person of project.persons) {
+          if (person.jiraAccount) continue;
+          if (!person.email) {
+            report.noEmail++;
+            continue;
+          }
+          const users = await provider.findUsers(auth, person.email);
+          if (users.length === 0) report.notFound++;
+          else if (users.length > 1 || taken.has(users[0].accountId)) report.ambiguous++;
+          else {
+            await this.repository.setPersonJiraAccount(person.path, users[0].accountId);
+            taken.add(users[0].accountId);
+            this.jiraEmailMisses.delete(person.email);
+            report.matched++;
+          }
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (notify) new Notice(`Axonite Projects: сопоставление с Jira прервано.\n${message}`);
+      throw error;
+    }
+    if (notify) new Notice(`Axonite Projects: ${describePersonMatch(report)}`);
+    return report;
+  }
+
+  /** The Jira projects the streams' epics are in, with those whose statuses are mapped. */
+  jiraProjectKeys(): string[] {
+    const keys = new Set(Object.keys(this.settings.integrations.jira.statusMaps ?? {}));
+    try {
+      for (const project of this.repository.buildTree().projects) {
+        for (const stream of project.streams) {
+          const key = stream.trackerParent ? projectKeyOf(stream.trackerParent) : null;
+          if (key) keys.add(key);
+        }
+      }
+    } catch {
+      // No root folder: only the mapped projects.
+    }
+    return [...keys].sort();
   }
 
   /** The cached shifts of a duty schedule, or `null` before its first sync. */

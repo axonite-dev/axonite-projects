@@ -106,6 +106,8 @@ export interface StreamTask {
   localOnly: boolean;
   /** `created`, `YYYY-MM-DD HH:mm` (or a bare day), for a stable order. */
   created: string;
+  /** `tracker`: which tracker the task comes from (`jira`). */
+  tracker?: string;
   /** `tracker_id`: the tracker's stable id — present only on a tracker's task. */
   trackerId?: string;
   /** `tracker_key` (`PAY-123`), shown on the card. */
@@ -114,6 +116,8 @@ export interface StreamTask {
   trackerUrl?: string;
   /** `tracker_status`: the tracker's own status name, for the tooltip. */
   trackerStatus?: string;
+  /** `tracker_unmapped`: the tracker's status is missing from its project's status map. */
+  trackerUnmapped?: boolean;
 }
 
 function asTrimmedString(value: unknown): string | undefined {
@@ -170,10 +174,12 @@ export function parseTaskFrontmatter(
     flags: parseTaskFlags(fm.flags),
     localOnly: asFlag(fm.local_only),
     created,
+    tracker: asTrimmedString(fm.tracker)?.toLowerCase(),
     trackerId: asTrimmedString(fm.tracker_id),
     trackerKey: asTrimmedString(fm.tracker_key),
     trackerUrl: asTrimmedString(fm.tracker_url),
     trackerStatus: asTrimmedString(fm.tracker_status),
+    trackerUnmapped: asFlag(fm.tracker_unmapped) || undefined,
   };
 }
 

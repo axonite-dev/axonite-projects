@@ -1,6 +1,14 @@
 import { App, ButtonComponent, Modal, SecretComponent, Setting } from "obsidian";
 import type AxoniteProjectsPlugin from "@/main";
-import { CAPABILITY_LABELS, capabilitiesOf, IntegrationId, INTEGRATIONS } from "@/integrations";
+import {
+  CAPABILITY_LABELS,
+  capabilitiesOf,
+  IntegrationId,
+  INTEGRATIONS,
+  TrackerStatus,
+} from "@/integrations";
+import { CATEGORY_COLORS, describePersonMatch, mapTrackerStatus } from "@/trackerTasks";
+import { TASK_STATUS_LABELS, TASK_STATUSES } from "@/tasks";
 
 /**
  * An integration's screen: what it is and can provide, its API key (picked from
@@ -100,6 +108,129 @@ export class IntegrationModal extends Modal {
       });
     });
     this.syncCheck();
+    if (INTEGRATIONS[this.id].tasks) {
+      this.renderPersons(contentEl);
+      this.renderProjects(contentEl);
+    }
+  }
+
+  /** «Сотрудники»: the one-off lookup of every person's `jira_account` by their email. */
+  private renderPersons(contentEl: HTMLElement): void {
+    new Setting(contentEl).setName("Сотрудники").setHeading();
+    new Setting(contentEl)
+      .setName("Сопоставить с Jira")
+      .setDesc(
+        "Найти в Jira сотрудников всех проектов, у которых есть email и нет jira_account, " +
+          "и записать им аккаунт. Заполненный jira_account не перезаписывается.",
+      )
+      .then((setting) =>
+        setting.addButton((button) =>
+          button.setButtonText("Сопоставить").onClick(async () => {
+            button.setDisabled(true);
+            setting.setDesc("Ищу в Jira…");
+            try {
+              const report = await this.plugin.matchPersonsWithJira();
+              const text = report
+                ? describePersonMatch(report)
+                : "интеграция не настроена или нет папки проектов.";
+              setting.setDesc(text.charAt(0).toUpperCase() + text.slice(1));
+            } catch (error) {
+              setting.setDesc(error instanceof Error ? error.message : String(error));
+            } finally {
+              button.setDisabled(false);
+            }
+          }),
+        ),
+      );
+  }
+
+  /**
+   * «Проекты»: the Jira projects the streams' epics are in; each unfolds into its
+   * statuses, every one with a dropdown of the task's statuses — the category's by
+   * default. The first change stores the project's whole map, so a status Jira adds
+   * later shows as «не сопоставлен».
+   */
+  private renderProjects(contentEl: HTMLElement): void {
+    new Setting(contentEl)
+      .setName("Проекты")
+      .setDesc(
+        "Как статусы проектов Jira читаются статусами задач. По умолчанию — по категории статуса " +
+          "(To Do → Новая, In Progress → В работе, Done → Завершена); здесь их можно уточнить.",
+      )
+      .setHeading();
+    const keys = this.plugin.jiraProjectKeys();
+    if (keys.length === 0) {
+      contentEl.createDiv({
+        cls: "setting-item-description",
+        text: "Пока ни один стрим не привязан к эпику Jira.",
+      });
+      return;
+    }
+    for (const key of keys) {
+      const list = createDiv({ cls: "axonite-projects-status-map" });
+      let open = false;
+      new Setting(contentEl).setName(key).then((setting) =>
+        setting.addExtraButton((button) => {
+          button.setIcon("chevron-right").setTooltip("Статусы проекта");
+          button.onClick(() => {
+            open = !open;
+            button.setIcon(open ? "chevron-down" : "chevron-right");
+            list.toggle(open);
+            if (open && list.childElementCount === 0) void this.loadStatuses(key, list);
+          });
+        }),
+      );
+      list.hide();
+      contentEl.appendChild(list);
+    }
+  }
+
+  private async loadStatuses(key: string, list: HTMLElement): Promise<void> {
+    const auth = this.plugin.integrationAuth(this.id);
+    const provider = INTEGRATIONS[this.id].tasks;
+    const note = list.createDiv({ cls: "setting-item-description", text: "Загружаю статусы…" });
+    if (!auth || !provider) {
+      note.setText("Интеграция не настроена.");
+      return;
+    }
+    let statuses: TrackerStatus[];
+    try {
+      statuses = await provider.projectStatuses(auth, key);
+    } catch (error) {
+      note.setText(error instanceof Error ? error.message : String(error));
+      note.addClass("mod-warning");
+      return;
+    }
+    note.remove();
+    if (statuses.length === 0) {
+      list.createDiv({ cls: "setting-item-description", text: "У проекта нет статусов." });
+      return;
+    }
+    const settings = this.plugin.settings.integrations[this.id];
+    const current = (status: TrackerStatus): string =>
+      mapTrackerStatus(status, settings.statusMaps?.[key]).status;
+    for (const status of statuses) {
+      const row = new Setting(list).setName(status.name);
+      const dot = createSpan({ cls: "axonite-projects-status-map-dot" });
+      dot.style.backgroundColor = CATEGORY_COLORS[status.category];
+      row.nameEl.prepend(dot);
+      if (settings.statusMaps?.[key] && !(status.id in settings.statusMaps[key])) {
+        row.setDesc("Не сопоставлен — пока по категории");
+      }
+      row.addDropdown((dropdown) => {
+        for (const value of TASK_STATUSES) dropdown.addOption(value, TASK_STATUS_LABELS[value]);
+        dropdown.setValue(current(status)).onChange(async (value) => {
+          const maps = (settings.statusMaps ??= {});
+          if (!maps[key]) {
+            // Stored whole: every status as it reads now, then the one changed.
+            maps[key] = Object.fromEntries(statuses.map((item) => [item.id, current(item)]));
+          }
+          maps[key][status.id] = value;
+          row.setDesc("");
+          await this.plugin.saveSettings();
+        });
+      });
+    }
   }
 
   onClose(): void {

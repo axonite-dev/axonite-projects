@@ -11,6 +11,8 @@ import {
 } from "@/model";
 import { projectGanttIcon } from "@/ganttIcon";
 import { STREAM_TASKS_ICON } from "@/StreamTasksView";
+import { renderIntegrationLogo } from "@/AxoniteProjectsSettingTab";
+import { INTEGRATIONS } from "@/integrations";
 import { ProjectsRepository } from "@/repository";
 import {
   DEFAULT_STREAM_PRIORITY,
@@ -65,6 +67,16 @@ function readStreamKindFromDoc(doc: string): string | null {
   return value.length > 0 ? value : null;
 }
 
+/** Picks the `tracker_parent` (the Jira epic's key) out of a note's frontmatter, or `null`. */
+function readTrackerParentFromDoc(doc: string): string | null {
+  const frontmatter = /^---\n([\s\S]*?)\n---/.exec(doc);
+  if (!frontmatter) return null;
+  const line = /^tracker_parent:\s*(.+)$/m.exec(frontmatter[1]);
+  if (!line) return null;
+  const value = line[1].trim().replace(/^["']|["']$/g, "");
+  return value.length > 0 ? value : null;
+}
+
 /** The frontmatter-derived data the panel renders; `null` when the note isn't a stream. */
 interface StreamPanelData {
   readonly file: TFile;
@@ -77,6 +89,8 @@ interface StreamPanelData {
   readonly kinds: KindDef[];
   /** The stream is a top-level one with a folder of its own — it can have tasks. */
   readonly hasTasks: boolean;
+  /** The Jira epic the stream's tasks come from (`tracker_parent`), or `null`. */
+  readonly epic: string | null;
 }
 
 function computeStreamPanelData(
@@ -94,7 +108,8 @@ function computeStreamPanelData(
   const kind = readStreamKindFromDoc(doc);
   const kinds = repository.projectKindsForStream(file);
   const hasTasks = repository.canHaveTasks(file.path);
-  return { file, status, priority, project, kind, kinds, hasTasks };
+  const epic = hasTasks ? readTrackerParentFromDoc(doc) : null;
+  return { file, status, priority, project, kind, kinds, hasTasks, epic };
 }
 
 /** A cheap content signature of a kinds list, for {@link streamPanelDataEqual}. */
@@ -114,6 +129,7 @@ function streamPanelDataEqual(a: StreamPanelData | null, b: StreamPanelData | nu
     a.project?.name === b.project?.name &&
     a.kind === b.kind &&
     a.hasTasks === b.hasTasks &&
+    a.epic === b.epic &&
     kindsSignature(a.kinds) === kindsSignature(b.kinds)
   );
 }
@@ -147,6 +163,7 @@ export function streamStatusPanelExtension(
   onSelectKind: (file: TFile, to: string | null) => void,
   onOpenGantt: (file: TFile) => void,
   onOpenTasks: (file: TFile) => void,
+  onEpic: (file: TFile, event: MouseEvent) => void,
 ) {
   const panelDataField = StateField.define<StreamPanelData | null>({
     create: (state) => computeStreamPanelData(state, repository),
@@ -169,6 +186,7 @@ export function streamStatusPanelExtension(
         onSelectKind,
         onOpenGantt,
         onOpenTasks,
+        onEpic,
       );
   });
 
@@ -195,6 +213,8 @@ class StreamStatusPanel implements Panel {
     private readonly onOpenGantt: (file: TFile) => void,
     /** Opens (or reveals) the stream's tasks screen. */
     private readonly onOpenTasks: (file: TFile) => void,
+    /** The stream's Jira epic: the picker for a stream with none, else its menu. */
+    private readonly onEpic: (file: TFile, event: MouseEvent) => void,
   ) {
     this.dom = this.render();
   }
@@ -235,6 +255,22 @@ class StreamStatusPanel implements Panel {
         event.preventDefault();
         event.stopPropagation();
         this.onOpenTasks(this.data.file);
+      });
+
+      // The Jira epic the tasks come from: its mark and key, or the faint mark alone.
+      const epicButton = panel.createEl("button", { cls: "axonite-projects-epic-btn" });
+      epicButton.type = "button";
+      epicButton.appendChild(renderIntegrationLogo(INTEGRATIONS.jira.logo));
+      if (this.data.epic) epicButton.createSpan({ text: this.data.epic });
+      else epicButton.addClass("is-empty");
+      const epicTip = this.data.epic ? `Эпик Jira: ${this.data.epic}` : "Привязать эпик Jira";
+      setTooltip(epicButton, epicTip);
+      epicButton.setAttribute("aria-label", epicTip);
+      epicButton.addEventListener("mousedown", (event) => event.preventDefault());
+      epicButton.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.onEpic(this.data.file, event);
       });
     }
 

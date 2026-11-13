@@ -129,6 +129,38 @@
   height: var(--icon-s);
 }
 
+/* The Jira epic the stream's tasks come from, right of «Задачи стрима»: the Jira mark
+   and the epic's key; the faint mark alone while the stream has no epic. */
+.axonite-projects-epic-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  padding: var(--size-4-1) var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background-color: var(--interactive-normal);
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  cursor: pointer;
+}
+
+.axonite-projects-epic-btn:hover {
+  background-color: var(--interactive-hover);
+}
+
+.axonite-projects-epic-btn .axonite-projects-integration-logo .svg-icon,
+.axonite-projects-tasks-epic .axonite-projects-integration-logo .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
+.axonite-projects-epic-btn.is-empty .axonite-projects-integration-logo,
+.axonite-projects-tasks-epic.is-empty .axonite-projects-integration-logo {
+  filter: grayscale(1);
+  opacity: 0.6;
+}
+
 /* Priority picker button, left of the status button: icon-only (priority icon +
    dropdown chevron, no label). */
 .axonite-projects-priority-btn {
@@ -3804,6 +3836,57 @@
   white-space: nowrap;
 }
 
+/* The tasks screen's epic and the state of its pull from Jira. */
+.axonite-projects-tasks-epic {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  width: auto;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  white-space: nowrap;
+}
+
+.axonite-projects-tasks-sync.is-running svg {
+  animation: axonite-projects-spin 0.8s linear infinite;
+}
+
+.axonite-projects-tasks-sync.is-error {
+  color: var(--text-error);
+}
+
+/* The epic picker's rows: the key, then the summary. */
+.axonite-projects-epic-suggestion {
+  display: flex;
+  gap: var(--size-4-2);
+}
+
+.axonite-projects-epic-key {
+  flex: none;
+  color: var(--text-muted);
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+  line-height: var(--line-height-normal);
+}
+
+/* The Jira integration's status map: a project's statuses, each with its category's dot. */
+.axonite-projects-status-map {
+  padding-left: var(--size-4-4);
+}
+
+.axonite-projects-status-map .setting-item-name {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+}
+
+.axonite-projects-status-map-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
 .axonite-projects-tasks-empty {
   padding: var(--size-4-6);
   color: var(--text-muted);
@@ -4054,6 +4137,17 @@
 
 .axonite-projects-task-chip.is-locked:hover {
   background: none;
+}
+
+/* A tracker status missing from its project's status map. */
+.axonite-projects-task-chip-warn {
+  display: inline-flex;
+  color: var(--color-orange);
+}
+
+.axonite-projects-task-chip-warn .svg-icon {
+  width: 12px;
+  height: 12px;
 }
 
 .axonite-projects-task-chip.is-unset {

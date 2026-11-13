@@ -117,6 +117,10 @@ export interface StreamFrontmatter {
    * nobody is. Resolved by the repository (see `Stream.ownerPath`).
    */
   owner?: string;
+  /** `tracker`: the tracker the stream's tasks come from (`jira`); one stream, one tracker. */
+  tracker?: string;
+  /** `tracker_parent`: the container of the stream's tasks in the tracker — Jira's epic key. */
+  trackerParent?: string;
 }
 
 /** A parsed project together with the streams attached to it. */
@@ -435,6 +439,8 @@ export function parseStreamFrontmatter(fm: RawFrontmatter | undefined): StreamFr
     parent: parseParent(fm.parent),
     dependsOn: parseDependsOn(fm.depends_on),
     owner: owner === undefined ? undefined : linkpathOf(owner) || undefined,
+    tracker: asTrimmedString(fm.tracker)?.toLowerCase(),
+    trackerParent: asTrimmedString(fm.tracker_parent),
   };
 }
 

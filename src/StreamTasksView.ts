@@ -13,6 +13,8 @@ import { asNumber, Project, Stream } from "@/model";
 import { EntityCreateError, ProjectsRepository, RootFolderMissingError } from "@/repository";
 import { StreamsRefreshTarget } from "@/StreamsWidget";
 import { tintMenuIcon } from "@/menuIcons";
+import { renderIntegrationLogo } from "@/AxoniteProjectsSettingTab";
+import { INTEGRATIONS } from "@/integrations";
 import {
   formatEstimate,
   isTrackerTask,
@@ -100,6 +102,21 @@ export interface TaskSlotStore {
   save(stream: string, slots: Record<string, TaskPosition>): void;
 }
 
+/**
+ * What the tasks screen asks of the plugin about the stream's tracker (Задача 19): the
+ * state of its last pull, the epic's page, a pull, and the epic menu (link / unlink).
+ */
+export interface TaskTrackerPort {
+  /** The stream's last pull (when, why it failed) and whether one is running. */
+  state(stream: string): { at?: Date; error?: string; running: boolean };
+  /** The epic's page in the tracker, or `null` while its address is unknown. */
+  epicUrl(key: string): string | null;
+  /** Pulls the stream's tasks anew (the whole epic). */
+  sync(stream: string): void;
+  /** The epic's menu — or straight the epic picker for a stream with none. */
+  openMenu(stream: string, event: MouseEvent): void;
+}
+
 /** A cubic curve from a predecessor's right edge to a dependent's left edge, as an SVG path. */
 function curvePath(x1: number, y1: number, x2: number, y2: number): string {
   const reach = x2 > x1 ? Math.max(24, (x2 - x1) / 2) : 60 + Math.abs(y2 - y1) / 4;
@@ -170,6 +187,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     /** «Новый сотрудник…»: the person prompt for the project; resolves to the new person's path. */
     private readonly promptNewPerson: (projectFolder: string) => Promise<string | null>,
     private readonly slotStore: TaskSlotStore,
+    private readonly tracker: TaskTrackerPort,
   ) {
     super(leaf);
     this.navigation = false;
@@ -436,12 +454,54 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     const summary = [`Задач: ${live.length}`];
     if (points > 0) summary.push(`${formatEstimate(done)} из ${formatEstimate(points)} SP готово`);
     header.createSpan({ cls: "axonite-projects-tasks-summary", text: summary.join(" · ") });
+    this.renderTrackerState(header, stream);
 
     const add = header.createEl("button", { cls: "axonite-projects-tasks-add clickable-icon" });
     add.type = "button";
     setIcon(add, "plus");
     setTooltip(add, "Добавить задачу");
     add.addEventListener("click", () => this.openDraft(0, 0));
+  }
+
+  /**
+   * The stream's epic in the header: the Jira mark and the epic's key (its menu: open,
+   * pull, change, unlink) and the pull's state — a spinner while it runs, a warning with
+   * the error, else the refresh with the last pull's time; for a stream with no epic,
+   * «Эпик Jira», which opens the picker.
+   */
+  private renderTrackerState(header: HTMLElement, stream: Stream): void {
+    const epic = header.createEl("button", { cls: "axonite-projects-tasks-epic clickable-icon" });
+    epic.type = "button";
+    epic.appendChild(renderIntegrationLogo(INTEGRATIONS.jira.logo));
+    const key = stream.trackerParent;
+    epic.createSpan({ text: key ?? "Эпик Jira" });
+    if (!key) epic.addClass("is-empty");
+    setTooltip(epic, key ? `Эпик ${key}` : "Привязать стрим к эпику Jira");
+    epic.addEventListener("click", (event) => this.tracker.openMenu(this.streamPath, event));
+    if (!key) return;
+
+    const state = this.tracker.state(this.streamPath);
+    const sync = header.createEl("button", { cls: "axonite-projects-tasks-sync clickable-icon" });
+    sync.type = "button";
+    if (state.running) {
+      sync.addClass("is-running");
+      setIcon(sync, "loader-circle");
+      setTooltip(sync, "Задачи загружаются из Jira…");
+      return;
+    }
+    const time = state.at?.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    if (state.error) {
+      sync.addClass("is-error");
+      setIcon(sync, "triangle-alert");
+      setTooltip(
+        sync,
+        `Не удалось обновить из Jira (${time}): ${state.error}\nНажмите, чтобы повторить`,
+      );
+    } else {
+      setIcon(sync, "refresh-cw");
+      setTooltip(sync, time ? `Обновлено из Jira в ${time} · обновить` : "Обновить из Jira");
+    }
+    sync.addEventListener("click", () => this.tracker.sync(this.streamPath));
   }
 
   /**
@@ -667,10 +727,16 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     chip.createSpan({ text: TASK_STATUS_LABELS[task.status] });
     const tracker = isTrackerTask(task);
     if (tracker) chip.addClass("is-locked");
+    const unmapped = tracker && task.trackerUnmapped === true;
+    if (unmapped) {
+      chip.addClass("is-unmapped");
+      setIcon(chip.createSpan({ cls: "axonite-projects-task-chip-warn" }), "circle-help");
+    }
     setTooltip(
       chip,
       tracker
-        ? `Статусом владеет трекер${task.trackerStatus ? `: ${task.trackerStatus}` : ""}`
+        ? `Статусом владеет трекер${task.trackerStatus ? `: ${task.trackerStatus}` : ""}` +
+            (unmapped ? "\nСтатус не сопоставлен — Настройки → Интеграции → Jira → Проекты" : "")
         : "Статус",
     );
     chip.addEventListener("click", (event) => {

@@ -1,8 +1,15 @@
+import { htmlToMarkdown } from "obsidian";
 import { asArray, asObject, asText, getJson } from "@/apiJson";
 import type {
   BoardSprint,
   IntegrationAuth,
   SprintsProvider,
+  TasksProvider,
+  TrackerContainer,
+  TrackerIssue,
+  TrackerStatus,
+  TrackerStatusCategory,
+  TrackerUser,
   VelocityBoard,
   VelocityProvider,
   VelocitySprint,
@@ -233,5 +240,243 @@ export const jiraVelocity: VelocityProvider = {
       sprint.done = estimate(asObject(sprintReport?.contents)?.completedIssuesEstimateSum);
     }
     return result;
+  },
+};
+
+// --- Tasks: the issues of an epic ---------------------------------------------------
+
+/** An issue key (`PAY-12`) or a numeric id — what may stand in a JQL `parent = …`. */
+const ISSUE_REF = /^([A-Z][A-Z0-9_]*-\d+|\d+)$/i;
+
+/** How many issues one page of the search returns. */
+const ISSUE_PAGE = 100;
+
+/** The ids of the story points fields per site, read once (`GET /rest/api/3/field`). */
+const storyPointFieldsBySite = new Map<string, Promise<string[]>>();
+
+/**
+ * The ids of the site's story points fields: the classic «Story Points» of a
+ * company-managed project and the «Story point estimate» of a team-managed one.
+ */
+function storyPointFields(auth: IntegrationAuth): Promise<string[]> {
+  const base = siteBase(auth);
+  let fields = storyPointFieldsBySite.get(base);
+  if (!fields) {
+    fields = getJson("Jira", `${base}/rest/api/3/field`, headers(auth)).then((body) =>
+      asArray(body).flatMap((raw) => {
+        const field = asObject(raw);
+        const id = asText(field?.id);
+        const name = asText(field?.name) ?? "";
+        return id && /^story ?points?( estimate)?$/i.test(name) ? [id] : [];
+      }),
+    );
+    fields.catch(() => storyPointFieldsBySite.delete(base));
+    storyPointFieldsBySite.set(base, fields);
+  }
+  return fields;
+}
+
+function statusCategoryOf(raw: unknown): TrackerStatusCategory {
+  const key = asText(asObject(raw)?.key)?.toLowerCase();
+  return key === "done" ? "done" : key === "indeterminate" ? "indeterminate" : "new";
+}
+
+function statusOf(raw: unknown): TrackerStatus | null {
+  const item = asObject(raw);
+  const id = asText(item?.id);
+  const name = asText(item?.name);
+  return id && name ? { id, name, category: statusCategoryOf(item?.statusCategory) } : null;
+}
+
+function userOf(raw: unknown): TrackerUser | null {
+  const item = asObject(raw);
+  const accountId = asText(item?.accountId);
+  if (!accountId) return null;
+  return {
+    accountId,
+    displayName: asText(item?.displayName) ?? accountId,
+    email: asText(item?.emailAddress)?.toLowerCase(),
+  };
+}
+
+/** `true` for an issue link of the «Blocks» kind. */
+function isBlocksLink(type: unknown): boolean {
+  const item = asObject(type);
+  return (
+    asText(item?.name)?.toLowerCase() === "blocks" || /blocked by/i.test(asText(item?.inward) ?? "")
+  );
+}
+
+/** A search hit as a {@link TrackerIssue}; `null` without an id, a key or a status. */
+function issueOf(raw: unknown, base: string, pointFields: readonly string[]): TrackerIssue | null {
+  const item = asObject(raw);
+  const fields = asObject(item?.fields);
+  const id = asText(item?.id);
+  const key = asText(item?.key);
+  const status = statusOf(fields?.status);
+  if (!id || !key || !status) return null;
+  let estimate: number | undefined;
+  for (const field of pointFields) {
+    const value = fields?.[field];
+    if (typeof value === "number" && Number.isFinite(value)) {
+      estimate = value;
+      break;
+    }
+  }
+  // An issue's own view of a link: an `inwardIssue` reads «this issue is blocked by it».
+  const blockedBy: string[] = [];
+  for (const rawLink of asArray(fields?.issuelinks)) {
+    const link = asObject(rawLink);
+    if (!isBlocksLink(link?.type)) continue;
+    const other = asText(asObject(link?.inwardIssue)?.id);
+    if (other && !blockedBy.includes(other)) blockedBy.push(other);
+  }
+  const html = asText(asObject(item?.renderedFields)?.description);
+  return {
+    id,
+    key,
+    url: `${base}/browse/${key}`,
+    title: asText(fields?.summary) ?? key,
+    projectKey: asText(asObject(fields?.project)?.key) ?? key.replace(/-\d+$/, ""),
+    status,
+    assignee: userOf(fields?.assignee) ?? undefined,
+    estimate,
+    description: html ? htmlToMarkdown(html).trim() : "",
+    blockedBy,
+  };
+}
+
+/** A JQL string literal. */
+function jqlString(value: string): string {
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+/** Jira's `tasks` capability: an epic's issues for the stream it is linked to. */
+export const jiraTasks: TasksProvider = {
+  /**
+   * The issue picker (`GET /rest/api/3/issue/picker`) narrowed to epics for a query —
+   * it matches the key and the summary as typed; the recently updated open epics
+   * (`GET /rest/api/3/search/jql`) for an empty one.
+   */
+  async searchContainers(auth: IntegrationAuth, query: string): Promise<TrackerContainer[]> {
+    const base = siteBase(auth);
+    const text = query.trim();
+    const result: TrackerContainer[] = [];
+    if (text.length === 0) {
+      const jql = "issuetype = Epic AND statusCategory != Done ORDER BY updated DESC";
+      const body = asObject(
+        await getJson(
+          "Jira",
+          `${base}/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&fields=summary&maxResults=30`,
+          headers(auth),
+        ),
+      );
+      for (const raw of asArray(body?.issues)) {
+        const item = asObject(raw);
+        const id = asText(item?.id);
+        const key = asText(item?.key);
+        if (!id || !key) continue;
+        const title = asText(asObject(item?.fields)?.summary) ?? key;
+        result.push({ id, key, title, url: `${base}/browse/${key}` });
+      }
+      return result;
+    }
+    const body = asObject(
+      await getJson(
+        "Jira",
+        `${base}/rest/api/3/issue/picker?query=${encodeURIComponent(text)}` +
+          `&currentJQL=${encodeURIComponent("issuetype = Epic")}&showSubTasks=false`,
+        headers(auth),
+      ),
+    );
+    for (const section of asArray(body?.sections)) {
+      for (const raw of asArray(asObject(section)?.issues)) {
+        const item = asObject(raw);
+        const id = asText(item?.id);
+        const key = asText(item?.key);
+        if (!id || !key || result.some((epic) => epic.id === id)) continue;
+        const title = asText(item?.summaryText) ?? asText(item?.summary) ?? key;
+        result.push({ id, key, title, url: `${base}/browse/${key}` });
+      }
+    }
+    return result;
+  },
+
+  /**
+   * The epic's child issues (`GET /rest/api/3/search/jql`, `parent = <key>`, every page)
+   * with their status, assignee, story points, «blocks» links and the description
+   * rendered to HTML, read back as Markdown.
+   */
+  async fetchTasks(
+    auth: IntegrationAuth,
+    key: string,
+    changedWithinMinutes?: number,
+  ): Promise<TrackerIssue[]> {
+    const ref = key.trim();
+    if (!ISSUE_REF.test(ref)) throw new Error(`Jira: «${ref}» — не ключ задачи`);
+    const base = siteBase(auth);
+    const points = await storyPointFields(auth);
+    const fields = ["summary", "status", "assignee", "issuelinks", "project", ...points].join(",");
+    let jql = `parent = ${jqlString(ref)}`;
+    if (changedWithinMinutes !== undefined) {
+      jql += ` AND updated >= "-${Math.max(1, Math.ceil(changedWithinMinutes))}m"`;
+    }
+    jql += " ORDER BY created ASC";
+    const issues: TrackerIssue[] = [];
+    let token: string | undefined;
+    for (let page = 0; page < 50; page++) {
+      const url =
+        `${base}/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}` +
+        `&fields=${encodeURIComponent(fields)}&expand=renderedFields&maxResults=${ISSUE_PAGE}` +
+        (token ? `&nextPageToken=${encodeURIComponent(token)}` : "");
+      const body = asObject(await getJson("Jira", url, headers(auth)));
+      for (const raw of asArray(body?.issues)) {
+        const issue = issueOf(raw, base, points);
+        if (issue) issues.push(issue);
+      }
+      token = asText(body?.nextPageToken);
+      if (!token || body?.isLast === true) break;
+    }
+    return issues;
+  },
+
+  /** `GET /rest/api/3/project/{key}/statuses`: the statuses of every issue type, each once. */
+  async projectStatuses(auth: IntegrationAuth, projectKey: string): Promise<TrackerStatus[]> {
+    const body = await getJson(
+      "Jira",
+      `${siteBase(auth)}/rest/api/3/project/${encodeURIComponent(projectKey)}/statuses`,
+      headers(auth),
+    );
+    const statuses: TrackerStatus[] = [];
+    for (const type of asArray(body)) {
+      for (const raw of asArray(asObject(type)?.statuses)) {
+        const status = statusOf(raw);
+        if (status && !statuses.some((known) => known.id === status.id)) statuses.push(status);
+      }
+    }
+    return statuses;
+  },
+
+  /**
+   * `GET /rest/api/3/user/search?query=<email>`: the people the email finds — the search
+   * matches it even where Jira Cloud hides `emailAddress` in its answers. Apps and
+   * customers are left out.
+   */
+  async findUsers(auth: IntegrationAuth, email: string): Promise<TrackerUser[]> {
+    const body = await getJson(
+      "Jira",
+      `${siteBase(auth)}/rest/api/3/user/search?query=${encodeURIComponent(email.trim())}`,
+      headers(auth),
+    );
+    return asArray(body).flatMap((raw) => {
+      const type = asText(asObject(raw)?.accountType);
+      if (type !== undefined && type !== "atlassian") return [];
+      const user = userOf(raw);
+      return user ? [user] : [];
+    });
+  },
+
+  containerUrl(auth: IntegrationAuth, key: string): string {
+    return `${siteBase(auth)}/browse/${encodeURIComponent(key.trim())}`;
   },
 };
