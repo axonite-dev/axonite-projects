@@ -127,10 +127,74 @@ export interface TaskTrackerPort {
   openMenu(stream: string, event: MouseEvent): void;
 }
 
-/** A cubic curve from a predecessor's right edge to a dependent's left edge, as an SVG path. */
-function curvePath(x1: number, y1: number, x2: number, y2: number): string {
-  const reach = x2 > x1 ? Math.max(24, (x2 - x1) / 2) : 60 + Math.abs(y2 - y1) / 4;
-  return `M${x1},${y1} C${x1 + reach},${y1} ${x2 - reach},${y2} ${x2},${y2}`;
+/** The radius of an arrow's bends — less where its runs are too short for it. */
+const ARROW_RADIUS = 24;
+/** How far a backward arrow runs out of the card (and into the next) before it turns. */
+const ARROW_STUB = 24;
+
+/**
+ * The polyline `points` as an SVG path with its corners rounded into circular arcs of
+ * up to `radius` — each arc takes at most half of either run it joins, so the runs
+ * stay straight at both ends.
+ */
+function roundedPath(points: readonly [number, number][], radius: number): string {
+  const [x0, y0] = points[0];
+  let d = `M${x0},${y0}`;
+  for (let i = 1; i < points.length - 1; i++) {
+    const [px, py] = points[i - 1];
+    const [cx, cy] = points[i];
+    const [nx, ny] = points[i + 1];
+    const inLen = Math.hypot(cx - px, cy - py);
+    const outLen = Math.hypot(nx - cx, ny - cy);
+    const r = Math.min(radius, inLen / 2, outLen / 2);
+    if (r < 0.5) {
+      d += ` L${cx},${cy}`;
+      continue;
+    }
+    const ix = (cx - px) / inLen;
+    const iy = (cy - py) / inLen;
+    const ox = (nx - cx) / outLen;
+    const oy = (ny - cy) / outLen;
+    const sweep = ix * oy - iy * ox > 0 ? 1 : 0;
+    d += ` L${cx - ix * r},${cy - iy * r} A${r},${r} 0 0 ${sweep} ${cx + ox * r},${cy + oy * r}`;
+  }
+  const [xn, yn] = points[points.length - 1];
+  return `${d} L${xn},${yn}`;
+}
+
+/**
+ * An arrow from a predecessor's right edge to a dependent's left edge, as an SVG path:
+ * it leaves and enters horizontally, square to both cards, turning in smooth arcs —
+ * across the gap between the columns, or round both cards when the dependent stands
+ * left of its predecessor (a conflict), passing `below` under the lower end when both
+ * stand in one row.
+ */
+function curvePath(x1: number, y1: number, x2: number, y2: number, below = 48): string {
+  if (Math.abs(y2 - y1) < 0.5 && x2 > x1) return `M${x1},${y1} L${x2},${y2}`;
+  if (x2 - x1 >= 2 * ARROW_STUB) {
+    const mid = (x1 + x2) / 2;
+    return roundedPath(
+      [
+        [x1, y1],
+        [mid, y1],
+        [mid, y2],
+        [x2, y2],
+      ],
+      ARROW_RADIUS,
+    );
+  }
+  const midY = Math.abs(y2 - y1) < 2 * ARROW_RADIUS ? Math.max(y1, y2) + below : (y1 + y2) / 2;
+  return roundedPath(
+    [
+      [x1, y1],
+      [x1 + ARROW_STUB, y1],
+      [x1 + ARROW_STUB, midY],
+      [x2 - ARROW_STUB, midY],
+      [x2 - ARROW_STUB, y2],
+      [x2, y2],
+    ],
+    ARROW_RADIUS,
+  );
 }
 
 /**
@@ -1137,7 +1201,12 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   }
 
   /** A card's box relative to the board (which scrolls with its cards). */
-  private cardBox(card: HTMLElement): { left: number; right: number; mid: number } {
+  private cardBox(card: HTMLElement): {
+    left: number;
+    right: number;
+    mid: number;
+    half: number;
+  } {
     const board = this.boardEl as HTMLElement;
     const origin = board.getBoundingClientRect();
     const rect = card.getBoundingClientRect();
@@ -1145,6 +1214,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       left: rect.left - origin.left,
       right: rect.right - origin.left,
       mid: rect.top - origin.top + rect.height / 2,
+      half: rect.height / 2,
     };
   }
 
@@ -1176,7 +1246,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       if (!fromEl || !toEl) continue;
       const from = this.cardBox(fromEl);
       const to = this.cardBox(toEl);
-      const d = curvePath(from.right, from.mid, to.left - 1, to.mid);
+      const d = curvePath(from.right, from.mid, to.left - 1, to.mid, from.half + 6);
       const path = this.createArrow();
       path.classList.add("axonite-projects-task-link");
       const pred = byPath.get(link.from);
