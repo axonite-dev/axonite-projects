@@ -3752,3 +3752,604 @@
   color: var(--interactive-accent);
   font-weight: var(--font-semibold);
 }
+
+/*
+ * Экран задач стрима (`StreamTasksView`): шапка со стримом и счётчиком, под ней доска —
+ * колонки по слоям графа зависимостей слева направо, карточки задач и слой стрелок
+ * `depends_on` поверх. Связи тянутся так же, как на Гантте: порт у правого края
+ * карточки, входные порты у левого края кандидатов, прилипание, красная стрелка на
+ * запрещённой цели (цикл).
+ */
+.axonite-projects-tasks.view-content {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.axonite-projects-tasks-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--size-4-2);
+  padding: var(--size-4-2) var(--size-4-3);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.axonite-projects-tasks-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  min-width: 0;
+  font-size: var(--font-ui-medium);
+  font-weight: var(--font-semibold);
+  color: var(--text-normal);
+}
+
+.axonite-projects-tasks-title > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.axonite-projects-tasks-title-icon {
+  display: inline-flex;
+  color: var(--text-muted);
+}
+
+.axonite-projects-tasks-summary {
+  flex: 1 1 auto;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  white-space: nowrap;
+}
+
+.axonite-projects-tasks-empty {
+  padding: var(--size-4-6);
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.axonite-projects-tasks-scroll {
+  flex: 1 1 auto;
+  overflow: auto;
+  background-color: var(--background-secondary);
+}
+
+.axonite-projects-tasks-board {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: 72px;
+  width: max-content;
+  min-width: 100%;
+  min-height: 100%;
+  box-sizing: border-box;
+  padding: var(--size-4-4) var(--size-4-6) var(--size-4-8);
+}
+
+/* Колонка — абстрактный временной слот. Колонки
+   тянутся на всю высоту доски, чтобы при перетаскивании подсвечивалась вся. */
+.axonite-projects-tasks-column {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  width: 240px;
+  border-radius: var(--radius-l);
+  outline: 2px dashed transparent;
+  outline-offset: 8px;
+  transition:
+    background-color 120ms ease-out,
+    outline-color 120ms ease-out;
+}
+
+.axonite-projects-tasks-column-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-3);
+}
+
+/* Пока задачу тащат, слоты обозначены пунктиром, слот под курсором подсвечен. */
+.axonite-projects-tasks-board.is-moving .axonite-projects-tasks-column {
+  outline-color: var(--background-modifier-border);
+}
+
+.axonite-projects-tasks-column.is-drop-target {
+  background-color: color-mix(in srgb, var(--interactive-accent) 8%, transparent);
+  outline-color: var(--interactive-accent) !important;
+}
+
+.axonite-projects-tasks-drop-title {
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-task-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  box-sizing: border-box;
+  padding: var(--size-4-2) var(--size-4-2) var(--size-4-2) calc(16px + var(--size-4-2));
+  border: 1px solid var(--background-modifier-border);
+  border-left: 3px solid var(--axonite-task-status-color, var(--background-modifier-border));
+  border-radius: var(--radius-m);
+  background-color: var(--background-primary);
+  box-shadow: var(--shadow-s);
+  transition:
+    box-shadow 120ms ease-out,
+    border-color 120ms ease-out;
+}
+
+.axonite-projects-task-card:hover {
+  box-shadow: var(--shadow-l);
+}
+
+/* Черновик — пунктирная рамка; требующая внимания и заблокированная — цветная. */
+.axonite-projects-task-card.is-draft {
+  border-style: dashed;
+  border-left-style: solid;
+}
+
+.axonite-projects-task-card.is-attention {
+  border-color: var(--color-orange);
+  border-left-color: var(--axonite-task-status-color);
+}
+
+.axonite-projects-task-card.is-blocked {
+  border-color: var(--color-red);
+  border-left-color: var(--axonite-task-status-color);
+}
+
+.axonite-projects-task-card:is(.is-status-done, .is-status-cancelled) {
+  opacity: 0.7;
+}
+
+.axonite-projects-task-card.is-status-cancelled .axonite-projects-task-title {
+  text-decoration: line-through;
+}
+
+/* Черновая карточка с полем названия — как черновая строка Гантта. */
+.axonite-projects-task-card.is-sketch {
+  border-left-color: var(--interactive-accent);
+}
+
+.axonite-projects-task-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--size-4-1);
+}
+
+.axonite-projects-task-key {
+  flex: 0 0 auto;
+  padding-top: 1px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+  text-decoration: none;
+}
+
+.axonite-projects-task-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  font-size: var(--font-ui-small);
+  line-height: var(--line-height-tight);
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+
+.axonite-projects-task-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  font-size: var(--font-ui-small);
+  user-select: text;
+}
+
+/* Поле названия с клавишами-значками «↵» / «Esc» внутри справа. */
+.axonite-projects-task-field {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.axonite-projects-task-field > .axonite-projects-task-input {
+  padding-right: 64px;
+}
+
+.axonite-projects-task-keys {
+  position: absolute;
+  top: 50%;
+  right: var(--size-4-1);
+  display: flex;
+  gap: 3px;
+  translate: 0 -50%;
+}
+
+.axonite-projects-task-key-hint {
+  padding: 0 4px;
+  border: 1px solid var(--background-modifier-border);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-s);
+  background-color: var(--background-secondary);
+  color: var(--text-muted);
+  font-family: var(--font-interface);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.axonite-projects-task-key-hint:hover {
+  border-color: var(--background-modifier-border-hover);
+  color: var(--text-normal);
+}
+
+.axonite-projects-task-input.is-estimate {
+  flex: 0 0 auto;
+  width: 56px;
+  height: auto;
+  padding: 0 var(--size-4-1);
+  font-size: var(--font-ui-smaller);
+}
+
+.axonite-projects-task-open {
+  flex: 0 0 auto;
+  padding: 2px;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+.axonite-projects-task-card:hover .axonite-projects-task-open {
+  opacity: 1;
+}
+
+.axonite-projects-task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--size-4-1);
+}
+
+.axonite-projects-task-chip,
+.axonite-projects-task-flags {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  height: auto;
+  padding: 1px var(--size-4-1);
+  border: none;
+  border-radius: var(--radius-s);
+  background: none;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  cursor: pointer;
+}
+
+.axonite-projects-task-chip:hover,
+.axonite-projects-task-flags:hover {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.axonite-projects-task-chip.is-locked {
+  cursor: default;
+}
+
+.axonite-projects-task-chip.is-locked:hover {
+  background: none;
+}
+
+.axonite-projects-task-chip.is-unset {
+  color: var(--text-faint);
+}
+
+.axonite-projects-task-chip.is-assignee {
+  max-width: 110px;
+}
+
+.axonite-projects-task-chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.axonite-projects-task-chip-icon,
+.axonite-projects-task-flag {
+  display: inline-flex;
+}
+
+.axonite-projects-task-chip-icon .svg-icon,
+.axonite-projects-task-flag .svg-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.axonite-projects-task-flags {
+  margin-left: auto;
+}
+
+/* Без флагов кнопка флагов видна только при наведении на карточку. */
+.axonite-projects-task-flags.is-empty {
+  opacity: 0;
+}
+
+.axonite-projects-task-card:hover .axonite-projects-task-flags.is-empty {
+  opacity: 1;
+}
+
+.axonite-projects-task-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--size-4-1);
+  height: auto;
+  padding: var(--size-4-2);
+  border: 1px dashed var(--background-modifier-border-hover);
+  border-radius: var(--radius-m);
+  background: none;
+  box-shadow: none;
+  color: var(--text-faint);
+  font-size: var(--font-ui-small);
+  cursor: pointer;
+}
+
+.axonite-projects-task-ghost:hover {
+  border-color: var(--interactive-accent);
+  color: var(--interactive-accent);
+}
+
+.axonite-projects-task-ghost-icon {
+  display: inline-flex;
+}
+
+.axonite-projects-task-ghost-icon .svg-icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* Слой стрелок поверх карточек, прозрачный для курсора; ловят его только двойники. */
+.axonite-projects-tasks-links {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.axonite-projects-task-link {
+  fill: none;
+  stroke: var(--text-faint);
+  stroke-width: 1.5px;
+  stroke-linecap: round;
+  transition:
+    stroke 120ms ease-out,
+    stroke-width 120ms ease-out;
+}
+
+.axonite-projects-task-link.is-done {
+  stroke-dasharray: 3 3;
+}
+
+.axonite-projects-task-link.is-violated {
+  stroke: var(--color-red);
+  stroke-dasharray: 4 3;
+}
+
+.axonite-projects-task-link.is-highlighted,
+.axonite-projects-task-link.is-drafting.is-snapped {
+  stroke: var(--interactive-accent);
+  stroke-width: 2px;
+}
+
+.axonite-projects-task-link.is-drafting {
+  stroke: var(--interactive-accent);
+}
+
+.axonite-projects-task-link.is-drafting.is-refused {
+  stroke: var(--color-red);
+}
+
+.axonite-projects-task-link-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 10px;
+  stroke-linecap: butt;
+  pointer-events: stroke;
+}
+
+.axonite-projects-tasks-links marker path {
+  fill: context-stroke;
+}
+
+/* Порт связи: исходный у правого края карточки (виден при наведении), входные — у
+   левого края кандидатов на время протяжки. Карточка не создаёт контекст наложения,
+   так что порт поднимается над слоем стрелок. */
+.axonite-projects-task-port {
+  position: absolute;
+  top: 50%;
+  z-index: 2;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--interactive-accent);
+  border-radius: 50%;
+  background-color: var(--background-primary);
+  color: var(--interactive-accent);
+  opacity: 0;
+  translate: 0 -50%;
+  cursor: copy;
+  touch-action: none;
+  pointer-events: none;
+  transition:
+    opacity 120ms ease-out,
+    transform 120ms ease-out,
+    background-color 120ms ease-out,
+    box-shadow 120ms ease-out;
+}
+
+.axonite-projects-task-port::before {
+  content: "";
+  position: absolute;
+  inset: -5px;
+}
+
+.axonite-projects-task-port.is-out {
+  right: -18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.axonite-projects-task-port.is-out .svg-icon {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2.5px;
+}
+
+.axonite-projects-task-card:hover > .axonite-projects-task-port.is-out,
+.axonite-projects-task-port.is-out.is-dragging {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.axonite-projects-task-port.is-out:hover,
+.axonite-projects-task-port.is-out.is-dragging {
+  background-color: var(--interactive-accent);
+  box-shadow: 0 0 0 2.5px var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.axonite-projects-tasks-board.is-linking,
+.axonite-projects-tasks-board.is-linking .axonite-projects-task-card {
+  cursor: copy;
+}
+
+.axonite-projects-tasks-board.is-linking
+  .axonite-projects-task-card:not(.is-link-source)
+  > .axonite-projects-task-port.is-out {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.axonite-projects-task-port.is-in {
+  /* От края отступов: 3px левой полосы статуса + 3px зазора + 14px порта. */
+  left: -20px;
+}
+
+.axonite-projects-task-port.is-in.is-near {
+  opacity: 1;
+}
+
+.axonite-projects-task-port.is-snapped {
+  background-color: var(--interactive-accent);
+  transform: scale(1.35);
+}
+
+.axonite-projects-task-card.is-link-target {
+  border-color: var(--interactive-accent);
+}
+
+/* Ручка перетаскивания — полоса у левого края карточки с точками: за неё задачу
+   переносят из колонки в колонку. Поставленная вручную — с точками акцентного цвета. */
+.axonite-projects-task-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  border-right: 1px solid var(--background-modifier-border);
+  background-color: var(--background-secondary-alt);
+  color: var(--text-faint);
+  cursor: grab;
+  touch-action: none;
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out;
+}
+
+.axonite-projects-task-grip .svg-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.axonite-projects-task-grip.is-pinned {
+  color: var(--interactive-accent);
+}
+
+.axonite-projects-task-grip:hover {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.axonite-projects-tasks-board.is-moving,
+.axonite-projects-tasks-board.is-moving * {
+  cursor: grabbing !important;
+}
+
+/* Перетаскиваемая карточка остаётся на месте бледной, за курсором едет её копия. */
+.axonite-projects-task-card.is-moving {
+  display: none;
+}
+
+/* Призрак места, куда упадёт задача: пунктирная рамка её размера ровно между
+   карточками; если зависимости туда не пускают — красная, с объяснением внутри. */
+.axonite-projects-task-placeholder {
+  box-sizing: border-box;
+  padding: var(--size-4-2);
+  border: 2px dashed var(--interactive-accent);
+  border-radius: var(--radius-m);
+  background-color: color-mix(in srgb, var(--interactive-accent) 10%, transparent);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+}
+
+.axonite-projects-task-placeholder.is-conflict {
+  border-color: var(--color-red);
+  background-color: color-mix(in srgb, var(--color-red) 10%, transparent);
+  color: var(--color-red);
+}
+
+/* Пока карточки переставляются, стрелки указывали бы мимо — прячем их до отпускания. */
+.axonite-projects-tasks-board.is-moving .axonite-projects-tasks-links {
+  opacity: 0;
+}
+
+.axonite-projects-task-card.is-ghost {
+  position: fixed;
+  z-index: var(--layer-dragged-item);
+  box-shadow: var(--shadow-l);
+  pointer-events: none;
+  rotate: 1.5deg;
+}
+
+.axonite-projects-task-card.is-ghost .axonite-projects-task-port {
+  display: none;
+}
+
+/* Задача, стоящая не правее того, чего ждёт. */
+.axonite-projects-task-card.is-conflict {
+  border-color: var(--color-red);
+  border-left-color: var(--axonite-task-status-color);
+}
+
+.axonite-projects-task-conflict {
+  display: inline-flex;
+  color: var(--color-red);
+}
+
+.axonite-projects-task-conflict .svg-icon {
+  width: 13px;
+  height: 13px;
+}

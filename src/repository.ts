@@ -17,6 +17,7 @@ import {
   buildStreamPaths,
   buildSprintPath,
   buildSubstreamPath,
+  buildTaskPath,
   buildTeamPaths,
   classifyEntityPath,
   projectFolderOf,
@@ -77,6 +78,7 @@ import {
   serializePeriodTrackNote,
 } from "@/periods";
 import type { DutySource } from "@/duty";
+import { parseTaskFrontmatter, serializeTaskNote, StreamTask, TaskFlag } from "@/tasks";
 import { todayDayIndex } from "@/gantt";
 import { parseSubstreamMirror, substreamEntryKey, substreamMirrorText } from "@/substreamLog";
 import { BackfillSprint, sprintRunning, teamParticipants } from "@/capacity";
@@ -1236,6 +1238,215 @@ export class ProjectsRepository {
       if (links.length === 0) delete fm.depends_on;
       else fm.depends_on = links;
     });
+  }
+
+  // --- Tasks of a stream ------------------------------------------------------------
+
+  /**
+   * The folder of the top-level stream note at `streamPath` — where its `Tasks/` lives —
+   * or `null` for a substream or anything that is not a stream note.
+   */
+  private topStreamDir(streamPath: string): string | null {
+    const relative = toRootRelative(this.settings.rootFolder.trim(), streamPath);
+    const layout = relative === null ? null : classifyEntityPath(relative);
+    if (!layout || layout.kind !== "stream" || layout.parentFolder !== undefined) return null;
+    return streamPath.slice(0, streamPath.lastIndexOf("/"));
+  }
+
+  /** `true` when the note at `streamPath` is a top-level stream — the only kind with tasks. */
+  canHaveTasks(streamPath: string): boolean {
+    return this.topStreamDir(streamPath) !== null;
+  }
+
+  /**
+   * The task notes of the top-level stream at `streamPath` (`<stream>/Tasks/*.md`,
+   * `type: task`), with `depends_on` resolved among them and `assignee` among
+   * `personPaths` (the persons of the stream's project). `[]` for a substream, a
+   * stream without tasks, or a path that is not a stream.
+   */
+  listStreamTasks(streamPath: string, personPaths: ReadonlySet<string>): StreamTask[] {
+    const dir = this.topStreamDir(streamPath);
+    if (dir === null) return [];
+    const folder = this.app.vault.getAbstractFileByPath(buildTaskPath(dir, "").folder);
+    if (!(folder instanceof TFolder)) return [];
+    const tasks: StreamTask[] = [];
+    for (const child of folder.children) {
+      if (!(child instanceof TFile) || child.extension !== "md") continue;
+      const fm = this.app.metadataCache.getFileCache(child)?.frontmatter;
+      const task = parseTaskFrontmatter(fm, child.path, child.basename);
+      if (task) tasks.push(task);
+    }
+    const paths = new Set(tasks.map((task) => task.path));
+    for (const task of tasks) {
+      for (const raw of task.dependsOn) {
+        const target = this.app.metadataCache.getFirstLinkpathDest(raw, task.path);
+        if (target && paths.has(target.path) && target.path !== task.path) {
+          if (!task.dependsOnPaths.includes(target.path)) task.dependsOnPaths.push(target.path);
+        } else {
+          task.danglingDependsOn.push(raw);
+        }
+      }
+      if (task.assignee) {
+        const target = this.app.metadataCache.getFirstLinkpathDest(task.assignee, task.path);
+        task.assigneePath = target && personPaths.has(target.path) ? target.path : null;
+      }
+    }
+    return tasks;
+  }
+
+  /**
+   * Creates a local task note in the `Tasks/` folder of the top-level stream at
+   * `streamPath`, named after `title` (a taken name gets « 2», « 3», …), status `todo`,
+   * with `flags` (a quick sketch is a `draft`).
+   *
+   * @throws {EntityCreateError} for a substream or an unusable title.
+   */
+  async createTask(
+    streamPath: string,
+    title: string,
+    flags: readonly TaskFlag[] = ["draft"],
+  ): Promise<TFile> {
+    const dir = this.topStreamDir(streamPath);
+    const stream = this.app.vault.getAbstractFileByPath(streamPath);
+    if (dir === null || !(stream instanceof TFile)) {
+      throw new EntityCreateError("Задачи есть только у стримов верхнего уровня.");
+    }
+    const name = this.toFolderName(title);
+    const notePath = this.freeTaskPath(dir, name);
+    await this.ensureFolder(buildTaskPath(dir, name).folder);
+    const content = serializeTaskNote(
+      title.trim(),
+      this.streamLink(stream, notePath),
+      formatDateTime(new Date()),
+      flags,
+    );
+    return this.app.vault.create(notePath, content);
+  }
+
+  /** The first free `<name>.md`, `<name> 2.md`, … in the stream's `Tasks/`. */
+  private freeTaskPath(streamDir: string, name: string): string {
+    for (let n = 1; ; n++) {
+      const { notePath } = buildTaskPath(streamDir, n === 1 ? name : `${name} ${n}`);
+      if (!this.app.vault.getAbstractFileByPath(notePath)) return notePath;
+    }
+  }
+
+  /** Runs `mutate` over the frontmatter of the task note at `path` (a no-op when it is gone). */
+  private async updateTask(
+    path: string,
+    mutate: (fm: Record<string, unknown>) => void,
+  ): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return;
+    await this.app.fileManager.processFrontMatter(file, mutate);
+  }
+
+  /** The `[[…]]` link a note at `sourcePath` stores to point at `target`. */
+  private plainLink(target: TFile, sourcePath: string): string {
+    return `[[${this.app.metadataCache.fileToLinktext(target, sourcePath)}]]`;
+  }
+
+  /**
+   * Renames a task: writes `title` and moves the note to the matching name when that
+   * name is free (else the file keeps its name), then re-points the `depends_on` of the
+   * stream's other tasks at the moved note. Returns the task's path afterwards.
+   *
+   * @throws {EntityCreateError} on an unusable title.
+   */
+  async renameTask(
+    task: StreamTask,
+    title: string,
+    siblings: readonly StreamTask[],
+  ): Promise<string> {
+    const file = this.app.vault.getAbstractFileByPath(task.path);
+    if (!(file instanceof TFile)) return task.path;
+    const name = this.toFolderName(title);
+    await this.updateTask(task.path, (fm) => {
+      fm.title = title.trim();
+    });
+    if (name === file.basename) return task.path;
+    const dir = task.path.slice(0, task.path.lastIndexOf("/"));
+    const target = `${dir}/${name}.md`;
+    if (this.app.vault.getAbstractFileByPath(target)) return task.path;
+    await this.app.fileManager.renameFile(file, target);
+    for (const sibling of siblings) {
+      if (sibling.path === task.path || !sibling.dependsOnPaths.includes(task.path)) continue;
+      const paths = sibling.dependsOnPaths.map((path) => (path === task.path ? target : path));
+      await this.setTaskDependencies(sibling, paths);
+    }
+    return target;
+  }
+
+  /** Writes a task's `status`. */
+  async setTaskStatus(path: string, status: string): Promise<void> {
+    await this.updateTask(path, (fm) => {
+      fm.status = status;
+    });
+  }
+
+  /** Writes a task's `estimate` (story points), or removes it for `null`. */
+  async setTaskEstimate(path: string, estimate: number | null): Promise<void> {
+    await this.updateTask(path, (fm) => {
+      if (estimate === null) delete fm.estimate;
+      else fm.estimate = estimate;
+    });
+  }
+
+  /** Writes a task's `assignee` — a link to the person note at `personPath` — or removes it for `null`. */
+  async setTaskAssignee(path: string, personPath: string | null): Promise<void> {
+    const person = personPath === null ? null : this.app.vault.getAbstractFileByPath(personPath);
+    const link = person instanceof TFile ? this.plainLink(person, path) : null;
+    await this.updateTask(path, (fm) => {
+      if (link === null) delete fm.assignee;
+      else fm.assignee = link;
+    });
+  }
+
+  /** Writes a task's `flags`; an empty list removes the field. */
+  async setTaskFlags(path: string, flags: readonly TaskFlag[]): Promise<void> {
+    await this.updateTask(path, (fm) => {
+      if (flags.length === 0) delete fm.flags;
+      else fm.flags = [...flags];
+    });
+  }
+
+  /** Writes a task's `local_only` (removed when off). */
+  async setTaskLocalOnly(path: string, localOnly: boolean): Promise<void> {
+    await this.updateTask(path, (fm) => {
+      if (localOnly) fm.local_only = true;
+      else delete fm.local_only;
+    });
+  }
+
+  /**
+   * Writes a task's `depends_on`: links to the task notes at `paths`, followed by its
+   * entries that resolve to no task (kept as they were); an empty list removes the field.
+   */
+  async setTaskDependencies(task: StreamTask, paths: readonly string[]): Promise<void> {
+    const links = [
+      ...paths
+        .map((path) => this.app.vault.getAbstractFileByPath(path))
+        .filter((file): file is TFile => file instanceof TFile)
+        .map((file) => this.plainLink(file, task.path)),
+      ...task.danglingDependsOn.map((raw) => `[[${raw}]]`),
+    ];
+    await this.updateTask(task.path, (fm) => {
+      if (links.length === 0) delete fm.depends_on;
+      else fm.depends_on = links;
+    });
+  }
+
+  /** Moves a task note to the trash and drops the links of the stream's other tasks to it. */
+  async deleteTask(task: StreamTask, siblings: readonly StreamTask[]): Promise<void> {
+    for (const sibling of siblings) {
+      if (sibling.path === task.path || !sibling.dependsOnPaths.includes(task.path)) continue;
+      await this.setTaskDependencies(
+        sibling,
+        sibling.dependsOnPaths.filter((path) => path !== task.path),
+      );
+    }
+    const file = this.app.vault.getAbstractFileByPath(task.path);
+    if (file instanceof TFile) await this.app.fileManager.trashFile(file);
   }
 
   /**

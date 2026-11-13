@@ -1,0 +1,461 @@
+import { asIsoDate, asNumber, linkpathOf, parseDependsOn, RawFrontmatter } from "@/model";
+
+/**
+ * Tasks of a stream — the decomposition of a top-level stream into work items, kept as
+ * notes in the stream's folder:
+ *
+ * ```
+ * <root>/<PROJECT>/Streams/<YYYY>/<MM>/<STREAM>/Tasks/<TASK>.md   type: task
+ * ```
+ *
+ * A task belongs to the stream whose folder holds it; its `stream` frontmatter link is
+ * there for Obsidian (backlinks, Dataview), not for the plugin. There are no subtasks:
+ * one level plus `depends_on` arrows between the tasks of the same stream. A task with
+ * a `tracker_id` is a tracker's (Jira) task, one without it is local — a draft of the
+ * decomposition or a task that stays outside the tracker (see docs/tasks.md, Задачи
+ * 18–22). The tracker owns the status and the assignee of a linked task, so those are
+ * not edited locally.
+ */
+
+/** A task's own five statuses; `cancelled` is left out of the forecast. */
+export const TASK_STATUSES = ["todo", "in_progress", "review", "done", "cancelled"] as const;
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+
+export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
+  todo: "К работе",
+  in_progress: "В работе",
+  review: "На ревью",
+  done: "Готово",
+  cancelled: "Отменена",
+};
+
+export const TASK_STATUS_ICONS: Record<TaskStatus, string> = {
+  todo: "circle",
+  in_progress: "circle-dot",
+  review: "eye",
+  done: "circle-check",
+  cancelled: "circle-slash",
+};
+
+export const TASK_STATUS_COLORS: Record<TaskStatus, string> = {
+  todo: "var(--text-muted)",
+  in_progress: "var(--color-blue)",
+  review: "var(--color-purple)",
+  done: "var(--color-green)",
+  cancelled: "var(--text-faint)",
+};
+
+/** Local marks of a task: a draft, a task that wants attention, a blocked one. Not statuses. */
+export const TASK_FLAGS = ["draft", "attention", "blocked"] as const;
+export type TaskFlag = (typeof TASK_FLAGS)[number];
+
+export const TASK_FLAG_LABELS: Record<TaskFlag, string> = {
+  draft: "Черновик",
+  attention: "Требует внимания",
+  blocked: "Заблокирована",
+};
+
+export const TASK_FLAG_ICONS: Record<TaskFlag, string> = {
+  draft: "pencil-line",
+  attention: "circle-alert",
+  blocked: "octagon-x",
+};
+
+export const TASK_FLAG_COLORS: Record<TaskFlag, string> = {
+  draft: "var(--text-muted)",
+  attention: "var(--color-orange)",
+  blocked: "var(--color-red)",
+};
+
+/** A task note of a stream. */
+export interface StreamTask {
+  /** Vault path of the task note — the task's identity. */
+  path: string;
+  /** `title`, falling back to the note's basename. */
+  title: string;
+  status: TaskStatus;
+  /** `estimate`: story points. */
+  estimate?: number;
+  /** Raw linkpath of the `assignee` link (a person of the project). */
+  assignee?: string;
+  /** Vault path of the person note `assignee` resolves to. Filled by the repository. */
+  assigneePath: string | null;
+  /** Raw linkpaths of `depends_on` (tasks of the same stream). */
+  dependsOn: string[];
+  /** Vault paths `depends_on` resolves to among the stream's tasks. Filled by the repository. */
+  dependsOnPaths: string[];
+  /** `depends_on` entries that resolve to no task of the stream — kept on rewrite. */
+  danglingDependsOn: string[];
+  flags: TaskFlag[];
+  /** `local_only`: never sent to the tracker. */
+  localOnly: boolean;
+  /** `created`, `YYYY-MM-DD HH:mm` (or a bare day), for a stable order. */
+  created: string;
+  /** `tracker_id`: the tracker's stable id — present only on a tracker's task. */
+  trackerId?: string;
+  /** `tracker_key` (`PAY-123`), shown on the card. */
+  trackerKey?: string;
+  /** `tracker_url`: the task in the tracker. */
+  trackerUrl?: string;
+  /** `tracker_status`: the tracker's own status name, for the tooltip. */
+  trackerStatus?: string;
+}
+
+function asTrimmedString(value: unknown): string | undefined {
+  if (typeof value === "number") return String(value);
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function isTaskStatus(value: unknown): value is TaskStatus {
+  return typeof value === "string" && (TASK_STATUSES as readonly string[]).includes(value);
+}
+
+/** `flags` as a list (a scalar is one flag); unknown and repeated entries dropped, in canonical order. */
+export function parseTaskFlags(value: unknown): TaskFlag[] {
+  const items = Array.isArray(value) ? value : [value];
+  const raw = new Set(items.map((item) => asTrimmedString(item)?.toLowerCase()));
+  return TASK_FLAGS.filter((flag) => raw.has(flag));
+}
+
+/** `true` for a YAML truthy `local_only` (`true`, `yes`, `1`). */
+function asFlag(value: unknown): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value !== 0;
+  return typeof value === "string" && /^(true|yes|1)$/i.test(value.trim());
+}
+
+/** Parses a task note (`type: task`); `null` for anything else. Links are resolved by the repository. */
+export function parseTaskFrontmatter(
+  fm: RawFrontmatter | undefined,
+  path: string,
+  basename: string,
+): StreamTask | null {
+  if (!fm || fm.type !== "task") return null;
+  const estimate = asNumber(fm.estimate);
+  const assignee = asTrimmedString(fm.assignee);
+  const created = asTrimmedString(fm.created) ?? asIsoDate(fm.created) ?? "";
+  return {
+    path,
+    title: asTrimmedString(fm.title) ?? basename,
+    status: isTaskStatus(fm.status) ? fm.status : "todo",
+    estimate: estimate !== undefined && estimate >= 0 ? estimate : undefined,
+    assignee: assignee === undefined ? undefined : linkpathOf(assignee) || undefined,
+    assigneePath: null,
+    dependsOn: parseDependsOn(fm.depends_on),
+    dependsOnPaths: [],
+    danglingDependsOn: [],
+    flags: parseTaskFlags(fm.flags),
+    localOnly: asFlag(fm.local_only),
+    created,
+    trackerId: asTrimmedString(fm.tracker_id),
+    trackerKey: asTrimmedString(fm.tracker_key),
+    trackerUrl: asTrimmedString(fm.tracker_url),
+    trackerStatus: asTrimmedString(fm.tracker_status),
+  };
+}
+
+/** Serializes a new local task note: flat frontmatter and an empty description heading. */
+export function serializeTaskNote(
+  title: string,
+  streamLink: string,
+  created: string,
+  flags: readonly TaskFlag[],
+): string {
+  return [
+    "---",
+    "type: task",
+    `stream: ${JSON.stringify(streamLink)}`,
+    `title: ${JSON.stringify(title)}`,
+    "status: todo",
+    ...(flags.length > 0 ? ["flags:", ...flags.map((flag) => `  - ${flag}`)] : []),
+    `created: ${created}`,
+    "---",
+    "",
+    "## Описание",
+    "",
+  ].join("\n");
+}
+
+/** `true` while the tracker owns the task's status and assignee. */
+export function isTrackerTask(task: StreamTask): boolean {
+  return task.trackerId !== undefined;
+}
+
+/** Story points as shown on a card: `3`, `0.5`, `1,5` is never written back. */
+export function formatEstimate(estimate: number): string {
+  return Number.isInteger(estimate) ? String(estimate) : String(Math.round(estimate * 100) / 100);
+}
+
+/** A `depends_on` link between two tasks of a stream: `to` waits for `from`. */
+export interface TaskLink {
+  from: string;
+  to: string;
+}
+
+/** Where the tasks stand on the board: columns are abstract time slots, left to right. */
+export interface TaskPlacement {
+  /** The tasks of each slot, in order; a slot may be empty (a task pinned further right). */
+  columns: StreamTask[][];
+  /** Each task's slot. */
+  slotOf: Map<string, number>;
+  /** Every link between two tasks of the stream. */
+  links: TaskLink[];
+  /** The links the board breaks: the waiting task stands in the predecessor's slot or left of it. */
+  conflicts: TaskLink[];
+}
+
+/** The key of a link in sets: `from` and `to` joined by a newline (no path holds one). */
+export function taskLinkKey(link: TaskLink): string {
+  return `${link.from}\n${link.to}`;
+}
+
+/**
+ * Where a task was put by hand on the tasks screen: its `slot` (column) when it was
+ * dragged into one, and its `rank` — the order key within whatever column it stands in
+ * — once the order of its column was set by a drop.
+ */
+export interface TaskPosition {
+  slot?: number;
+  rank?: number;
+}
+
+/**
+ * Places the tasks into slots (columns) — abstract steps of time, left to right. A
+ * task **pinned** to a slot (`pinned`, dragged there by hand) stands exactly there;
+ * any other one stands one slot right of the farthest of its predecessors — the first
+ * slot when it waits for nothing — so it follows them when they move. A pinned task
+ * may thus stand where its dependencies do not allow it: such links are reported as
+ * `conflicts`, drawn, not repaired. Within a slot the tasks with a `rank` (ordered by
+ * hand) come first, by rank; the rest follow the mean row of their predecessors (fewer
+ * crossings), then `created`, then the title. A cycle (only
+ * a hand edit makes one) does not hang the placement: its unpinned tasks go after
+ * everything else, and its links come out as conflicts.
+ */
+export function placeTasks(
+  tasks: readonly StreamTask[],
+  positions: ReadonlyMap<string, TaskPosition> = new Map(),
+): TaskPlacement {
+  const byPath = new Map(tasks.map((task) => [task.path, task]));
+  const preds = (task: StreamTask): StreamTask[] =>
+    task.dependsOnPaths
+      .map((path) => byPath.get(path))
+      .filter((pred): pred is StreamTask => pred !== undefined && pred !== task);
+  const pin = (task: StreamTask): number | undefined => {
+    const slot = positions.get(task.path)?.slot;
+    return slot !== undefined && Number.isInteger(slot) && slot >= 0 ? slot : undefined;
+  };
+
+  // Kahn's order: a task is placed once all its predecessors are.
+  const slotOf = new Map<string, number>();
+  const indegree = new Map(tasks.map((task) => [task.path, preds(task).length]));
+  const successors = new Map<string, StreamTask[]>();
+  for (const task of tasks) {
+    for (const pred of preds(task)) {
+      const list = successors.get(pred.path) ?? [];
+      list.push(task);
+      successors.set(pred.path, list);
+    }
+  }
+  const queue = tasks.filter((task) => indegree.get(task.path) === 0);
+  for (let i = 0; i < queue.length; i++) {
+    const task = queue[i];
+    const after = Math.max(-1, ...preds(task).map((pred) => slotOf.get(pred.path) ?? -1));
+    slotOf.set(task.path, pin(task) ?? after + 1);
+    for (const next of successors.get(task.path) ?? []) {
+      const left = (indegree.get(next.path) ?? 0) - 1;
+      indegree.set(next.path, left);
+      if (left === 0) queue.push(next);
+    }
+  }
+  const deepest = Math.max(-1, ...slotOf.values());
+  for (const task of tasks) {
+    if (!slotOf.has(task.path)) slotOf.set(task.path, pin(task) ?? deepest + 1);
+  }
+
+  const links: TaskLink[] = tasks.flatMap((task) =>
+    preds(task).map((pred) => ({ from: pred.path, to: task.path })),
+  );
+  const conflicts = links.filter(
+    (link) => (slotOf.get(link.to) ?? 0) <= (slotOf.get(link.from) ?? 0),
+  );
+
+  const columns: StreamTask[][] = [];
+  for (const task of tasks) {
+    const index = slotOf.get(task.path) ?? 0;
+    while (columns.length <= index) columns.push([]);
+    columns[index].push(task);
+  }
+  const byCreated = (a: StreamTask, b: StreamTask): number =>
+    a.created.localeCompare(b.created) || a.title.localeCompare(b.title);
+  const row = new Map<string, number>();
+  for (const column of columns) {
+    const weight = (task: StreamTask): number => {
+      const rows = preds(task)
+        .map((pred) => row.get(pred.path))
+        .filter((value): value is number => value !== undefined);
+      return rows.length === 0 ? Infinity : rows.reduce((a, b) => a + b, 0) / rows.length;
+    };
+    const weights = new Map(column.map((task) => [task.path, weight(task)]));
+    column.sort((a, b) => {
+      const ra = positions.get(a.path)?.rank;
+      const rb = positions.get(b.path)?.rank;
+      if (ra !== undefined || rb !== undefined) {
+        if (ra === undefined) return 1;
+        if (rb === undefined) return -1;
+        if (ra !== rb) return ra - rb;
+      }
+      const wa = weights.get(a.path) ?? Infinity;
+      const wb = weights.get(b.path) ?? Infinity;
+      if (wa !== wb) return wa === Infinity ? 1 : wb === Infinity ? -1 : wa - wb;
+      return byCreated(a, b);
+    });
+    column.forEach((task, index) => row.set(task.path, index));
+  }
+  return { columns, slotOf, links, conflicts };
+}
+
+/**
+ * The conflicts moving the task at `path` to `slot` (pinning it there) would add to
+ * those the board already has — what a drag shows before the drop. Unpinned tasks
+ * after it follow it, so they add nothing; a pinned one they cannot pass does.
+ */
+export function newConflictsAt(
+  tasks: readonly StreamTask[],
+  positions: ReadonlyMap<string, TaskPosition>,
+  path: string,
+  slot: number,
+): TaskLink[] {
+  const before = new Set(placeTasks(tasks, positions).conflicts.map(taskLinkKey));
+  const next = new Map(positions);
+  next.set(path, { ...next.get(path), slot });
+  return placeTasks(tasks, next).conflicts.filter((link) => !before.has(taskLinkKey(link)));
+}
+
+/**
+ * The positions after a drop of the task at `path` into `slot` at `order` — the paths
+ * of that column top to bottom, the dropped task among them: the column's tasks get
+ * ranks in that order, and the dropped one is pinned to the slot when it changed
+ * columns (`move`; a reorder within its column leaves it following its dependencies).
+ * Entries of tasks no longer in the stream are dropped, so the stored map does not
+ * grow with deleted tasks.
+ */
+export function dropPositions(
+  tasks: readonly StreamTask[],
+  positions: ReadonlyMap<string, TaskPosition>,
+  drop: { path: string; slot: number; order: readonly string[]; move: boolean },
+): Record<string, TaskPosition> {
+  const next = new Map(positions);
+  drop.order.forEach((path, rank) => next.set(path, { ...next.get(path), rank }));
+  if (drop.move) next.set(drop.path, { ...next.get(drop.path), slot: drop.slot });
+  return prunePositions(tasks, next);
+}
+
+/** The positions of the tasks still in the stream, empty ones left out. */
+export function prunePositions(
+  tasks: readonly StreamTask[],
+  positions: ReadonlyMap<string, TaskPosition>,
+): Record<string, TaskPosition> {
+  const out: Record<string, TaskPosition> = {};
+  for (const task of tasks) {
+    const position = positions.get(task.path);
+    if (position && (position.slot !== undefined || position.rank !== undefined)) {
+      out[task.path] = { ...position };
+    }
+  }
+  return out;
+}
+
+function sanitizePosition(raw: unknown): TaskPosition | null {
+  const index = (value: unknown): number | undefined =>
+    typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
+  // An earlier shape stored the bare slot.
+  if (typeof raw === "number") {
+    const slot = index(raw);
+    return slot === undefined ? null : { slot };
+  }
+  if (!raw || typeof raw !== "object") return null;
+  const slot = index((raw as TaskPosition).slot);
+  const rank = index((raw as TaskPosition).rank);
+  if (slot === undefined && rank === undefined) return null;
+  return { ...(slot !== undefined ? { slot } : {}), ...(rank !== undefined ? { rank } : {}) };
+}
+
+/**
+ * The stored positions of the tasks screens (`taskSlots` in `data.json`: stream path →
+ * task path → {@link TaskPosition}), coerced from the raw blob.
+ */
+export function sanitizeTaskSlots(raw: unknown): Record<string, Record<string, TaskPosition>> {
+  const out: Record<string, Record<string, TaskPosition>> = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [stream, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!value || typeof value !== "object") continue;
+    const positions: Record<string, TaskPosition> = {};
+    for (const [task, item] of Object.entries(value as Record<string, unknown>)) {
+      const position = sanitizePosition(item);
+      if (position) positions[task] = position;
+    }
+    if (Object.keys(positions).length > 0) out[stream] = positions;
+  }
+  return out;
+}
+
+/**
+ * Re-keys the stored positions after a vault rename of `from` to `to` — a note (a task
+ * or a stream) or a folder holding them (a stream's folder moves its `Tasks/` too).
+ * Returns `true` when anything moved.
+ */
+export function remapTaskSlots(
+  slots: Record<string, Record<string, TaskPosition>>,
+  from: string,
+  to: string,
+): boolean {
+  const move = (path: string): string =>
+    path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path;
+  let changed = false;
+  for (const stream of Object.keys(slots)) {
+    const inner = slots[stream];
+    const next: Record<string, TaskPosition> = {};
+    for (const [task, position] of Object.entries(inner)) {
+      const moved = move(task);
+      if (moved !== task) changed = true;
+      next[moved] = position;
+    }
+    const target = move(stream);
+    if (target !== stream) {
+      changed = true;
+      delete slots[stream];
+    }
+    slots[target] = next;
+  }
+  return changed;
+}
+
+/**
+ * The tasks `from` may become a predecessor of: any other task of the stream that does
+ * not already wait for it and that `from` does not (transitively) wait for — a link to
+ * one of those would close a cycle.
+ */
+export function taskDependencyTargets(from: string, tasks: readonly StreamTask[]): Set<string> {
+  const byPath = new Map(tasks.map((task) => [task.path, task]));
+  // Everything `from` waits for, directly or through others.
+  const upstream = new Set<string>();
+  const stack = [from];
+  while (stack.length > 0) {
+    const path = stack.pop() as string;
+    for (const pred of byPath.get(path)?.dependsOnPaths ?? []) {
+      if (!upstream.has(pred)) {
+        upstream.add(pred);
+        stack.push(pred);
+      }
+    }
+  }
+  const targets = new Set<string>();
+  for (const task of tasks) {
+    if (task.path === from || upstream.has(task.path)) continue;
+    if (task.dependsOnPaths.includes(from)) continue;
+    targets.add(task.path);
+  }
+  return targets;
+}

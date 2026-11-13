@@ -300,7 +300,7 @@ export function linkpathOf(value: string): string {
  * non-empty string is skipped and duplicates are dropped, so a hand-edited list
  * degrades gracefully. A missing field reads as "no dependencies".
  */
-function parseDependsOn(value: unknown): string[] {
+export function parseDependsOn(value: unknown): string[] {
   const items = Array.isArray(value) ? value : value === undefined || value === null ? [] : [value];
   const names: string[] = [];
   for (const item of items) {

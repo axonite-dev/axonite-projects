@@ -67,6 +67,7 @@ import { INTEGRATIONS } from "@/integrations";
 import { projectGanttIcon } from "@/ganttIcon";
 import { projectIconId } from "@/projectIcon";
 import { openProjectReportTab, PROJECT_REPORT_ICON } from "@/ProjectReportView";
+import { openStreamTasksTab, STREAM_TASKS_ICON } from "@/StreamTasksView";
 import {
   EntityCreateError,
   ProjectsRepository,
@@ -4667,6 +4668,14 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         .setIcon("file-text")
         .onClick(() => this.openStream(row.path)),
     );
+    if (this.repository.canHaveTasks(row.path)) {
+      menu.addItem((item) =>
+        item
+          .setTitle("Задачи")
+          .setIcon(STREAM_TASKS_ICON)
+          .onClick(() => void openStreamTasksTab(this.app.workspace, row.path)),
+      );
+    }
     menu.addItem((item) =>
       item
         .setTitle("Переименовать")

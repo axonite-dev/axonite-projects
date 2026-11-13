@@ -54,6 +54,13 @@ import {
 } from "@/ProjectStreamsView";
 import { PROJECT_REPORT_VIEW_TYPE, ProjectReportView } from "@/ProjectReportView";
 import { openProjectGanttTab, PROJECT_GANTT_VIEW_TYPE, ProjectGanttView } from "@/ProjectGanttView";
+import {
+  openStreamTasksTab,
+  STREAM_TASKS_VIEW_TYPE,
+  StreamTasksView,
+  TaskSlotStore,
+} from "@/StreamTasksView";
+import { remapTaskSlots, sanitizeTaskSlots, TaskPosition } from "@/tasks";
 import { openProjectsMenuPopup } from "@/ProjectsMenuPopup";
 import { cloneStreamsViewState, LogPeriod, StreamsViewState } from "@/streamsView";
 import {
@@ -117,6 +124,8 @@ interface PersistedData {
   openProjectTabs: string[];
   /** The last synced on-call shifts per scheduler schedule (`dutyCacheKey`). */
   dutyCache: Record<string, DutyCacheEntry>;
+  /** Slots the tasks were dragged to on the tasks screens: stream path → task path → slot. */
+  taskSlots?: Record<string, Record<string, TaskPosition>>;
 }
 
 /** Each integration's stored settings over its defaults, so a new integration starts unset. */
@@ -200,6 +209,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
   private ganttViews: Record<string, GanttViewState> = {};
   /** Projects whose streams tab is open — persisted so a restart re-creates them. */
   private openProjectTabs: string[] = [];
+  /** Slots of the tasks dragged on the tasks screens (see `TaskSlotStore`). */
+  private taskSlots: Record<string, Record<string, TaskPosition>> = {};
   /** Set in `onunload`: the tab teardown it triggers must not erase the saved list. */
   private unloading = false;
   /** Coalesces the rapid saves of live filtering into one `data.json` write. */
@@ -378,6 +389,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
         (file, priority) => void this.changeStreamPriority(file, priority),
         (file, kind) => void this.changeStreamKind(file, kind),
         (file) => void this.openGanttForStream(file),
+        (file) => void openStreamTasksTab(this.app.workspace, file.path),
       ),
     );
 
@@ -493,6 +505,36 @@ export default class AxoniteProjectsPlugin extends Plugin {
             this.openSprintCapacity(projectFolder, teamPath, sprintPath),
         ),
     );
+    // Экран задач стрима — центральная вкладка, по одной на стрим; вход из панели
+    // стрима, из меню строки на Гантте и командой.
+    this.registerView(
+      STREAM_TASKS_VIEW_TYPE,
+      (leaf) =>
+        new StreamTasksView(
+          leaf,
+          this.repository,
+          registerHost,
+          (projectFolder) =>
+            this.promptNewPersonIn(projectFolder).then((person) => person?.path ?? null),
+          this.taskSlotStore,
+        ),
+    );
+    // A task's slot is kept by its path: a renamed task, stream or folder takes it along.
+    this.registerEvent(
+      this.app.vault.on("rename", (file, oldPath) => {
+        if (remapTaskSlots(this.taskSlots, oldPath, file.path)) this.persistStreamViews();
+      }),
+    );
+    this.addCommand({
+      id: "open-stream-tasks",
+      name: "Открыть задачи стрима",
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file || !this.repository.canHaveTasks(file.path)) return false;
+        if (!checking) void openStreamTasksTab(this.app.workspace, file.path);
+        return true;
+      },
+    });
     // Вкладки проектов, открытые в прошлой сессии, восстанавливаются сами: Obsidian
     // хранит листы боковой панели в своём `workspace.json`, но вкладки плагина
     // переживают перезапуск не всегда (лист исчезает, если при восстановлении тип
@@ -585,6 +627,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       this.ganttViews = sanitizeStoredGanttViews(data.ganttViews);
       this.openProjectTabs = sanitizeOpenProjectTabs(data.openProjectTabs);
       this.dutyCache = sanitizeDutyCache(data.dutyCache);
+      this.taskSlots = sanitizeTaskSlots(data.taskSlots);
       // Sanitizing drops fields the current schema no longer has (`sortBy`/`sortDir`
       // of the removed date column, say). Rewrite the file when that actually changed
       // something, so stale keys go away instead of lingering until the next toolbar
@@ -617,6 +660,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       ganttViews: this.ganttViews,
       openProjectTabs: this.openProjectTabs,
       dutyCache: this.dutyCache,
+      taskSlots: this.taskSlots,
     };
     await this.saveData(data);
   }
@@ -644,6 +688,18 @@ export default class AxoniteProjectsPlugin extends Plugin {
       },
       save: (project, period) => {
         this.reportPeriods[project] = { ...period };
+        this.persistStreamViews();
+      },
+    };
+  }
+
+  /** Backs the tasks screens' {@link TaskSlotStore} with the `data.json` map. */
+  private get taskSlotStore(): TaskSlotStore {
+    return {
+      load: (stream) => ({ ...(this.taskSlots[stream] ?? {}) }),
+      save: (stream, slots) => {
+        if (Object.keys(slots).length === 0) delete this.taskSlots[stream];
+        else this.taskSlots[stream] = { ...slots };
         this.persistStreamViews();
       },
     };

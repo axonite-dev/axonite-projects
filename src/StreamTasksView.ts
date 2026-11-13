@@ -1,0 +1,1428 @@
+import {
+  ItemView,
+  Menu,
+  Notice,
+  setIcon,
+  setTooltip,
+  TFolder,
+  ViewStateResult,
+  Workspace,
+  WorkspaceLeaf,
+} from "obsidian";
+import { asNumber, Project, Stream } from "@/model";
+import { EntityCreateError, ProjectsRepository, RootFolderMissingError } from "@/repository";
+import { StreamsRefreshTarget } from "@/StreamsWidget";
+import {
+  formatEstimate,
+  isTrackerTask,
+  newConflictsAt,
+  placeTasks,
+  dropPositions,
+  prunePositions,
+  StreamTask,
+  TASK_FLAG_COLORS,
+  TASK_FLAG_ICONS,
+  TASK_FLAG_LABELS,
+  TASK_FLAGS,
+  TASK_STATUS_COLORS,
+  TASK_STATUS_ICONS,
+  TASK_STATUS_LABELS,
+  TASK_STATUSES,
+  TaskFlag,
+  TaskStatus,
+  taskDependencyTargets,
+  TaskLink,
+  taskLinkKey,
+  TaskPlacement,
+  TaskPosition,
+} from "@/tasks";
+
+/** View type of a stream's tasks screen — also the `data-type` its leaf carries. */
+export const STREAM_TASKS_VIEW_TYPE = "axonite-stream-tasks";
+
+/** Icon of the tasks screen (tab, the stream panel's button, the Gantt's menu item). */
+export const STREAM_TASKS_ICON = "list-todo";
+
+/** Persisted leaf state of a tasks screen: the stream note's vault path. */
+interface StreamTasksViewState {
+  stream: string;
+}
+
+function readStream(raw: unknown): string {
+  if (raw && typeof raw === "object" && typeof (raw as StreamTasksViewState).stream === "string") {
+    return (raw as StreamTasksViewState).stream;
+  }
+  return "";
+}
+
+/** Gap (px) between a card's edge and its link port. */
+const PORT_GAP = 3;
+/** Diameter (px) of a link port — keep in step with `.axonite-projects-task-port` in `styles.css`. */
+const PORT_SIZE = 14;
+/** Distance (px) from the pointer within which a target's port shows up during a link drag. */
+const PORT_NEAR = 64;
+/** Distance (px) from the pointer within which the dragged arrow snaps to a target's port. */
+const PORT_SNAP = 20;
+/** Distance (px) from the scroll area's edge at which a link drag scrolls it. */
+const AUTOSCROLL_EDGE = 28;
+
+/** An inline field open on the screen; kept across redraws so a vault change does not drop it. */
+type TaskEdit =
+  | { kind: "draft"; value: string }
+  | { kind: "title"; path: string; value: string }
+  | { kind: "estimate"; path: string; value: string };
+
+/**
+ * Persistence port for the slots the tasks were dragged to by hand, per stream (stream
+ * path → task path → slot). The plugin backs it with `data.json`: positions are kept
+ * out of the task notes, so a drag does not touch the notes or git.
+ */
+export interface TaskSlotStore {
+  load(stream: string): Record<string, TaskPosition>;
+  save(stream: string, slots: Record<string, TaskPosition>): void;
+}
+
+/** A cubic curve from a predecessor's right edge to a dependent's left edge, as an SVG path. */
+function curvePath(x1: number, y1: number, x2: number, y2: number): string {
+  const reach = x2 > x1 ? Math.max(24, (x2 - x1) / 2) : 60 + Math.abs(y2 - y1) / 4;
+  return `M${x1},${y1} C${x1 + reach},${y1} ${x2 - reach},${y2} ${x2},${y2}`;
+}
+
+/**
+ * A top-level stream's **tasks screen** (Задача 18): the stream's task notes as cards
+ * in columns — abstract time slots, left to right (see `placeTasks`): a task stands
+ * right after what it waits for unless it was dragged to a slot by the grip at its left
+ * edge, and a link the slots break is drawn red, its waiting card marked ⚠. The
+ * `depends_on` links are arrows between the cards. Tasks are sketched in place — an empty card with a
+ * title field, `draft` by default — and their fields are edited on the card: the title
+ * and the estimate inline, the status, the assignee and the flags from menus. Links are
+ * drawn the way the Gantt draws them: a port at a card's right edge is pulled onto
+ * another card, which snaps; a target that would close a cycle turns the arrow red; an
+ * arrow's context menu drops it.
+ *
+ * A main-area leaf, one per stream (see {@link openStreamTasksTab}). It reads the vault
+ * on every redraw — the plugin's refresh registry redraws it on any change under the
+ * root folder — and keeps nothing of its own but the open inline field.
+ */
+export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
+  private streamPath = "";
+  private opened = false;
+  private stream: Stream | null = null;
+  private project: Project | null = null;
+  private tasks: StreamTask[] = [];
+  private edit: TaskEdit | null = null;
+  /** Set while the DOM is being rebuilt: a field leaving the page then is no blur. */
+  private rebuilding = false;
+  /** A link drag is running: redraws wait for it ({@link pendingRefresh}). */
+  private dragging = false;
+  private pendingRefresh = false;
+  private scrollEl: HTMLElement | null = null;
+  private boardEl: HTMLElement | null = null;
+  private linksEl: SVGSVGElement | null = null;
+  private cardEls = new Map<string, HTMLElement>();
+  private links: TaskLink[] = [];
+  /** Where the tasks were put by hand (see {@link TaskSlotStore}). */
+  private positions = new Map<string, TaskPosition>();
+  private placement: TaskPlacement | null = null;
+  /** Keys of the links the slots break (`taskLinkKey`). */
+  private conflictKeys = new Set<string>();
+  private resizeObserver: ResizeObserver | null = null;
+
+  constructor(
+    leaf: WorkspaceLeaf,
+    private readonly repository: ProjectsRepository,
+    /** Joins the plugin's refresh registry; returns the un-registration. */
+    private readonly registerHost: (host: StreamsRefreshTarget) => () => void,
+    /** «Новый сотрудник…»: the person prompt for the project; resolves to the new person's path. */
+    private readonly promptNewPerson: (projectFolder: string) => Promise<string | null>,
+    private readonly slotStore: TaskSlotStore,
+  ) {
+    super(leaf);
+    this.navigation = false;
+  }
+
+  /** The stream note this screen shows — the identity {@link openStreamTasksTab} matches on. */
+  get streamNotePath(): string {
+    return this.streamPath;
+  }
+
+  getViewType(): string {
+    return STREAM_TASKS_VIEW_TYPE;
+  }
+
+  getDisplayText(): string {
+    const title = this.stream?.title ?? this.streamPath.split("/").pop()?.replace(/\.md$/, "");
+    return title ? `Задачи: ${title}` : "Задачи стрима";
+  }
+
+  getIcon(): string {
+    return STREAM_TASKS_ICON;
+  }
+
+  getState(): Record<string, unknown> {
+    return { stream: this.streamPath };
+  }
+
+  async setState(state: unknown, result: ViewStateResult): Promise<void> {
+    const stream = readStream(state);
+    if (stream !== this.streamPath) {
+      this.streamPath = stream;
+      this.edit = null;
+      this.render();
+    }
+    await super.setState(state, result);
+  }
+
+  protected async onOpen(): Promise<void> {
+    this.opened = true;
+    this.register(this.registerHost(this));
+    // A renamed stream (its note, or the folder holding it) keeps its screen.
+    this.registerEvent(
+      this.app.vault.on("rename", (file, oldPath) => {
+        let next: string | null = null;
+        if (oldPath === this.streamPath) next = file.path;
+        else if (file instanceof TFolder && this.streamPath.startsWith(`${oldPath}/`)) {
+          next = file.path + this.streamPath.slice(oldPath.length);
+        }
+        if (next === null) return;
+        this.streamPath = next;
+        this.app.workspace.requestSaveLayout();
+      }),
+    );
+    this.render();
+  }
+
+  protected async onClose(): Promise<void> {
+    this.opened = false;
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+  }
+
+  refresh(): void {
+    if (this.dragging) {
+      this.pendingRefresh = true;
+      return;
+    }
+    this.render();
+  }
+
+  // --- Reading -----------------------------------------------------------------------
+
+  /** Reads the stream, its project and its tasks; `false` when the stream is gone. */
+  private loadStream(): boolean {
+    this.stream = null;
+    this.project = null;
+    this.tasks = [];
+    const { projects } = this.repository.buildTree();
+    for (const project of projects) {
+      const stream = project.streams.find((candidate) => candidate.path === this.streamPath);
+      if (stream) {
+        this.stream = stream;
+        this.project = project;
+        break;
+      }
+    }
+    if (!this.stream || !this.project) return false;
+    const persons = new Set(this.project.persons.map((person) => person.path));
+    this.tasks = this.repository.listStreamTasks(this.streamPath, persons);
+    return true;
+  }
+
+  /** `true` when the task was dragged into its slot (it no longer follows its dependencies). */
+  private isPinned(path: string): boolean {
+    return this.positions.get(path)?.slot !== undefined;
+  }
+
+  private taskTitle(path: string): string {
+    return this.tasks.find((task) => task.path === path)?.title ?? path;
+  }
+
+  private personTitle(path: string | null): string | null {
+    if (path === null) return null;
+    return this.project?.persons.find((person) => person.path === path)?.title ?? null;
+  }
+
+  // --- Drawing -----------------------------------------------------------------------
+
+  private render(): void {
+    if (!this.opened) return;
+    const scrollLeft = this.scrollEl?.scrollLeft ?? 0;
+    const scrollTop = this.scrollEl?.scrollTop ?? 0;
+    this.rebuilding = true;
+    try {
+      this.build();
+    } finally {
+      this.rebuilding = false;
+    }
+    if (this.scrollEl) {
+      this.scrollEl.scrollLeft = scrollLeft;
+      this.scrollEl.scrollTop = scrollTop;
+    }
+    this.layoutLinks();
+    this.focusEdit();
+    (this.leaf as unknown as { updateHeader?: () => void }).updateHeader?.();
+  }
+
+  private build(): void {
+    const root = this.contentEl;
+    root.empty();
+    root.addClass("axonite-projects-tasks");
+    this.cardEls.clear();
+    this.scrollEl = null;
+    this.boardEl = null;
+    this.linksEl = null;
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+
+    let found: boolean;
+    try {
+      found = this.streamPath.length > 0 && this.loadStream();
+    } catch (error) {
+      const message =
+        error instanceof RootFolderMissingError
+          ? `${error.message} Укажите её в настройках.`
+          : "Не удалось прочитать стрим. Подробности в консоли.";
+      if (!(error instanceof RootFolderMissingError)) {
+        console.error("Axonite Projects: не удалось прочитать задачи", error);
+      }
+      root.createDiv({ cls: "axonite-projects-tasks-empty", text: message });
+      return;
+    }
+    if (!found || !this.stream) {
+      root.createDiv({ cls: "axonite-projects-tasks-empty", text: "Стрим не найден." });
+      return;
+    }
+    this.renderHeader(root, this.stream);
+    if (!this.repository.canHaveTasks(this.streamPath)) {
+      root.createDiv({
+        cls: "axonite-projects-tasks-empty",
+        text: "Задачи есть только у стримов верхнего уровня.",
+      });
+      return;
+    }
+
+    const scroll = root.createDiv({ cls: "axonite-projects-tasks-scroll" });
+    this.scrollEl = scroll;
+    const board = scroll.createDiv({ cls: "axonite-projects-tasks-board" });
+    this.boardEl = board;
+
+    this.positions = new Map(Object.entries(this.slotStore.load(this.streamPath)));
+    const placement = placeTasks(this.tasks, this.positions);
+    this.placement = placement;
+    this.conflictKeys = new Set(placement.conflicts.map(taskLinkKey));
+    const columns = placement.columns.length > 0 ? placement.columns : [[]];
+    columns.forEach((column, index) => {
+      const columnEl = this.createColumn(board, index);
+      for (const task of column) this.renderCard(columnEl, task);
+      if (index === 0) this.renderDraftSlot(columnEl);
+    });
+
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.classList.add("axonite-projects-tasks-links");
+    const defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
+    const marker = document.createElementNS("http://www.w3.org/2000/svg", "marker");
+    marker.id = this.markerId();
+    marker.setAttribute("viewBox", "0 0 8 8");
+    marker.setAttribute("refX", "7");
+    marker.setAttribute("refY", "4");
+    marker.setAttribute("markerWidth", "7");
+    marker.setAttribute("markerHeight", "7");
+    marker.setAttribute("markerUnits", "userSpaceOnUse");
+    marker.setAttribute("orient", "auto");
+    const head = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    head.setAttribute("d", "M0,0.5 L7.5,4 L0,7.5 Z");
+    marker.appendChild(head);
+    defs.appendChild(marker);
+    svg.appendChild(defs);
+    board.appendChild(svg);
+    this.linksEl = svg;
+
+    this.links = placement.links;
+    this.resizeObserver = new ResizeObserver(() => {
+      if (!this.dragging) this.layoutLinks();
+    });
+    this.resizeObserver.observe(board);
+  }
+
+  /** A slot's column; the cards go into the returned body. */
+  private createColumn(board: HTMLElement, index: number): HTMLElement {
+    const column = board.createDiv({ cls: "axonite-projects-tasks-column" });
+    column.dataset.slot = String(index);
+    return column.createDiv({ cls: "axonite-projects-tasks-column-body" });
+  }
+
+  private renderHeader(root: HTMLElement, stream: Stream): void {
+    const header = root.createDiv({ cls: "axonite-projects-tasks-header" });
+    const title = header.createEl("button", {
+      cls: "axonite-projects-tasks-title clickable-icon",
+    });
+    title.type = "button";
+    const icon = title.createSpan({ cls: "axonite-projects-tasks-title-icon" });
+    setIcon(icon, STREAM_TASKS_ICON);
+    title.createSpan({ text: stream.title });
+    setTooltip(title, "Открыть заметку стрима");
+    title.addEventListener("click", () => this.openNote(this.streamPath));
+
+    const live = this.tasks.filter((task) => task.status !== "cancelled");
+    const points = live.reduce((sum, task) => sum + (task.estimate ?? 0), 0);
+    const done = live
+      .filter((task) => task.status === "done")
+      .reduce((sum, task) => sum + (task.estimate ?? 0), 0);
+    const summary = [`Задач: ${live.length}`];
+    if (points > 0) summary.push(`${formatEstimate(done)} из ${formatEstimate(points)} SP готово`);
+    header.createSpan({ cls: "axonite-projects-tasks-summary", text: summary.join(" · ") });
+
+    const add = header.createEl("button", { cls: "axonite-projects-tasks-add clickable-icon" });
+    add.type = "button";
+    setIcon(add, "plus");
+    setTooltip(add, "Добавить задачу");
+    add.addEventListener("click", () => this.openDraft());
+  }
+
+  /** The first column's tail: the draft card while one is open, else the «Задача» ghost. */
+  private renderDraftSlot(column: HTMLElement): void {
+    if (this.repository.canHaveTasks(this.streamPath) && this.edit?.kind === "draft") {
+      const card = column.createDiv({ cls: "axonite-projects-task-card is-draft is-sketch" });
+      const input = this.titleField(card, "draft", "Название задачи", {
+        enter: () => void this.commitDraft(input),
+        escape: () => this.closeEdit(),
+      });
+      input.value = this.edit.value;
+      input.addEventListener("input", () => {
+        if (this.edit?.kind === "draft") this.edit.value = input.value;
+      });
+      input.addEventListener("blur", () => {
+        if (this.rebuilding || this.edit?.kind !== "draft") return;
+        if (input.value.trim().length > 0) void this.commitDraft(input, true);
+        else this.closeEdit();
+      });
+      return;
+    }
+    const ghost = column.createEl("button", { cls: "axonite-projects-task-ghost" });
+    ghost.type = "button";
+    setIcon(ghost.createSpan({ cls: "axonite-projects-task-ghost-icon" }), "plus");
+    ghost.createSpan({ text: "Задача" });
+    ghost.addEventListener("click", () => this.openDraft());
+  }
+
+  /**
+   * A task's title field with the «Enter» / «Esc» keys drawn inside it at the right; the
+   * keys do on a click what they do when pressed (a press on them keeps the focus, so
+   * the field does not blur first).
+   */
+  private titleField(
+    parent: HTMLElement,
+    kind: "draft" | "title",
+    placeholder: string,
+    on: { enter: () => void; escape: () => void },
+  ): HTMLInputElement {
+    const field = parent.createDiv({ cls: "axonite-projects-task-field" });
+    const input = field.createEl("input", {
+      cls: "axonite-projects-task-input",
+      attr: { type: "text", placeholder, "data-edit": kind },
+    });
+    const keys = field.createDiv({ cls: "axonite-projects-task-keys" });
+    const key = (label: string, tooltip: string, action: () => void): void => {
+      const el = keys.createEl("kbd", { cls: "axonite-projects-task-key-hint", text: label });
+      setTooltip(el, tooltip);
+      el.addEventListener("mousedown", (event) => event.preventDefault());
+      el.addEventListener("click", (event) => {
+        event.preventDefault();
+        action();
+      });
+    };
+    key("↵", kind === "draft" ? "Enter — добавить и продолжить" : "Enter — сохранить", on.enter);
+    key("Esc", "Esc — отменить", on.escape);
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.isComposing) {
+        event.preventDefault();
+        on.enter();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        on.escape();
+      }
+    });
+    return input;
+  }
+
+  private renderCard(column: HTMLElement, task: StreamTask): void {
+    const card = column.createDiv({ cls: "axonite-projects-task-card" });
+    card.dataset.path = task.path;
+    card.addClass(`is-status-${task.status}`);
+    for (const flag of task.flags) card.addClass(`is-${flag}`);
+    card.style.setProperty("--axonite-task-status-color", TASK_STATUS_COLORS[task.status]);
+    this.cardEls.set(task.path, card);
+
+    const grip = card.createDiv({ cls: "axonite-projects-task-grip" });
+    setIcon(grip, "grip-vertical");
+    setTooltip(
+      grip,
+      this.isPinned(task.path)
+        ? "Перетащите в другую колонку · стоит здесь вручную"
+        : "Перетащите в другую колонку",
+      { delay: 600 },
+    );
+    if (this.isPinned(task.path)) grip.addClass("is-pinned");
+    grip.addEventListener("pointerdown", (event) => this.beginMoveDrag(event, task));
+
+    const head = card.createDiv({ cls: "axonite-projects-task-head" });
+    if (task.trackerKey) {
+      const key = head.createEl("a", {
+        cls: "axonite-projects-task-key",
+        text: task.trackerKey,
+        href: task.trackerUrl ?? "#",
+      });
+      if (!task.trackerUrl) key.addEventListener("click", (event) => event.preventDefault());
+    }
+    if (this.edit?.kind === "title" && this.edit.path === task.path) {
+      const edit = this.edit;
+      const input = this.titleField(head, "title", "", {
+        enter: () => void this.commitTitle(task, input.value),
+        escape: () => this.closeEdit(),
+      });
+      input.value = edit.value;
+      input.addEventListener("input", () => (edit.value = input.value));
+      input.addEventListener("blur", () => {
+        if (!this.rebuilding && this.edit === edit) void this.commitTitle(task, input.value);
+      });
+    } else {
+      const title = head.createDiv({ cls: "axonite-projects-task-title", text: task.title });
+      setTooltip(title, "Переименовать", { delay: 600 });
+      title.addEventListener("click", () =>
+        this.beginEdit({ kind: "title", path: task.path, value: task.title }),
+      );
+    }
+    const open = head.createEl("button", { cls: "axonite-projects-task-open clickable-icon" });
+    open.type = "button";
+    setIcon(open, "file-text");
+    setTooltip(open, "Открыть заметку");
+    open.addEventListener("click", () => this.openNote(task.path));
+
+    const meta = card.createDiv({ cls: "axonite-projects-task-meta" });
+    this.renderStatusChip(meta, task);
+    this.renderEstimateChip(meta, task);
+    this.renderAssigneeChip(meta, task);
+    const broken = (this.placement?.conflicts ?? []).filter((link) => link.to === task.path);
+    if (broken.length > 0) {
+      card.addClass("is-conflict");
+      const warn = meta.createSpan({ cls: "axonite-projects-task-conflict" });
+      setIcon(warn, "triangle-alert");
+      setTooltip(
+        warn,
+        [
+          "Зависимость нарушена — стоит не правее того, чего ждёт:",
+          ...broken.map((link) => `ждёт «${this.taskTitle(link.from)}»`),
+        ].join("\n"),
+      );
+    }
+    const flags = meta.createEl("button", { cls: "axonite-projects-task-flags" });
+    flags.type = "button";
+    const shown: TaskFlag[] = task.flags.length > 0 ? task.flags : [];
+    for (const flag of shown) {
+      const icon = flags.createSpan({ cls: "axonite-projects-task-flag" });
+      setIcon(icon, TASK_FLAG_ICONS[flag]);
+      icon.style.color = TASK_FLAG_COLORS[flag];
+    }
+    if (task.localOnly)
+      setIcon(flags.createSpan({ cls: "axonite-projects-task-flag" }), "cloud-off");
+    if (shown.length === 0 && !task.localOnly) {
+      flags.addClass("is-empty");
+      setIcon(flags.createSpan({ cls: "axonite-projects-task-flag" }), "flag");
+    }
+    setTooltip(
+      flags,
+      [
+        ...shown.map((flag) => TASK_FLAG_LABELS[flag]),
+        ...(task.localOnly ? ["Не отправлять в трекер"] : []),
+      ].join(", ") || "Флаги",
+    );
+    flags.addEventListener("click", (event) => {
+      const menu = new Menu();
+      menu.setUseNativeMenu(false);
+      this.fillFlagsMenu(menu, task);
+      menu.showAtMouseEvent(event);
+    });
+
+    const port = card.createDiv({ cls: "axonite-projects-task-port is-out" });
+    setIcon(port, "plus");
+    setTooltip(port, "Потяните на задачу, которая ждёт эту", { delay: 600 });
+    port.addEventListener("pointerdown", (event) => this.beginLinkDrag(event, port, task));
+
+    card.addEventListener("dblclick", (event) => {
+      if ((event.target as HTMLElement).closest("button, input, a, .axonite-projects-task-grip"))
+        return;
+      this.openNote(task.path);
+    });
+    card.addEventListener("contextmenu", (event) => {
+      if ((event.target as HTMLElement).closest("input")) return;
+      event.preventDefault();
+      this.openCardMenu(event, task);
+    });
+    card.addEventListener("pointerenter", () => this.highlightLinks(task.path, true));
+    card.addEventListener("pointerleave", () => this.highlightLinks(task.path, false));
+  }
+
+  private renderStatusChip(meta: HTMLElement, task: StreamTask): void {
+    const chip = meta.createEl("button", { cls: "axonite-projects-task-chip is-status" });
+    chip.type = "button";
+    const icon = chip.createSpan({ cls: "axonite-projects-task-chip-icon" });
+    setIcon(icon, TASK_STATUS_ICONS[task.status]);
+    icon.style.color = TASK_STATUS_COLORS[task.status];
+    chip.createSpan({ text: TASK_STATUS_LABELS[task.status] });
+    const tracker = isTrackerTask(task);
+    if (tracker) chip.addClass("is-locked");
+    setTooltip(
+      chip,
+      tracker
+        ? `Статусом владеет трекер${task.trackerStatus ? `: ${task.trackerStatus}` : ""}`
+        : "Статус",
+    );
+    chip.addEventListener("click", (event) => {
+      if (tracker) return;
+      const menu = new Menu();
+      menu.setUseNativeMenu(false);
+      this.fillStatusMenu(menu, task);
+      menu.showAtMouseEvent(event);
+    });
+  }
+
+  private renderEstimateChip(meta: HTMLElement, task: StreamTask): void {
+    if (this.edit?.kind === "estimate" && this.edit.path === task.path) {
+      const edit = this.edit;
+      const input = meta.createEl("input", {
+        cls: "axonite-projects-task-input is-estimate",
+        attr: { type: "text", inputmode: "decimal", placeholder: "SP", "data-edit": "estimate" },
+      });
+      input.value = edit.value;
+      input.addEventListener("input", () => (edit.value = input.value));
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && !event.isComposing) {
+          event.preventDefault();
+          void this.commitEstimate(task, input.value);
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          this.closeEdit();
+        }
+      });
+      input.addEventListener("blur", () => {
+        if (!this.rebuilding && this.edit === edit) void this.commitEstimate(task, input.value);
+      });
+      return;
+    }
+    const chip = meta.createEl("button", { cls: "axonite-projects-task-chip is-estimate" });
+    chip.type = "button";
+    if (task.estimate === undefined) {
+      chip.addClass("is-unset");
+      chip.setText("? SP");
+    } else {
+      chip.setText(`${formatEstimate(task.estimate)} SP`);
+    }
+    setTooltip(chip, "Оценка в story points");
+    chip.addEventListener("click", () =>
+      this.beginEdit({
+        kind: "estimate",
+        path: task.path,
+        value: task.estimate === undefined ? "" : formatEstimate(task.estimate),
+      }),
+    );
+  }
+
+  private renderAssigneeChip(meta: HTMLElement, task: StreamTask): void {
+    const chip = meta.createEl("button", { cls: "axonite-projects-task-chip is-assignee" });
+    chip.type = "button";
+    const name = this.personTitle(task.assigneePath) ?? task.assignee ?? null;
+    setIcon(chip.createSpan({ cls: "axonite-projects-task-chip-icon" }), "user");
+    if (name === null) chip.addClass("is-unset");
+    else chip.createSpan({ cls: "axonite-projects-task-chip-text", text: name });
+    const tracker = isTrackerTask(task);
+    if (tracker) chip.addClass("is-locked");
+    setTooltip(
+      chip,
+      tracker
+        ? "Исполнителем владеет трекер"
+        : name === null
+          ? "Исполнитель"
+          : `Исполнитель: ${name}`,
+    );
+    chip.addEventListener("click", (event) => {
+      if (tracker) return;
+      const menu = new Menu();
+      menu.setUseNativeMenu(false);
+      this.fillAssigneeMenu(menu, task);
+      menu.showAtMouseEvent(event);
+    });
+  }
+
+  // --- Menus -------------------------------------------------------------------------
+
+  private openCardMenu(event: MouseEvent, task: StreamTask): void {
+    const menu = new Menu();
+    menu.setUseNativeMenu(false);
+    menu.addItem((item) =>
+      item
+        .setTitle("Открыть заметку")
+        .setIcon("file-text")
+        .onClick(() => this.openNote(task.path)),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("Переименовать")
+        .setIcon("pencil")
+        .onClick(() => this.beginEdit({ kind: "title", path: task.path, value: task.title })),
+    );
+    menu.addSeparator();
+    const tracker = isTrackerTask(task);
+    menu.addItem((item) => {
+      item.setTitle("Статус").setIcon(TASK_STATUS_ICONS[task.status]).setDisabled(tracker);
+      if (tracker) return;
+      const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
+      submenu.setUseNativeMenu(false);
+      this.fillStatusMenu(submenu, task);
+    });
+    menu.addItem((item) =>
+      item
+        .setTitle("Оценка")
+        .setIcon("hash")
+        .onClick(() =>
+          this.beginEdit({
+            kind: "estimate",
+            path: task.path,
+            value: task.estimate === undefined ? "" : formatEstimate(task.estimate),
+          }),
+        ),
+    );
+    menu.addItem((item) => {
+      item.setTitle("Исполнитель").setIcon("user").setDisabled(tracker);
+      if (tracker) return;
+      const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
+      submenu.setUseNativeMenu(false);
+      this.fillAssigneeMenu(submenu, task);
+    });
+    if (this.isPinned(task.path)) {
+      menu.addItem((item) =>
+        item
+          .setTitle("Вернуть на место по зависимостям")
+          .setIcon("undo-2")
+          .onClick(() => this.unpin(task.path)),
+      );
+    }
+    menu.addSeparator();
+    this.fillFlagsMenu(menu, task);
+    menu.addSeparator();
+    menu.addItem((item) =>
+      item
+        .setTitle("Удалить задачу")
+        .setIcon("trash-2")
+        .setWarning(true)
+        .onClick(() => void this.run(() => this.repository.deleteTask(task, this.tasks))),
+    );
+    menu.showAtMouseEvent(event);
+  }
+
+  private fillStatusMenu(menu: Menu, task: StreamTask): void {
+    for (const status of TASK_STATUSES) {
+      menu.addItem((item) => {
+        item
+          .setTitle(TASK_STATUS_LABELS[status])
+          .setIcon(TASK_STATUS_ICONS[status])
+          .setChecked(status === task.status)
+          .onClick(() => {
+            if (status !== task.status) void this.setStatus(task, status);
+          });
+      });
+    }
+  }
+
+  private fillAssigneeMenu(menu: Menu, task: StreamTask): void {
+    const persons = this.project?.persons ?? [];
+    for (const person of persons) {
+      menu.addItem((item) =>
+        item
+          .setTitle(person.title)
+          .setIcon("user")
+          .setChecked(person.path === task.assigneePath)
+          .onClick(() => {
+            if (person.path !== task.assigneePath) {
+              void this.run(() => this.repository.setTaskAssignee(task.path, person.path));
+            }
+          }),
+      );
+    }
+    if (task.assignee !== undefined) {
+      menu.addItem((item) =>
+        item
+          .setTitle("Без исполнителя")
+          .setIcon("user-x")
+          .onClick(() => void this.run(() => this.repository.setTaskAssignee(task.path, null))),
+      );
+    }
+    if (persons.length > 0) menu.addSeparator();
+    menu.addItem((item) =>
+      item
+        .setTitle("Новый сотрудник…")
+        .setIcon("user-plus")
+        .onClick(() => {
+          const project = this.project;
+          if (!project) return;
+          void this.promptNewPerson(project.folder).then((path) => {
+            if (path !== null) {
+              void this.run(() => this.repository.setTaskAssignee(task.path, path));
+            }
+          });
+        }),
+    );
+  }
+
+  private fillFlagsMenu(menu: Menu, task: StreamTask): void {
+    for (const flag of TASK_FLAGS) {
+      const on = task.flags.includes(flag);
+      menu.addItem((item) =>
+        item
+          .setTitle(TASK_FLAG_LABELS[flag])
+          .setIcon(TASK_FLAG_ICONS[flag])
+          .setChecked(on)
+          .onClick(() => {
+            const next = TASK_FLAGS.filter((f) => (f === flag ? !on : task.flags.includes(f)));
+            void this.run(() => this.repository.setTaskFlags(task.path, next));
+          }),
+      );
+    }
+    menu.addItem((item) =>
+      item
+        .setTitle("Не отправлять в трекер")
+        .setIcon("cloud-off")
+        .setChecked(task.localOnly)
+        .onClick(
+          () => void this.run(() => this.repository.setTaskLocalOnly(task.path, !task.localOnly)),
+        ),
+    );
+  }
+
+  // --- Writes ------------------------------------------------------------------------
+
+  /** Runs a write, reporting a failure as a notice; the vault change redraws the screen. */
+  private async run(write: () => Promise<unknown>): Promise<boolean> {
+    try {
+      await write();
+      return true;
+    } catch (error) {
+      if (error instanceof EntityCreateError) {
+        new Notice(`Axonite Projects: ${error.message}`);
+      } else {
+        console.error("Axonite Projects: не удалось изменить задачу", error);
+        new Notice("Axonite Projects: не удалось изменить задачу. Подробности в консоли.");
+      }
+      return false;
+    }
+  }
+
+  private async setStatus(task: StreamTask, status: TaskStatus): Promise<void> {
+    await this.run(() => this.repository.setTaskStatus(task.path, status));
+  }
+
+  private openDraft(): void {
+    if (this.edit?.kind === "draft") {
+      this.focusEdit();
+      return;
+    }
+    this.beginEdit({ kind: "draft", value: "" });
+  }
+
+  private beginEdit(edit: TaskEdit): void {
+    this.edit = edit;
+    this.render();
+  }
+
+  private closeEdit(): void {
+    this.edit = null;
+    this.render();
+  }
+
+  /** Focuses the open inline field after a redraw, the caret at its end. */
+  private focusEdit(): void {
+    if (!this.edit) return;
+    const input = this.contentEl.querySelector<HTMLInputElement>(
+      `input[data-edit="${this.edit.kind}"]`,
+    );
+    if (!input) return;
+    input.focus();
+    const end = input.value.length;
+    input.setSelectionRange(end, end);
+    if (this.edit.kind === "draft") input.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  /**
+   * Creates a task from the draft field. The field is emptied at once so the next
+   * title can be typed while the note is written; `close` (a blur) ends the sketching.
+   */
+  private async commitDraft(input: HTMLInputElement, close = false): Promise<void> {
+    const title = input.value.trim();
+    if (title.length === 0) {
+      if (close) this.closeEdit();
+      return;
+    }
+    input.value = "";
+    if (this.edit?.kind === "draft") this.edit.value = "";
+    if (close) this.edit = null;
+    const ok = await this.run(() => this.repository.createTask(this.streamPath, title));
+    if (!ok && this.edit?.kind === "draft" && this.edit.value === "") {
+      this.edit.value = title;
+      this.render();
+    }
+  }
+
+  private async commitTitle(task: StreamTask, value: string): Promise<void> {
+    const title = value.trim();
+    this.edit = null;
+    if (title.length === 0 || title === task.title) {
+      this.render();
+      return;
+    }
+    this.render();
+    await this.run(() => this.repository.renameTask(task, title, this.tasks));
+  }
+
+  private async commitEstimate(task: StreamTask, value: string): Promise<void> {
+    const text = value.trim();
+    const estimate = text.length === 0 ? null : asNumber(text);
+    if (estimate === undefined || (estimate !== null && estimate < 0)) {
+      new Notice("Axonite Projects: оценка — неотрицательное число story points.");
+      return;
+    }
+    this.edit = null;
+    this.render();
+    if (estimate === (task.estimate ?? null)) return;
+    await this.run(() => this.repository.setTaskEstimate(task.path, estimate));
+  }
+
+  private openNote(path: string): void {
+    void this.app.workspace.openLinkText(path, this.streamPath, "tab");
+  }
+
+  // --- Links -------------------------------------------------------------------------
+
+  private markerId(): string {
+    return `axonite-tasks-arrow-${(this.leaf as unknown as { id?: string }).id ?? "leaf"}`;
+  }
+
+  /** A card's box relative to the board (which scrolls with its cards). */
+  private cardBox(card: HTMLElement): { left: number; right: number; mid: number } {
+    const board = this.boardEl as HTMLElement;
+    const origin = board.getBoundingClientRect();
+    const rect = card.getBoundingClientRect();
+    return {
+      left: rect.left - origin.left,
+      right: rect.right - origin.left,
+      mid: rect.top - origin.top + rect.height / 2,
+    };
+  }
+
+  private createArrow(): SVGPathElement {
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("marker-end", `url(#${this.markerId()})`);
+    return path;
+  }
+
+  /** (Re)draws the arrows from the cards' current boxes, each with a wider hit twin for its menu. */
+  private layoutLinks(): void {
+    const svg = this.linksEl;
+    const board = this.boardEl;
+    if (!svg || !board) return;
+    svg.setAttribute("width", String(board.scrollWidth));
+    svg.setAttribute("height", String(board.scrollHeight));
+    for (const old of Array.from(
+      svg.querySelectorAll("path.axonite-projects-task-link, path.axonite-projects-task-link-hit"),
+    )) {
+      old.remove();
+    }
+    const byPath = new Map(this.tasks.map((task) => [task.path, task]));
+    for (const link of this.links) {
+      const fromEl = this.cardEls.get(link.from);
+      const toEl = this.cardEls.get(link.to);
+      if (!fromEl || !toEl) continue;
+      const from = this.cardBox(fromEl);
+      const to = this.cardBox(toEl);
+      const d = curvePath(from.right, from.mid, to.left - 1, to.mid);
+      const path = this.createArrow();
+      path.classList.add("axonite-projects-task-link");
+      const pred = byPath.get(link.from);
+      if (pred && (pred.status === "done" || pred.status === "cancelled")) {
+        path.classList.add("is-done");
+      }
+      if (this.conflictKeys.has(taskLinkKey(link))) path.classList.add("is-violated");
+      path.dataset.from = link.from;
+      path.dataset.to = link.to;
+      path.setAttribute("d", d);
+      svg.appendChild(path);
+      const hit = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      hit.classList.add("axonite-projects-task-link-hit");
+      hit.setAttribute("d", d);
+      hit.addEventListener("pointerenter", () => path.classList.add("is-highlighted"));
+      hit.addEventListener("pointerleave", () => path.classList.remove("is-highlighted"));
+      hit.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        this.openLinkMenu(event, link);
+      });
+      svg.appendChild(hit);
+    }
+  }
+
+  private highlightLinks(path: string, on: boolean): void {
+    const svg = this.linksEl;
+    if (!svg || this.dragging) return;
+    for (const line of Array.from(svg.querySelectorAll("path.axonite-projects-task-link"))) {
+      const el = line as SVGPathElement;
+      if (el.dataset.from === path || el.dataset.to === path) {
+        el.classList.toggle("is-highlighted", on);
+      }
+    }
+  }
+
+  private openLinkMenu(event: MouseEvent, link: TaskLink): void {
+    const menu = new Menu();
+    menu.setUseNativeMenu(false);
+    menu.addItem((item) =>
+      item
+        .setTitle("Удалить связь")
+        .setIcon("unlink")
+        .onClick(() => {
+          const target = this.tasks.find((task) => task.path === link.to);
+          if (!target) return;
+          void this.run(() =>
+            this.repository.setTaskDependencies(
+              target,
+              target.dependsOnPaths.filter((path) => path !== link.from),
+            ),
+          );
+        }),
+    );
+    menu.showAtMouseEvent(event);
+  }
+
+  /** Lets the task at `path` follow its dependencies again (its order in a column is kept). */
+  private unpin(path: string): void {
+    const next = new Map(this.positions);
+    const { rank } = next.get(path) ?? {};
+    next.set(path, rank === undefined ? {} : { rank });
+    this.slotStore.save(this.streamPath, prunePositions(this.tasks, next));
+    this.render();
+  }
+
+  /** What a drop of `task` into a slot would break, in words — the drop target's note. */
+  private describeConflicts(task: StreamTask, conflicts: readonly TaskLink[]): string[] {
+    return conflicts
+      .slice(0, 3)
+      .map((link) =>
+        link.to === task.path
+          ? `Ждёт «${this.taskTitle(link.from)}»`
+          : link.from === task.path
+            ? `«${this.taskTitle(link.to)}» ждёт её`
+            : `«${this.taskTitle(link.to)}» ждёт «${this.taskTitle(link.from)}»`,
+      );
+  }
+
+  /**
+   * Moves a task by its grip — to another slot, or to another place in its own: the
+   * card follows the pointer as a ghost, and a placeholder of its size stands exactly
+   * where it would land — in the slot under the pointer, between the cards it falls
+   * between. When the dependencies do not allow the task in that slot
+   * (`newConflictsAt`) the placeholder turns red and says what breaks. A spare empty
+   * slot waits right of the last one. The drop orders the slot's cards as shown and,
+   * when the task changed slots, pins it there whatever the dependencies say: the
+   * conflict is then drawn on the board, not refused. Escape cancels; the board
+   * scrolls at its edges.
+   */
+  private beginMoveDrag(event: PointerEvent, task: StreamTask): void {
+    if (event.button !== 0) return;
+    const board = this.boardEl;
+    const card = this.cardEls.get(task.path);
+    const placement = this.placement;
+    if (!board || !card || !placement) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.dragging = true;
+    // The pointer is followed on the window, not captured by the grip: the grip's card
+    // is hidden for the drag (the placeholder stands in for it), and a hidden capture
+    // target loses the pointer, so the release would never arrive.
+    const win = board.win;
+
+    const from = placement.slotOf.get(task.path) ?? 0;
+    const startOrder = (placement.columns[from] ?? []).map((item) => item.path);
+    // A spare slot right of the last one, so a task can be moved further out.
+    const spare = this.createColumn(
+      board,
+      board.querySelectorAll(".axonite-projects-tasks-column").length,
+    ).parentElement as HTMLElement;
+    spare.addClass("is-spare");
+    if (this.linksEl) board.appendChild(this.linksEl);
+    const columns = Array.from(
+      board.querySelectorAll<HTMLElement>(":scope > .axonite-projects-tasks-column"),
+    );
+    const bodyOf = (column: HTMLElement): HTMLElement =>
+      column.querySelector<HTMLElement>(":scope > .axonite-projects-tasks-column-body") ?? column;
+
+    const rect = card.getBoundingClientRect();
+    const offset = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    const ghost = card.cloneNode(true) as HTMLElement;
+    ghost.addClass("is-ghost");
+    ghost.style.width = `${rect.width}px`;
+    board.doc.body.appendChild(ghost);
+    // The placeholder takes the card's place at once, so nothing shifts on the press.
+    const placeholder = createDiv({ cls: "axonite-projects-task-placeholder" });
+    placeholder.style.height = `${rect.height}px`;
+    card.before(placeholder);
+    card.addClass("is-moving");
+    board.addClass("is-moving");
+
+    let last = { x: event.clientX, y: event.clientY };
+    let target = from;
+    let autoDx = 0;
+    let autoDy = 0;
+    let raf = 0;
+
+    const update = (): void => {
+      ghost.style.left = `${last.x - offset.x}px`;
+      ghost.style.top = `${last.y - offset.y}px`;
+      let best = target;
+      let bestDist = Infinity;
+      columns.forEach((column, index) => {
+        const box = column.getBoundingClientRect();
+        const dist =
+          last.x < box.left ? box.left - last.x : last.x > box.right ? last.x - box.right : 0;
+        if (dist < bestDist) {
+          best = index;
+          bestDist = dist;
+        }
+      });
+      target = best;
+      // The place in the slot: before the first card whose middle is below the pointer,
+      // else after the last card (the draft field and the «Задача» button stay at the foot).
+      const body = bodyOf(columns[target]);
+      let before: Element | null = null;
+      for (const child of Array.from(body.children)) {
+        if (child === placeholder || child === card) continue;
+        if (child.matches(".is-sketch, .axonite-projects-task-ghost")) {
+          before = child;
+          break;
+        }
+        const box = child.getBoundingClientRect();
+        if (box.top + box.height / 2 > last.y) {
+          before = child;
+          break;
+        }
+      }
+      if (placeholder.parentElement !== body || placeholder.nextElementSibling !== before) {
+        body.insertBefore(placeholder, before);
+      }
+      const conflicts =
+        target === from ? [] : newConflictsAt(this.tasks, this.positions, task.path, target);
+      columns.forEach((column, index) => column.toggleClass("is-drop-target", index === target));
+      placeholder.toggleClass("is-conflict", conflicts.length > 0);
+      placeholder.empty();
+      if (conflicts.length > 0) {
+        placeholder.createDiv({
+          cls: "axonite-projects-tasks-drop-title",
+          text: "Конфликт зависимостей",
+        });
+        for (const line of this.describeConflicts(task, conflicts)) {
+          placeholder.createDiv({ text: line });
+        }
+        if (conflicts.length > 3) {
+          placeholder.createDiv({ text: `и ещё ${conflicts.length - 3}` });
+        }
+      }
+    };
+
+    /** The slot's task paths top to bottom as shown, the moved task where the placeholder is. */
+    const dropOrder = (): string[] => {
+      const body = placeholder.parentElement;
+      if (!body) return [];
+      const order: string[] = [];
+      for (const child of Array.from(body.children)) {
+        if (child === placeholder) order.push(task.path);
+        else if (child !== card && child instanceof HTMLElement && child.dataset.path) {
+          order.push(child.dataset.path);
+        }
+      }
+      return order;
+    };
+
+    const pump = (): void => {
+      const scroll = this.scrollEl;
+      if (!scroll || (autoDx === 0 && autoDy === 0)) {
+        raf = 0;
+        return;
+      }
+      scroll.scrollTop += autoDy;
+      scroll.scrollLeft += autoDx;
+      update();
+      raf = requestAnimationFrame(pump);
+    };
+    const onMove = (move: PointerEvent): void => {
+      if (move.pointerId !== event.pointerId) return;
+      last = { x: move.clientX, y: move.clientY };
+      update();
+      const scroll = this.scrollEl;
+      if (!scroll) return;
+      const box = scroll.getBoundingClientRect();
+      autoDy =
+        last.y < box.top + AUTOSCROLL_EDGE ? -8 : last.y > box.bottom - AUTOSCROLL_EDGE ? 8 : 0;
+      autoDx =
+        last.x < box.left + AUTOSCROLL_EDGE ? -8 : last.x > box.right - AUTOSCROLL_EDGE ? 8 : 0;
+      if ((autoDx !== 0 || autoDy !== 0) && raf === 0) raf = requestAnimationFrame(pump);
+    };
+    let finished = false;
+    const finish = (): void => {
+      if (finished) return;
+      finished = true;
+      win.removeEventListener("pointermove", onMove, true);
+      win.removeEventListener("pointerup", onUp, true);
+      win.removeEventListener("pointercancel", onCancel, true);
+      win.removeEventListener("keydown", onKey, true);
+      if (raf) cancelAnimationFrame(raf);
+      ghost.remove();
+      board.removeClass("is-moving");
+      this.dragging = false;
+      this.pendingRefresh = false;
+    };
+    const onUp = (up: PointerEvent): void => {
+      if (up.pointerId !== event.pointerId) return;
+      let order: string[] = [];
+      try {
+        order = dropOrder();
+      } finally {
+        finish();
+      }
+      try {
+        const moved = target !== from;
+        if (moved || order.join("\n") !== startOrder.join("\n")) {
+          this.slotStore.save(
+            this.streamPath,
+            dropPositions(this.tasks, this.positions, {
+              path: task.path,
+              slot: target,
+              order,
+              move: moved,
+            }),
+          );
+        }
+      } finally {
+        this.render();
+      }
+    };
+    const onCancel = (): void => {
+      finish();
+      this.render();
+    };
+    const onKey = (key: KeyboardEvent): void => {
+      if (key.key !== "Escape") return;
+      key.preventDefault();
+      onCancel();
+    };
+
+    update();
+    win.addEventListener("pointermove", onMove, true);
+    win.addEventListener("pointerup", onUp, true);
+    win.addEventListener("pointercancel", onCancel, true);
+    win.addEventListener("keydown", onKey, true);
+  }
+
+  /**
+   * Draws a link by hand, as on the Gantt: the port at a card's right edge is pulled
+   * out and the arrow follows the pointer; every card this task may become a
+   * predecessor of (see `taskDependencyTargets`) grows a port at its left edge as the
+   * pointer nears, and within {@link PORT_SNAP} — or anywhere over the card — the arrow
+   * snaps to it. Releasing while snapped writes the link into the **target's**
+   * `depends_on` (it is the one that waits); over a card the rules refuse (a cycle, an
+   * existing link) the arrow turns red. Escape cancels; the board scrolls at its edges.
+   */
+  private beginLinkDrag(event: PointerEvent, port: HTMLElement, task: StreamTask): void {
+    if (event.button !== 0) return;
+    const svg = this.linksEl;
+    const board = this.boardEl;
+    const fromEl = this.cardEls.get(task.path);
+    if (!svg || !board || !fromEl) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.dragging = true;
+    board.addClass("is-linking");
+    fromEl.addClass("is-link-source");
+    port.addClass("is-dragging");
+    port.setPointerCapture(event.pointerId);
+
+    const from = this.cardBox(fromEl);
+    const allowed = taskDependencyTargets(task.path, this.tasks);
+    const targets: { path: string; port: HTMLElement; card: HTMLElement; x: number; y: number }[] =
+      [];
+    for (const path of allowed) {
+      const card = this.cardEls.get(path);
+      if (!card) continue;
+      const inPort = card.createDiv({ cls: "axonite-projects-task-port is-in" });
+      const box = this.cardBox(card);
+      targets.push({
+        path,
+        port: inPort,
+        card,
+        x: box.left - PORT_GAP - PORT_SIZE / 2,
+        y: box.mid,
+      });
+    }
+    const arrow = this.createArrow();
+    arrow.classList.add("axonite-projects-task-link", "is-drafting");
+    svg.appendChild(arrow);
+
+    let snapped: (typeof targets)[number] | null = null;
+    let last = { x: event.clientX, y: event.clientY };
+    let autoDx = 0;
+    let autoDy = 0;
+    let raf = 0;
+
+    const update = (): void => {
+      const origin = board.getBoundingClientRect();
+      const px = last.x - origin.left;
+      const py = last.y - origin.top;
+      let best: (typeof targets)[number] | null = null;
+      let bestDist = Infinity;
+      for (const target of targets) {
+        const dist = Math.hypot(target.x - px, target.y - py);
+        target.port.toggleClass("is-near", dist < PORT_NEAR);
+        const box = target.card.getBoundingClientRect();
+        const over =
+          last.x >= box.left && last.x <= box.right && last.y >= box.top && last.y <= box.bottom;
+        if (over && bestDist > 0) {
+          best = target;
+          bestDist = 0;
+        } else if (dist < PORT_SNAP && dist < bestDist) {
+          best = target;
+          bestDist = dist;
+        }
+      }
+      if (snapped !== best) {
+        snapped?.port.removeClass("is-snapped");
+        snapped?.card.removeClass("is-link-target");
+        best?.port.addClass("is-snapped");
+        best?.card.addClass("is-link-target");
+        snapped = best;
+      }
+      arrow.classList.toggle("is-snapped", snapped !== null);
+      const hovered = document
+        .elementFromPoint(last.x, last.y)
+        ?.closest<HTMLElement>(".axonite-projects-task-card")?.dataset.path;
+      arrow.classList.toggle(
+        "is-refused",
+        snapped === null && hovered !== undefined && hovered !== task.path && !allowed.has(hovered),
+      );
+      const d = snapped
+        ? curvePath(from.right, from.mid, snapped.x - PORT_SIZE / 2 - 1, snapped.y)
+        : curvePath(from.right, from.mid, px, py);
+      arrow.setAttribute("d", d);
+    };
+
+    const pump = (): void => {
+      const scroll = this.scrollEl;
+      if (!scroll || (autoDx === 0 && autoDy === 0)) {
+        raf = 0;
+        return;
+      }
+      scroll.scrollTop += autoDy;
+      scroll.scrollLeft += autoDx;
+      update();
+      raf = requestAnimationFrame(pump);
+    };
+    const trackEdges = (x: number, y: number): void => {
+      const scroll = this.scrollEl;
+      if (!scroll) return;
+      const rect = scroll.getBoundingClientRect();
+      autoDy = y < rect.top + AUTOSCROLL_EDGE ? -8 : y > rect.bottom - AUTOSCROLL_EDGE ? 8 : 0;
+      autoDx = x < rect.left + AUTOSCROLL_EDGE ? -8 : x > rect.right - AUTOSCROLL_EDGE ? 8 : 0;
+      if ((autoDx !== 0 || autoDy !== 0) && raf === 0) raf = requestAnimationFrame(pump);
+    };
+
+    const onMove = (move: PointerEvent): void => {
+      last = { x: move.clientX, y: move.clientY };
+      update();
+      trackEdges(move.clientX, move.clientY);
+    };
+    const finish = (): void => {
+      port.removeEventListener("pointermove", onMove);
+      port.removeEventListener("pointerup", onUp);
+      port.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKey, true);
+      if (raf) cancelAnimationFrame(raf);
+      if (port.hasPointerCapture(event.pointerId)) port.releasePointerCapture(event.pointerId);
+      port.removeClass("is-dragging");
+      board.removeClass("is-linking");
+      fromEl.removeClass("is-link-source");
+      snapped?.card.removeClass("is-link-target");
+      arrow.classList.remove("is-refused");
+      for (const target of targets) target.port.remove();
+      this.dragging = false;
+    };
+    const flush = (): void => {
+      if (!this.pendingRefresh) return;
+      this.pendingRefresh = false;
+      this.render();
+    };
+    const onUp = (): void => {
+      const picked = snapped;
+      finish();
+      const target = picked
+        ? this.tasks.find((candidate) => candidate.path === picked.path)
+        : undefined;
+      if (!target) {
+        arrow.remove();
+        flush();
+        return;
+      }
+      // The snapped arrow stays as a stand-in until the vault change redraws the board.
+      void this.run(() =>
+        this.repository.setTaskDependencies(target, [...target.dependsOnPaths, task.path]),
+      ).then((ok) => {
+        if (!ok) arrow.remove();
+        flush();
+      });
+    };
+    const onCancel = (): void => {
+      snapped = null;
+      finish();
+      arrow.remove();
+      flush();
+    };
+    const onKey = (key: KeyboardEvent): void => {
+      if (key.key !== "Escape") return;
+      key.preventDefault();
+      onCancel();
+    };
+
+    update();
+    port.addEventListener("pointermove", onMove);
+    port.addEventListener("pointerup", onUp);
+    port.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKey, true);
+  }
+}
+
+/**
+ * Opens the tasks screen of the stream note at `streamPath` in the main area, or reveals
+ * the tab it already has (one per stream).
+ */
+export async function openStreamTasksTab(workspace: Workspace, streamPath: string): Promise<void> {
+  const existing = workspace.getLeavesOfType(STREAM_TASKS_VIEW_TYPE).find((leaf) => {
+    const view = leaf.view;
+    if (view instanceof StreamTasksView && view.streamNotePath.length > 0) {
+      return view.streamNotePath === streamPath;
+    }
+    return readStream(leaf.getViewState().state) === streamPath;
+  });
+  if (existing) {
+    await workspace.revealLeaf(existing);
+    return;
+  }
+  const leaf = workspace.getLeaf("tab");
+  await leaf.setViewState({
+    type: STREAM_TASKS_VIEW_TYPE,
+    active: true,
+    state: { stream: streamPath } satisfies StreamTasksViewState,
+  });
+  await workspace.revealLeaf(leaf);
+}

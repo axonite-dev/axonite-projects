@@ -10,6 +10,7 @@ import {
   StreamSection,
 } from "@/model";
 import { projectGanttIcon } from "@/ganttIcon";
+import { STREAM_TASKS_ICON } from "@/StreamTasksView";
 import { ProjectsRepository } from "@/repository";
 import {
   DEFAULT_STREAM_PRIORITY,
@@ -74,6 +75,8 @@ interface StreamPanelData {
   readonly kind: string | null;
   /** Kinds the parent project offers (for the picker dropdown). */
   readonly kinds: KindDef[];
+  /** The stream is a top-level one with a folder of its own — it can have tasks. */
+  readonly hasTasks: boolean;
 }
 
 function computeStreamPanelData(
@@ -90,7 +93,8 @@ function computeStreamPanelData(
   const project = repository.projectNoteForStream(file);
   const kind = readStreamKindFromDoc(doc);
   const kinds = repository.projectKindsForStream(file);
-  return { file, status, priority, project, kind, kinds };
+  const hasTasks = repository.canHaveTasks(file.path);
+  return { file, status, priority, project, kind, kinds, hasTasks };
 }
 
 /** A cheap content signature of a kinds list, for {@link streamPanelDataEqual}. */
@@ -109,6 +113,7 @@ function streamPanelDataEqual(a: StreamPanelData | null, b: StreamPanelData | nu
     a.project?.path === b.project?.path &&
     a.project?.name === b.project?.name &&
     a.kind === b.kind &&
+    a.hasTasks === b.hasTasks &&
     kindsSignature(a.kinds) === kindsSignature(b.kinds)
   );
 }
@@ -141,6 +146,7 @@ export function streamStatusPanelExtension(
   onSelectPriority: (file: TFile, to: StreamPriority) => void,
   onSelectKind: (file: TFile, to: string | null) => void,
   onOpenGantt: (file: TFile) => void,
+  onOpenTasks: (file: TFile) => void,
 ) {
   const panelDataField = StateField.define<StreamPanelData | null>({
     create: (state) => computeStreamPanelData(state, repository),
@@ -155,7 +161,15 @@ export function streamStatusPanelExtension(
     const data = state.field(panelDataField);
     if (!data) return null;
     return (view: EditorView): Panel =>
-      new StreamStatusPanel(view, data, onSelect, onSelectPriority, onSelectKind, onOpenGantt);
+      new StreamStatusPanel(
+        view,
+        data,
+        onSelect,
+        onSelectPriority,
+        onSelectKind,
+        onOpenGantt,
+        onOpenTasks,
+      );
   });
 
   return [panelDataField, panel];
@@ -179,6 +193,8 @@ class StreamStatusPanel implements Panel {
     private readonly onSelectKind: (file: TFile, to: string | null) => void,
     /** Jumps to the project's Gantt page with this stream scrolled to and flashed; the plugin owns the leaves. */
     private readonly onOpenGantt: (file: TFile) => void,
+    /** Opens (or reveals) the stream's tasks screen. */
+    private readonly onOpenTasks: (file: TFile) => void,
   ) {
     this.dom = this.render();
   }
@@ -202,6 +218,23 @@ class StreamStatusPanel implements Panel {
         event.preventDefault();
         event.stopPropagation();
         this.onOpenGantt(this.data.file);
+      });
+    }
+
+    // «Задачи», next to the Gantt jump: icon-only, opens the stream's tasks screen in a
+    // tab of its own (the note stays). Only a top-level stream has tasks.
+    if (this.data.hasTasks) {
+      const tasksButton = panel.createEl("button", { cls: "axonite-projects-gantt-btn" });
+      tasksButton.type = "button";
+      const tasksIcon = tasksButton.createSpan({ cls: "axonite-projects-gantt-btn-icon" });
+      setIcon(tasksIcon, STREAM_TASKS_ICON);
+      setTooltip(tasksButton, "Задачи стрима");
+      tasksButton.setAttribute("aria-label", "Задачи стрима");
+      tasksButton.addEventListener("mousedown", (event) => event.preventDefault());
+      tasksButton.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.onOpenTasks(this.data.file);
       });
     }
 

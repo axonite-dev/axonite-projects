@@ -5,6 +5,7 @@
  * <root>/<PROJECT>/<PROJECT>.md
  * <root>/<PROJECT>/Streams/<YYYY>/<MM>/<STREAM>/<STREAM>.md
  * <root>/<PROJECT>/Streams/<YYYY>/<MM>/<PARENT>/Substreams/<STREAM>.md
+ * <root>/<PROJECT>/Streams/<YYYY>/<MM>/<STREAM>/Tasks/<TASK>.md
  * <root>/<PROJECT>/Teams/<TEAM>/<TEAM>.md
  * <root>/<PROJECT>/Teams/<TEAM>/Sprints/<YYYY>/<SPRINT>.md
  * <root>/<PROJECT>/Persons/<PERSON>/<PERSON>.md
@@ -32,6 +33,14 @@ export type EntityLayout =
       /** Folder name of the parent stream when the note is a substream (third form). */
       parentFolder?: string;
     }
+  | {
+      kind: "task";
+      projectFolder: string;
+      year: string;
+      month: string;
+      /** Folder name of the (top-level) stream the task belongs to. */
+      streamFolder: string;
+    }
   | { kind: "team"; projectFolder: string; teamFolder: string }
   | { kind: "sprint"; projectFolder: string; teamFolder: string; year: string }
   | { kind: "person"; projectFolder: string; personFolder: string }
@@ -45,6 +54,9 @@ const MONTH = /^\d{2}$/;
 
 /** Folder inside a stream's folder that holds the substreams created from the Gantt. */
 export const SUBSTREAMS_DIR = "Substreams";
+
+/** Folder inside a top-level stream's folder that holds its task notes. */
+export const TASKS_DIR = "Tasks";
 
 /** Folder of a project that holds its teams, next to `Streams/`. */
 export const TEAMS_DIR = "Teams";
@@ -113,6 +125,26 @@ export function classifyEntityPath(rootRelativePath: string): EntityLayout {
       month: segments[3],
       streamFolder: segments[6].slice(0, -3),
       parentFolder: segments[4],
+    };
+  }
+
+  // <PROJECT>/Streams/<YYYY>/<MM>/<STREAM>/Tasks/<TASK>.md
+  if (
+    segments.length === 7 &&
+    segments[1] === "Streams" &&
+    YEAR.test(segments[2]) &&
+    MONTH.test(segments[3]) &&
+    segments[4].length > 0 &&
+    segments[5] === TASKS_DIR &&
+    /\.md$/.test(segments[6]) &&
+    segments[6].length > 3
+  ) {
+    return {
+      kind: "task",
+      projectFolder: segments[0],
+      year: segments[2],
+      month: segments[3],
+      streamFolder: segments[4],
     };
   }
 
@@ -265,6 +297,12 @@ export function buildSubstreamPath(
   name: string,
 ): FolderNote {
   const dir = `${root}/${projectFolder}/Streams/${year}/${month}/${parentFolder}/${SUBSTREAMS_DIR}`;
+  return { folder: dir, notePath: `${dir}/${name}.md` };
+}
+
+/** The `Tasks/` folder of the top-level stream whose folder is `streamDir`, and the flat `<name>.md` task note in it. */
+export function buildTaskPath(streamDir: string, name: string): FolderNote {
+  const dir = `${streamDir}/${TASKS_DIR}`;
   return { folder: dir, notePath: `${dir}/${name}.md` };
 }
 
