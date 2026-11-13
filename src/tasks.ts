@@ -560,3 +560,37 @@ export function taskDependencyTargets(from: string, tasks: readonly StreamTask[]
   }
   return targets;
 }
+
+/**
+ * The tasks screens' filter — one for every project and stream, kept in `data.json`:
+ * the statuses whose tasks are hidden. By default the canceled ones.
+ */
+export interface TaskFilter {
+  hiddenStatuses: TaskStatus[];
+}
+
+export const DEFAULT_TASK_FILTER: TaskFilter = { hiddenStatuses: ["canceled"] };
+
+export function cloneTaskFilter(filter: TaskFilter): TaskFilter {
+  return { hiddenStatuses: [...filter.hiddenStatuses] };
+}
+
+/** Whether `filter` hides exactly what the default does. */
+export function isDefaultTaskFilter(filter: TaskFilter): boolean {
+  const hidden = new Set(filter.hiddenStatuses);
+  const preset = DEFAULT_TASK_FILTER.hiddenStatuses;
+  return hidden.size === preset.length && preset.every((status) => hidden.has(status));
+}
+
+/** The tasks `filter` lets through. */
+export function filterTasks(tasks: readonly StreamTask[], filter: TaskFilter): StreamTask[] {
+  const hidden = new Set(filter.hiddenStatuses);
+  return tasks.filter((task) => !hidden.has(task.status));
+}
+
+/** A stored filter, its unknown statuses dropped; the default when there is none. */
+export function sanitizeTaskFilter(raw: unknown): TaskFilter {
+  const hidden = (raw as { hiddenStatuses?: unknown } | null | undefined)?.hiddenStatuses;
+  if (!Array.isArray(hidden)) return cloneTaskFilter(DEFAULT_TASK_FILTER);
+  return { hiddenStatuses: TASK_STATUSES.filter((status) => hidden.includes(status)) };
+}

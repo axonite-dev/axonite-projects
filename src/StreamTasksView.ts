@@ -15,12 +15,14 @@ import { StreamsRefreshTarget } from "@/StreamsWidget";
 import { tintMenuIcon } from "@/menuIcons";
 import { renderIntegrationLogo } from "@/AxoniteProjectsSettingTab";
 import { INTEGRATIONS } from "@/integrations";
+import { TaskFilterButton } from "@/TaskFilterPopup";
 import {
   formatEstimate,
   isTrackerTask,
   cellKey,
   cellsAfterDrop,
   conflictsAt,
+  filterTasks,
   newConflictsAt,
   placeTasks,
   dropPositions,
@@ -40,6 +42,7 @@ import {
   TaskLink,
   taskLinkKey,
   TaskPlacement,
+  TaskFilter,
   TaskPosition,
 } from "@/tasks";
 
@@ -102,6 +105,12 @@ export interface TaskSlotStore {
   save(stream: string, slots: Record<string, TaskPosition>): void;
 }
 
+/** The tasks filter, one for every tasks screen; `set` stores it and redraws them all. */
+export interface TaskFilterStore {
+  get(): TaskFilter;
+  set(filter: TaskFilter): void;
+}
+
 /**
  * What the tasks screen asks of the plugin about the stream's tracker (Задача 19): the
  * state of its last pull, the epic's page, a pull, and the epic menu (link / unlink).
@@ -145,7 +154,10 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   private opened = false;
   private stream: Stream | null = null;
   private project: Project | null = null;
+  /** Every task of the stream — renames, deletes and the stored positions need them all. */
   private tasks: StreamTask[] = [];
+  /** The tasks passing the filter: the ones on the board. */
+  private visible: StreamTask[] = [];
   private edit: TaskEdit | null = null;
   /** Set while the DOM is being rebuilt: a field leaving the page then is no blur. */
   private rebuilding = false;
@@ -179,6 +191,14 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
    */
   private dragConflictKeys: Set<string> | null = null;
 
+  private readonly filterButton = new TaskFilterButton({
+    getFilter: () => this.filterStore.get(),
+    onApply: (filter) => {
+      this.filterButton.close();
+      this.filterStore.set(filter);
+    },
+  });
+
   constructor(
     leaf: WorkspaceLeaf,
     private readonly repository: ProjectsRepository,
@@ -188,6 +208,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     private readonly promptNewPerson: (projectFolder: string) => Promise<string | null>,
     private readonly slotStore: TaskSlotStore,
     private readonly tracker: TaskTrackerPort,
+    private readonly filterStore: TaskFilterStore,
   ) {
     super(leaf);
     this.navigation = false;
@@ -246,6 +267,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
 
   protected async onClose(): Promise<void> {
     this.opened = false;
+    this.filterButton.close();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
   }
@@ -265,6 +287,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.stream = null;
     this.project = null;
     this.tasks = [];
+    this.visible = [];
     const { projects } = this.repository.buildTree();
     for (const project of projects) {
       const stream = project.streams.find((candidate) => candidate.path === this.streamPath);
@@ -277,6 +300,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     if (!this.stream || !this.project) return false;
     const persons = new Set(this.project.persons.map((person) => person.path));
     this.tasks = this.repository.listStreamTasks(this.streamPath, persons);
+    this.visible = filterTasks(this.tasks, this.filterStore.get());
     return true;
   }
 
@@ -359,7 +383,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.boardEl = board;
 
     this.positions = new Map(Object.entries(this.slotStore.load(this.streamPath)));
-    const placement = placeTasks(this.tasks, this.positions);
+    const placement = placeTasks(this.visible, this.positions);
     this.placement = placement;
     this.conflictKeys = new Set(placement.conflicts.map(taskLinkKey));
     // An open draft takes the first free cell from its own down (a task created from it
@@ -453,8 +477,11 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       .reduce((sum, task) => sum + (task.estimate ?? 0), 0);
     const summary = [`Задач: ${live.length}`];
     if (points > 0) summary.push(`${formatEstimate(done)} из ${formatEstimate(points)} SP готово`);
+    const hidden = this.tasks.length - this.visible.length;
+    if (hidden > 0) summary.push(`скрыто фильтром: ${hidden}`);
     header.createSpan({ cls: "axonite-projects-tasks-summary", text: summary.join(" · ") });
     this.renderTrackerState(header, stream);
+    this.filterButton.render(header);
 
     const add = header.createEl("button", { cls: "axonite-projects-tasks-add clickable-icon" });
     add.type = "button";
@@ -1300,13 +1327,13 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       const conflicts =
         targetSlot === fromSlot
           ? []
-          : newConflictsAt(this.tasks, this.positions, task.path, targetSlot);
+          : newConflictsAt(this.visible, this.positions, task.path, targetSlot);
       placeholder.toggleClass("is-conflict", conflicts.length > 0);
       this.dragConflictKeys =
         targetSlot === fromSlot
           ? null
           : new Set(
-              conflictsAt(this.tasks, this.positions, task.path, targetSlot).map(taskLinkKey),
+              conflictsAt(this.visible, this.positions, task.path, targetSlot).map(taskLinkKey),
             );
       // The arrows follow: the moved task's to its floating copy, the rest to the cards
       // in their cells; the cards at both ends of a link the drop would break turn red,

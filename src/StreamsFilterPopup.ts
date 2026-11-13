@@ -199,6 +199,20 @@ export function openStreamsFilterPopup(
   apply.type = "button";
   apply.addEventListener("click", () => handlers.onApply(cloneStreamsFilter(draft)));
 
+  return attachFilterPopup(popup, anchor, handlers.onClose);
+}
+
+/**
+ * Places a filter popup (appended to `<body>`) under its button, flipping and clamping
+ * it to stay on screen, and closes it on an outside click or Escape. Returns `close()`;
+ * `onClose` fires exactly once, however the popup closes. Shared by the streams and
+ * the tasks filters.
+ */
+export function attachFilterPopup(
+  popup: HTMLElement,
+  anchor: HTMLElement,
+  onClose: () => void,
+): () => void {
   // Position under the button, flipping/clamping to stay on screen.
   const rect = anchor.getBoundingClientRect();
   popup.style.top = `${rect.bottom + 4}px`;
@@ -218,7 +232,7 @@ export function openStreamsFilterPopup(
     document.removeEventListener("mousedown", onDocMouseDown, true);
     document.removeEventListener("keydown", onKeyDown, true);
     popup.remove();
-    handlers.onClose();
+    onClose();
   };
   // A click outside the popup (and outside the anchor — the anchor's own click
   // toggles us) dismisses without applying; Escape does the same.

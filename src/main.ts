@@ -60,9 +60,19 @@ import {
   STREAM_TASKS_VIEW_TYPE,
   StreamTasksView,
   TaskSlotStore,
+  TaskFilterStore,
   TaskTrackerPort,
 } from "@/StreamTasksView";
-import { isTrackerTask, remapTaskSlots, sanitizeTaskSlots, TaskPosition } from "@/tasks";
+import {
+  cloneTaskFilter,
+  DEFAULT_TASK_FILTER,
+  isTrackerTask,
+  remapTaskSlots,
+  sanitizeTaskFilter,
+  sanitizeTaskSlots,
+  TaskFilter,
+  TaskPosition,
+} from "@/tasks";
 import {
   baseKey,
   describePersonMatch,
@@ -145,6 +155,8 @@ interface PersistedData {
   dutyCache: Record<string, DutyCacheEntry>;
   /** Slots the tasks were dragged to on the tasks screens: stream path → task path → slot. */
   taskSlots?: Record<string, Record<string, TaskPosition>>;
+  /** The tasks screens' filter, one for every project and stream. */
+  taskFilter?: TaskFilter;
   /** The shared fields of each linked task at its last pull (`trackerTasks.ts`), by `tracker:id`. */
   trackerBases?: Record<string, TrackerBase>;
 }
@@ -232,6 +244,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
   private openProjectTabs: string[] = [];
   /** Slots of the tasks dragged on the tasks screens (see `TaskSlotStore`). */
   private taskSlots: Record<string, Record<string, TaskPosition>> = {};
+  private taskFilter: TaskFilter = cloneTaskFilter(DEFAULT_TASK_FILTER);
   /** The shared fields of the linked tasks at their last pull (see `trackerTasks.ts`). */
   private trackerBases: Record<string, TrackerBase> = {};
   /** Serializes the pulls of the streams' tasks from Jira. */
@@ -580,6 +593,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
             this.promptNewPersonIn(projectFolder).then((person) => person?.path ?? null),
           this.taskSlotStore,
           this.taskTrackerPort,
+          this.taskFilterStore,
         ),
     );
     // A task's slot is kept by its path: a renamed task, stream or folder takes it along.
@@ -691,6 +705,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       this.openProjectTabs = sanitizeOpenProjectTabs(data.openProjectTabs);
       this.dutyCache = sanitizeDutyCache(data.dutyCache);
       this.taskSlots = sanitizeTaskSlots(data.taskSlots);
+      this.taskFilter = sanitizeTaskFilter(data.taskFilter);
       this.trackerBases = sanitizeTrackerBases(data.trackerBases);
       // Sanitizing drops fields the current schema no longer has (`sortBy`/`sortDir`
       // of the removed date column, say). Rewrite the file when that actually changed
@@ -725,6 +740,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       openProjectTabs: this.openProjectTabs,
       dutyCache: this.dutyCache,
       taskSlots: this.taskSlots,
+      taskFilter: this.taskFilter,
       trackerBases: this.trackerBases,
     };
     await this.saveData(data);
@@ -1357,6 +1373,20 @@ export default class AxoniteProjectsPlugin extends Plugin {
   }
 
   // --- Tasks from Jira (Задача 19) -----------------------------------------------------
+
+  /** Backs the tasks screens' shared {@link TaskFilterStore}: a change redraws every one. */
+  private get taskFilterStore(): TaskFilterStore {
+    return {
+      get: () => this.taskFilter,
+      set: (filter) => {
+        this.taskFilter = cloneTaskFilter(filter);
+        void this.savePersisted();
+        for (const leaf of this.app.workspace.getLeavesOfType(STREAM_TASKS_VIEW_TYPE)) {
+          if (leaf.view instanceof StreamTasksView) leaf.view.refresh();
+        }
+      },
+    };
+  }
 
   /** Backs the tasks screens' {@link TaskTrackerPort}. */
   private get taskTrackerPort(): TaskTrackerPort {
