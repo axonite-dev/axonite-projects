@@ -599,15 +599,25 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     if (draft) grip.setAttribute("inert", "");
     else grip.addEventListener("pointerdown", (event) => this.beginMoveDrag(event, task));
 
-    const head = card.createDiv({ cls: "axonite-projects-task-head" });
+    // Верхняя строка — ключ трекера слева, значки справа; под ней — название во всю ширину.
+    const top = card.createDiv({ cls: "axonite-projects-task-top" });
     if (task.trackerKey) {
-      const key = head.createEl("a", {
+      const key = top.createEl("a", {
         cls: "axonite-projects-task-key",
         text: task.trackerKey,
         href: task.trackerUrl ?? "#",
       });
       if (!task.trackerUrl) key.addEventListener("click", (event) => event.preventDefault());
     }
+    if (!draft) {
+      const open = top.createEl("button", { cls: "axonite-projects-task-open clickable-icon" });
+      open.type = "button";
+      setIcon(open, "file-text");
+      setTooltip(open, "Открыть заметку");
+      open.addEventListener("click", () => this.openNote(task.path));
+    }
+
+    const head = card.createDiv({ cls: "axonite-projects-task-head" });
     if (draft) {
       const input = this.titleField(head, "draft", "Название задачи", {
         enter: () => void this.commitDraft(input),
@@ -639,13 +649,6 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       title.addEventListener("click", () =>
         this.beginEdit({ kind: "title", path: task.path, value: task.title }),
       );
-    }
-    if (!draft) {
-      const open = head.createEl("button", { cls: "axonite-projects-task-open clickable-icon" });
-      open.type = "button";
-      setIcon(open, "file-text");
-      setTooltip(open, "Открыть заметку");
-      open.addEventListener("click", () => this.openNote(task.path));
     }
 
     const meta = card.createDiv({ cls: "axonite-projects-task-meta" });

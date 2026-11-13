@@ -3902,13 +3902,16 @@
 /* Доска — сетка: колонки — абстрактные временные слоты слева направо, строки —
    свободные дорожки сверху вниз, в ячейке одна задача. Число колонок и строк задаёт
    код (`--axonite-task-columns` / `--axonite-task-rows`). Карточки — постоянной
-   высоты: название в две строки (длиннее — многоточие), строка чипов не переносится. */
+   высоты: строка ключа и значков, название в две строки (длиннее — многоточие),
+   строка чипов не переносится. */
 .axonite-projects-tasks-board,
 .axonite-projects-task-card.is-ghost {
+  --axonite-task-top-h: 20px;
   --axonite-task-head-h: calc(var(--font-ui-small) * var(--line-height-tight) * 2);
   --axonite-task-meta-h: 20px;
   --axonite-task-card-h: calc(
-    var(--axonite-task-head-h) + var(--axonite-task-meta-h) + 3 * var(--size-4-2) + 2px
+    var(--axonite-task-top-h) + var(--axonite-task-head-h) + var(--axonite-task-meta-h) +
+      2 * var(--size-4-2) + var(--size-4-1) + var(--size-4-2) + 2px
   );
 }
 
@@ -3987,12 +3990,22 @@
   text-decoration: line-through;
 }
 
+.axonite-projects-task-top {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-1);
+  height: var(--axonite-task-top-h);
+}
+
+/* Название — прямо под ключом, без зазора карточки. */
 .axonite-projects-task-head {
   display: flex;
   flex: 0 0 auto;
   align-items: flex-start;
-  gap: var(--size-4-1);
   height: var(--axonite-task-head-h);
+  margin-top: calc(var(--size-4-1) - var(--size-4-2));
 }
 
 /* Поле переименования — по центру той же высоты, карточка не растёт. */
@@ -4001,8 +4014,11 @@
 }
 
 .axonite-projects-task-key {
-  flex: 0 0 auto;
-  padding-top: 1px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
   font-weight: var(--font-semibold);
@@ -4079,6 +4095,7 @@
 
 .axonite-projects-task-open {
   flex: 0 0 auto;
+  margin-left: auto;
   padding: 2px;
   opacity: 0;
   transition: opacity 120ms ease-out;
