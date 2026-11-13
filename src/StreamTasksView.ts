@@ -68,7 +68,7 @@ const AUTOSCROLL_EDGE = 28;
 
 /** An inline field open on the screen; kept across redraws so a vault change does not drop it. */
 type TaskEdit =
-  | { kind: "draft"; value: string }
+  | { kind: "draft"; value: string; slot: number }
   | { kind: "title"; path: string; value: string }
   | { kind: "estimate"; path: string; value: string };
 
@@ -310,12 +310,15 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     const placement = placeTasks(this.tasks, this.positions);
     this.placement = placement;
     this.conflictKeys = new Set(placement.conflicts.map(taskLinkKey));
-    const columns = placement.columns.length > 0 ? placement.columns : [[]];
-    columns.forEach((column, index) => {
+    // The occupied slots (at least one, and the one an open draft is in), plus one
+    // empty slot right of them: a task can be put at most one slot further out.
+    const draftSlot = this.edit?.kind === "draft" ? this.edit.slot : 0;
+    const count = Math.max(placement.columns.length, draftSlot + 1, 1) + 1;
+    for (let index = 0; index < count; index++) {
       const columnEl = this.createColumn(board, index);
-      for (const task of column) this.renderCard(columnEl, task);
-      if (index === 0) this.renderDraftSlot(columnEl);
-    });
+      for (const task of placement.columns[index] ?? []) this.renderCard(columnEl, task);
+      this.renderDraftSlot(columnEl, index);
+    }
 
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.classList.add("axonite-projects-tasks-links");
@@ -379,9 +382,12 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     add.addEventListener("click", () => this.openDraft());
   }
 
-  /** The first column's tail: the draft card while one is open, else the «Задача» ghost. */
-  private renderDraftSlot(column: HTMLElement): void {
-    if (this.repository.canHaveTasks(this.streamPath) && this.edit?.kind === "draft") {
+  /**
+   * A slot's tail: the draft card while one is open in it, else the «Добавить задачу»
+   * button, shown only while the pointer is over the slot.
+   */
+  private renderDraftSlot(column: HTMLElement, slot: number): void {
+    if (this.edit?.kind === "draft" && this.edit.slot === slot) {
       const card = column.createDiv({ cls: "axonite-projects-task-card is-draft is-sketch" });
       const input = this.titleField(card, "draft", "Название задачи", {
         enter: () => void this.commitDraft(input),
@@ -401,8 +407,11 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     const ghost = column.createEl("button", { cls: "axonite-projects-task-ghost" });
     ghost.type = "button";
     setIcon(ghost.createSpan({ cls: "axonite-projects-task-ghost-icon" }), "plus");
-    ghost.createSpan({ text: "Задача" });
-    ghost.addEventListener("click", () => this.openDraft());
+    ghost.createSpan({ text: "Добавить задачу" });
+    // A press keeps the focus where it is, so an open draft elsewhere does not blur and
+    // redraw the board from under the click.
+    ghost.addEventListener("mousedown", (event) => event.preventDefault());
+    ghost.addEventListener("click", () => this.openDraft(slot));
   }
 
   /**
@@ -820,12 +829,40 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     await this.run(() => this.repository.setTaskStatus(task.path, status));
   }
 
-  private openDraft(): void {
-    if (this.edit?.kind === "draft") {
-      this.focusEdit();
-      return;
+  /** Opens the draft card in `slot`; a title typed into a draft open elsewhere is created first. */
+  private openDraft(slot = 0): void {
+    const current = this.edit;
+    if (current?.kind === "draft") {
+      if (current.slot === slot) {
+        this.focusEdit();
+        return;
+      }
+      const title = current.value.trim();
+      if (title.length > 0) void this.createInSlot(title, current.slot);
     }
-    this.beginEdit({ kind: "draft", value: "" });
+    this.beginEdit({ kind: "draft", value: "", slot });
+  }
+
+  /**
+   * Creates a task titled `title` in `slot`: a draft note, pinned to the slot unless it
+   * is the first one (a new task waits for nothing, so it stands there anyway).
+   */
+  private async createInSlot(title: string, slot: number): Promise<boolean> {
+    return this.run(async () => {
+      const file = await this.repository.createTask(this.streamPath, title);
+      if (slot === 0) return;
+      const next = new Map(this.positions);
+      next.set(file.path, { ...next.get(file.path), slot });
+      this.positions = next;
+      this.slotStore.save(
+        this.streamPath,
+        Object.fromEntries(
+          [...next].filter(
+            ([, position]) => position.slot !== undefined || position.rank !== undefined,
+          ),
+        ),
+      );
+    });
   }
 
   private beginEdit(edit: TaskEdit): void {
@@ -861,10 +898,11 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       if (close) this.closeEdit();
       return;
     }
+    const slot = this.edit?.kind === "draft" ? this.edit.slot : 0;
     input.value = "";
     if (this.edit?.kind === "draft") this.edit.value = "";
     if (close) this.edit = null;
-    const ok = await this.run(() => this.repository.createTask(this.streamPath, title));
+    const ok = await this.createInSlot(title, slot);
     if (!ok && this.edit?.kind === "draft" && this.edit.value === "") {
       this.edit.value = title;
       this.render();
@@ -1026,8 +1064,8 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
    * card follows the pointer as a ghost, and a placeholder of its size stands exactly
    * where it would land — in the slot under the pointer, between the cards it falls
    * between. When the dependencies do not allow the task in that slot
-   * (`newConflictsAt`) the placeholder turns red and says what breaks. A spare empty
-   * slot waits right of the last one. The drop orders the slot's cards as shown and,
+   * (`newConflictsAt`) the placeholder turns red and says what breaks. The empty slot
+   * right of the last occupied one takes a task further out. The drop orders the slot's cards as shown and,
    * when the task changed slots, pins it there whatever the dependencies say: the
    * conflict is then drawn on the board, not refused. Escape cancels; the board
    * scrolls at its edges.
@@ -1048,13 +1086,6 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
 
     const from = placement.slotOf.get(task.path) ?? 0;
     const startOrder = (placement.columns[from] ?? []).map((item) => item.path);
-    // A spare slot right of the last one, so a task can be moved further out.
-    const spare = this.createColumn(
-      board,
-      board.querySelectorAll(".axonite-projects-tasks-column").length,
-    ).parentElement as HTMLElement;
-    spare.addClass("is-spare");
-    if (this.linksEl) board.appendChild(this.linksEl);
     const columns = Array.from(
       board.querySelectorAll<HTMLElement>(":scope > .axonite-projects-tasks-column"),
     );
