@@ -68,6 +68,7 @@ import { projectGanttIcon } from "@/ganttIcon";
 import { projectIconId } from "@/projectIcon";
 import { openProjectReportTab, PROJECT_REPORT_ICON } from "@/ProjectReportView";
 import { openStreamTasksTab, STREAM_TASKS_ICON } from "@/StreamTasksView";
+import { tintMenuIcon } from "@/menuIcons";
 import {
   EntityCreateError,
   ProjectsRepository,
@@ -319,11 +320,6 @@ const DUTY_FEEDBACK_MS = 1500;
 /** The {@link ProjectGanttView.dutyFeedback} key of a track fed from a Jira board. */
 function jiraTrackKey(trackPath: string): string {
   return `jira-board:${trackPath}`;
-}
-
-function tintMenuIcon(item: MenuItem, color: string): void {
-  const iconEl = (item as unknown as { iconEl?: HTMLElement }).iconEl;
-  if (iconEl) iconEl.style.color = color;
 }
 
 /** The inline draft row a new stream or substream is named in (see `ProjectGanttView.beginDraft`). */

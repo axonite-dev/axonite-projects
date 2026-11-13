@@ -3899,11 +3899,11 @@
   border-left-color: var(--axonite-task-status-color);
 }
 
-.axonite-projects-task-card:is(.is-status-done, .is-status-cancelled) {
+.axonite-projects-task-card:is(.is-status-done, .is-status-canceled) {
   opacity: 0.7;
 }
 
-.axonite-projects-task-card.is-status-cancelled .axonite-projects-task-title {
+.axonite-projects-task-card.is-status-canceled .axonite-projects-task-title {
   text-decoration: line-through;
 }
 

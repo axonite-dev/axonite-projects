@@ -12,6 +12,7 @@ import {
 import { asNumber, Project, Stream } from "@/model";
 import { EntityCreateError, ProjectsRepository, RootFolderMissingError } from "@/repository";
 import { StreamsRefreshTarget } from "@/StreamsWidget";
+import { tintMenuIcon } from "@/menuIcons";
 import {
   formatEstimate,
   isTrackerTask,
@@ -42,7 +43,7 @@ import {
 export const STREAM_TASKS_VIEW_TYPE = "axonite-stream-tasks";
 
 /** Icon of the tasks screen (tab, the stream panel's button, the Gantt's menu item). */
-export const STREAM_TASKS_ICON = "list-todo";
+export const STREAM_TASKS_ICON = "list-checks";
 
 /** Persisted leaf state of a tasks screen: the stream note's vault path. */
 interface StreamTasksViewState {
@@ -378,7 +379,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     setTooltip(title, "Открыть заметку стрима");
     title.addEventListener("click", () => this.openNote(this.streamPath));
 
-    const live = this.tasks.filter((task) => task.status !== "cancelled");
+    const live = this.tasks.filter((task) => task.status !== "canceled");
     const points = live.reduce((sum, task) => sum + (task.estimate ?? 0), 0);
     const done = live
       .filter((task) => task.status === "done")
@@ -699,6 +700,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     const tracker = isTrackerTask(task);
     menu.addItem((item) => {
       item.setTitle("Статус").setIcon(TASK_STATUS_ICONS[task.status]).setDisabled(tracker);
+      tintMenuIcon(item, TASK_STATUS_COLORS[task.status]);
       if (tracker) return;
       const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
       submenu.setUseNativeMenu(false);
@@ -754,6 +756,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
           .onClick(() => {
             if (status !== task.status) void this.setStatus(task, status);
           });
+        tintMenuIcon(item, TASK_STATUS_COLORS[status]);
       });
     }
   }
@@ -1003,7 +1006,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       const path = this.createArrow();
       path.classList.add("axonite-projects-task-link");
       const pred = byPath.get(link.from);
-      if (pred && (pred.status === "done" || pred.status === "cancelled")) {
+      if (pred && (pred.status === "done" || pred.status === "canceled")) {
         path.classList.add("is-done");
       }
       const conflicts = this.dragConflictKeys ?? this.conflictKeys;

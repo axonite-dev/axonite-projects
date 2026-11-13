@@ -1,4 +1,5 @@
 import { asIsoDate, asNumber, linkpathOf, parseDependsOn, RawFrontmatter } from "@/model";
+import { STREAM_STATUS_COLORS, STREAM_STATUS_ICONS, StreamStatus } from "@/settings";
 
 /**
  * Tasks of a stream — the decomposition of a top-level stream into work items, kept as
@@ -17,32 +18,46 @@ import { asIsoDate, asNumber, linkpathOf, parseDependsOn, RawFrontmatter } from 
  * not edited locally.
  */
 
-/** A task's own five statuses; `cancelled` is left out of the forecast. */
-export const TASK_STATUSES = ["todo", "in_progress", "review", "done", "cancelled"] as const;
+/**
+ * A task's five statuses; `canceled` is left out of the forecast. Keys, icons and
+ * colours follow the stream's statuses wherever the two mean the same thing — `todo`
+ * looks like a stream's `backlog`, `in_progress` like `active`, `done` and `canceled`
+ * like their namesakes; only `review` is a task's own. A stream's `paused` / `blocked`
+ * have no task status: a blocked task is a flag, drawn like the stream status.
+ */
+export const TASK_STATUSES = ["todo", "in_progress", "review", "done", "canceled"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
+/** The stream status each task status shares its look with; `review` has none. */
+const STREAM_LOOK: Record<Exclude<TaskStatus, "review">, StreamStatus> = {
+  todo: "backlog",
+  in_progress: "active",
+  done: "done",
+  canceled: "canceled",
+};
+
 export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
-  todo: "К работе",
+  todo: "Новая",
   in_progress: "В работе",
   review: "На ревью",
-  done: "Готово",
-  cancelled: "Отменена",
+  done: "Завершена",
+  canceled: "Отменена",
 };
 
 export const TASK_STATUS_ICONS: Record<TaskStatus, string> = {
-  todo: "circle",
-  in_progress: "circle-dot",
+  todo: STREAM_STATUS_ICONS[STREAM_LOOK.todo],
+  in_progress: STREAM_STATUS_ICONS[STREAM_LOOK.in_progress],
   review: "eye",
-  done: "circle-check",
-  cancelled: "circle-slash",
+  done: STREAM_STATUS_ICONS[STREAM_LOOK.done],
+  canceled: STREAM_STATUS_ICONS[STREAM_LOOK.canceled],
 };
 
 export const TASK_STATUS_COLORS: Record<TaskStatus, string> = {
-  todo: "var(--text-muted)",
-  in_progress: "var(--color-blue)",
+  todo: STREAM_STATUS_COLORS[STREAM_LOOK.todo],
+  in_progress: STREAM_STATUS_COLORS[STREAM_LOOK.in_progress],
   review: "var(--color-purple)",
-  done: "var(--color-green)",
-  cancelled: "var(--text-faint)",
+  done: STREAM_STATUS_COLORS[STREAM_LOOK.done],
+  canceled: STREAM_STATUS_COLORS[STREAM_LOOK.canceled],
 };
 
 /** Local marks of a task: a draft, a task that wants attention, a blocked one. Not statuses. */
@@ -58,13 +73,13 @@ export const TASK_FLAG_LABELS: Record<TaskFlag, string> = {
 export const TASK_FLAG_ICONS: Record<TaskFlag, string> = {
   draft: "pencil-line",
   attention: "circle-alert",
-  blocked: "octagon-x",
+  blocked: STREAM_STATUS_ICONS.blocked,
 };
 
 export const TASK_FLAG_COLORS: Record<TaskFlag, string> = {
   draft: "var(--text-muted)",
   attention: "var(--color-orange)",
-  blocked: "var(--color-red)",
+  blocked: STREAM_STATUS_COLORS.blocked,
 };
 
 /** A task note of a stream. */
@@ -108,6 +123,12 @@ function asTrimmedString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+/** A raw `status`: one of {@link TASK_STATUSES}, or the British `cancelled` an earlier version wrote. */
+function parseTaskStatus(value: unknown): TaskStatus {
+  if (value === "cancelled") return "canceled";
+  return isTaskStatus(value) ? value : "todo";
+}
+
 function isTaskStatus(value: unknown): value is TaskStatus {
   return typeof value === "string" && (TASK_STATUSES as readonly string[]).includes(value);
 }
@@ -139,7 +160,7 @@ export function parseTaskFrontmatter(
   return {
     path,
     title: asTrimmedString(fm.title) ?? basename,
-    status: isTaskStatus(fm.status) ? fm.status : "todo",
+    status: parseTaskStatus(fm.status),
     estimate: estimate !== undefined && estimate >= 0 ? estimate : undefined,
     assignee: assignee === undefined ? undefined : linkpathOf(assignee) || undefined,
     assigneePath: null,
