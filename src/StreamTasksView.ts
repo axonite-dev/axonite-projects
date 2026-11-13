@@ -27,6 +27,7 @@ import {
   placeTasks,
   dropPositions,
   prunePositions,
+  sortPositionsByKey,
   StreamTask,
   TASK_FLAG_COLORS,
   TASK_FLAG_ICONS,
@@ -481,6 +482,15 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     if (hidden > 0) summary.push(`скрыто фильтром: ${hidden}`);
     header.createSpan({ cls: "axonite-projects-tasks-summary", text: summary.join(" · ") });
     this.renderTrackerState(header, stream);
+    if (this.visible.some((task) => task.trackerKey)) {
+      const sort = header.createEl("button", {
+        cls: "axonite-projects-tasks-sort clickable-icon",
+      });
+      sort.type = "button";
+      setIcon(sort, "arrow-down-az");
+      setTooltip(sort, "Упорядочить по ключу трекера");
+      sort.addEventListener("click", () => this.sortByKey());
+    }
     this.filterButton.render(header);
 
     const add = header.createEl("button", { cls: "axonite-projects-tasks-add clickable-icon" });
@@ -1225,6 +1235,18 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         }),
     );
     menu.showAtMouseEvent(event);
+  }
+
+  /**
+   * Sorts every column by tracker key, once (see `sortPositionsByKey`): the rows are
+   * stored like a drop's, so the order stays manual afterwards.
+   */
+  private sortByKey(): void {
+    const placement = this.placement;
+    if (!placement) return;
+    const next = sortPositionsByKey(this.visible, this.positions, placement);
+    this.slotStore.save(this.streamPath, prunePositions(this.tasks, next));
+    this.render();
   }
 
   /** Lets the task at `path` follow its dependencies again (its row is kept). */

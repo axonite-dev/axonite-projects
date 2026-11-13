@@ -451,6 +451,53 @@ export function dropPositions(
   return prunePositions(tasks, next);
 }
 
+/**
+ * Compares two tracker keys (`PAY-9` before `PAY-10`): the project's prefix as text,
+ * then the number as a number.
+ */
+export function compareTrackerKeys(a: string, b: string): number {
+  const split = (key: string): [string, number] => {
+    const match = /^(.*?)(\d+)$/.exec(key);
+    return match ? [match[1], Number(match[2])] : [key, -1];
+  };
+  const [prefixA, numberA] = split(a);
+  const [prefixB, numberB] = split(b);
+  return prefixA.localeCompare(prefixB) || numberA - numberB || a.localeCompare(b);
+}
+
+/**
+ * The positions after sorting every column of the board by tracker key — a one-off
+ * action, the order being manual otherwise: each column keeps its tasks (pins stay),
+ * which are laid out from the top row down, the tasks with a key in key order, those
+ * without one after them in the order they stood. Only the `tasks` given (the visible
+ * ones) are moved; the stored positions of the rest are kept.
+ */
+export function sortPositionsByKey(
+  tasks: readonly StreamTask[],
+  positions: ReadonlyMap<string, TaskPosition>,
+  placement: TaskPlacement,
+): Map<string, TaskPosition> {
+  const next = new Map(positions);
+  const columns = new Map<number, StreamTask[]>();
+  for (const task of tasks) {
+    const slot = placement.slotOf.get(task.path) ?? 0;
+    const column = columns.get(slot) ?? [];
+    column.push(task);
+    columns.set(slot, column);
+  }
+  const rowOf = (task: StreamTask): number => placement.rowOf.get(task.path) ?? 0;
+  for (const column of columns.values()) {
+    column.sort((a, b) => {
+      if (a.trackerKey && b.trackerKey) return compareTrackerKeys(a.trackerKey, b.trackerKey);
+      if (a.trackerKey) return -1;
+      if (b.trackerKey) return 1;
+      return rowOf(a) - rowOf(b);
+    });
+    column.forEach((task, row) => next.set(task.path, { ...next.get(task.path), row }));
+  }
+  return next;
+}
+
 /** The positions of the tasks still in the stream, empty ones left out. */
 export function prunePositions(
   tasks: readonly StreamTask[],
