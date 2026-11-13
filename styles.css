@@ -3816,7 +3816,11 @@
   background-color: var(--background-secondary);
 }
 
+/* Карточки задач — постоянной высоты: название в две строки (длиннее — многоточие),
+   строка чипов не переносится. */
 .axonite-projects-tasks-board {
+  --axonite-task-head-h: calc(var(--font-ui-small) * var(--line-height-tight) * 2);
+  --axonite-task-meta-h: 20px;
   position: relative;
   display: flex;
   align-items: stretch;
@@ -3861,10 +3865,6 @@
   outline-color: var(--interactive-accent) !important;
 }
 
-.axonite-projects-tasks-drop-title {
-  font-weight: var(--font-semibold);
-}
-
 .axonite-projects-task-card {
   position: relative;
   display: flex;
@@ -3872,26 +3872,23 @@
   gap: var(--size-4-2);
   box-sizing: border-box;
   padding: var(--size-4-2) var(--size-4-2) var(--size-4-2) calc(16px + var(--size-4-2));
-  border: 1px solid var(--background-modifier-border);
+  /* Рамка — тонкая, тем же полупрозрачным цветом статуса, что граница полосы
+     перетаскивания; слева — полоса статуса. */
+  border: 1px solid color-mix(in srgb, var(--axonite-task-status-color) 40%, transparent);
   border-left: 3px solid var(--axonite-task-status-color, var(--background-modifier-border));
   border-radius: var(--radius-m);
   background-color: var(--background-primary);
-  box-shadow: var(--shadow-s);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
   transition:
     box-shadow 120ms ease-out,
     border-color 120ms ease-out;
 }
 
 .axonite-projects-task-card:hover {
-  box-shadow: var(--shadow-l);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
 }
 
-/* Черновик — пунктирная рамка; требующая внимания и заблокированная — цветная. */
-.axonite-projects-task-card.is-draft {
-  border-style: dashed;
-  border-left-style: solid;
-}
-
+/* Требующая внимания и заблокированная задача — с цветной рамкой. */
 .axonite-projects-task-card.is-attention {
   border-color: var(--color-orange);
   border-left-color: var(--axonite-task-status-color);
@@ -3912,13 +3909,22 @@
 
 /* Черновая карточка с полем названия — как черновая строка Гантта. */
 .axonite-projects-task-card.is-sketch {
+  justify-content: center;
+  height: calc(var(--axonite-task-head-h) + var(--axonite-task-meta-h) + 3 * var(--size-4-2) + 2px);
   border-left-color: var(--interactive-accent);
 }
 
 .axonite-projects-task-head {
   display: flex;
+  flex: 0 0 auto;
   align-items: flex-start;
   gap: var(--size-4-1);
+  height: var(--axonite-task-head-h);
+}
+
+/* Поле переименования — по центру той же высоты, карточка не растёт. */
+.axonite-projects-task-head > .axonite-projects-task-field {
+  align-self: center;
 }
 
 .axonite-projects-task-key {
@@ -3936,7 +3942,7 @@
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
   font-size: var(--font-ui-small);
   line-height: var(--line-height-tight);
   overflow-wrap: anywhere;
@@ -3993,7 +3999,7 @@
 .axonite-projects-task-input.is-estimate {
   flex: 0 0 auto;
   width: 56px;
-  height: auto;
+  height: var(--axonite-task-meta-h);
   padding: 0 var(--size-4-1);
   font-size: var(--font-ui-smaller);
 }
@@ -4011,13 +4017,26 @@
 
 .axonite-projects-task-meta {
   display: flex;
-  flex-wrap: wrap;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
   align-items: center;
   gap: var(--size-4-1);
+  height: var(--axonite-task-meta-h);
+  min-width: 0;
+}
+
+/* Не влезающее место отдаёт имя исполнителя (многоточие), остальное не сжимается. */
+.axonite-projects-task-meta > * {
+  flex: 0 0 auto;
+}
+
+.axonite-projects-task-meta > .axonite-projects-task-chip.is-assignee {
+  flex: 0 1 auto;
 }
 
 .axonite-projects-task-chip,
 .axonite-projects-task-flags {
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -4154,13 +4173,17 @@
 
 .axonite-projects-task-link.is-violated {
   stroke: var(--color-red);
-  stroke-dasharray: 4 3;
 }
 
 .axonite-projects-task-link.is-highlighted,
 .axonite-projects-task-link.is-drafting.is-snapped {
   stroke: var(--interactive-accent);
   stroke-width: 2px;
+}
+
+/* Нарушенная связь краснеет и под подсветкой — в том числе у задачи, которую тащат. */
+.axonite-projects-task-link.is-violated.is-highlighted {
+  stroke: var(--color-red);
 }
 
 .axonite-projects-task-link.is-drafting {
@@ -4282,9 +4305,10 @@
   align-items: center;
   justify-content: center;
   width: 16px;
-  border-right: 1px solid var(--background-modifier-border);
-  background-color: var(--background-secondary-alt);
-  color: var(--text-faint);
+  /* Полупрозрачная заливка в цвет статуса — как «колбаска» стрима на Гантте. */
+  border-right: 1px solid color-mix(in srgb, var(--axonite-task-status-color) 40%, transparent);
+  background-color: color-mix(in srgb, var(--axonite-task-status-color) 15%, transparent);
+  color: color-mix(in srgb, var(--axonite-task-status-color) 70%, var(--text-faint));
   cursor: grab;
   touch-action: none;
   transition:
@@ -4302,7 +4326,7 @@
 }
 
 .axonite-projects-task-grip:hover {
-  background-color: var(--background-modifier-hover);
+  background-color: color-mix(in srgb, var(--axonite-task-status-color) 28%, transparent);
   color: var(--text-normal);
 }
 
@@ -4317,15 +4341,12 @@
 }
 
 /* Призрак места, куда упадёт задача: пунктирная рамка её размера ровно между
-   карточками; если зависимости туда не пускают — красная, с объяснением внутри. */
+   карточками; если зависимости туда не пускают — красная. */
 .axonite-projects-task-placeholder {
   box-sizing: border-box;
-  padding: var(--size-4-2);
   border: 2px dashed var(--interactive-accent);
   border-radius: var(--radius-m);
   background-color: color-mix(in srgb, var(--interactive-accent) 10%, transparent);
-  font-size: var(--font-ui-smaller);
-  overflow: hidden;
 }
 
 .axonite-projects-task-placeholder.is-conflict {
@@ -4334,15 +4355,10 @@
   color: var(--color-red);
 }
 
-/* Пока карточки переставляются, стрелки указывали бы мимо — прячем их до отпускания. */
-.axonite-projects-tasks-board.is-moving .axonite-projects-tasks-links {
-  opacity: 0;
-}
-
 .axonite-projects-task-card.is-ghost {
   position: fixed;
   z-index: var(--layer-dragged-item);
-  box-shadow: var(--shadow-l);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
   pointer-events: none;
   rotate: 1.5deg;
 }
@@ -4351,7 +4367,7 @@
   display: none;
 }
 
-/* Задача, стоящая не правее того, чего ждёт. */
+/* Задача на любом конце нарушенной связи: ждущая не правее того, чего ждёт, и та, которую ждут. */
 .axonite-projects-task-card.is-conflict {
   border-color: var(--color-red);
   border-left-color: var(--axonite-task-status-color);

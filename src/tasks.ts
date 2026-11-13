@@ -328,9 +328,19 @@ export function newConflictsAt(
   slot: number,
 ): TaskLink[] {
   const before = new Set(placeTasks(tasks, positions).conflicts.map(taskLinkKey));
+  return conflictsAt(tasks, positions, path, slot).filter((link) => !before.has(taskLinkKey(link)));
+}
+
+/** Every conflict of the board with the task at `path` moved to `slot` (pinned there). */
+export function conflictsAt(
+  tasks: readonly StreamTask[],
+  positions: ReadonlyMap<string, TaskPosition>,
+  path: string,
+  slot: number,
+): TaskLink[] {
   const next = new Map(positions);
   next.set(path, { ...next.get(path), slot });
-  return placeTasks(tasks, next).conflicts.filter((link) => !before.has(taskLinkKey(link)));
+  return placeTasks(tasks, next).conflicts;
 }
 
 /**

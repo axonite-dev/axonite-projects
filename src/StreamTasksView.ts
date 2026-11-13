@@ -15,6 +15,7 @@ import { StreamsRefreshTarget } from "@/StreamsWidget";
 import {
   formatEstimate,
   isTrackerTask,
+  conflictsAt,
   newConflictsAt,
   placeTasks,
   dropPositions,
@@ -127,6 +128,17 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   /** Keys of the links the slots break (`taskLinkKey`). */
   private conflictKeys = new Set<string>();
   private resizeObserver: ResizeObserver | null = null;
+  /**
+   * The task being moved by its grip and the floating copy that stands for its hidden
+   * card: its arrows are drawn to the copy, so they follow the pointer.
+   */
+  private floating: { path: string; el: HTMLElement } | null = null;
+  /**
+   * While a task is moved: the conflicts the board would have with it dropped where the
+   * placeholder stands (`taskLinkKey`) — the arrows are coloured by these, not by the
+   * board's current ones.
+   */
+  private dragConflictKeys: Set<string> | null = null;
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -496,7 +508,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       });
     } else {
       const title = head.createDiv({ cls: "axonite-projects-task-title", text: task.title });
-      setTooltip(title, "Переименовать", { delay: 600 });
+      setTooltip(title, task.title, { delay: 600 });
       title.addEventListener("click", () =>
         this.beginEdit({ kind: "title", path: task.path, value: task.title }),
       );
@@ -511,16 +523,20 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.renderStatusChip(meta, task);
     this.renderEstimateChip(meta, task);
     this.renderAssigneeChip(meta, task);
-    const broken = (this.placement?.conflicts ?? []).filter((link) => link.to === task.path);
-    if (broken.length > 0) {
+    // Both ends of a broken link are marked: the task that waits and the one it waits for.
+    const conflicts = this.placement?.conflicts ?? [];
+    const waits = conflicts.filter((link) => link.to === task.path);
+    const awaited = conflicts.filter((link) => link.from === task.path);
+    if (waits.length > 0 || awaited.length > 0) {
       card.addClass("is-conflict");
       const warn = meta.createSpan({ cls: "axonite-projects-task-conflict" });
       setIcon(warn, "triangle-alert");
       setTooltip(
         warn,
         [
-          "Зависимость нарушена — стоит не правее того, чего ждёт:",
-          ...broken.map((link) => `ждёт «${this.taskTitle(link.from)}»`),
+          "Зависимость нарушена:",
+          ...waits.map((link) => `ждёт «${this.taskTitle(link.from)}», а стоит не правее`),
+          ...awaited.map((link) => `«${this.taskTitle(link.to)}» ждёт её, а стоит не правее`),
         ].join("\n"),
       );
     }
@@ -974,9 +990,12 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       old.remove();
     }
     const byPath = new Map(this.tasks.map((task) => [task.path, task]));
+    const floating = this.floating;
+    const elOf = (path: string): HTMLElement | undefined =>
+      floating?.path === path ? floating.el : this.cardEls.get(path);
     for (const link of this.links) {
-      const fromEl = this.cardEls.get(link.from);
-      const toEl = this.cardEls.get(link.to);
+      const fromEl = elOf(link.from);
+      const toEl = elOf(link.to);
       if (!fromEl || !toEl) continue;
       const from = this.cardBox(fromEl);
       const to = this.cardBox(toEl);
@@ -987,7 +1006,11 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       if (pred && (pred.status === "done" || pred.status === "cancelled")) {
         path.classList.add("is-done");
       }
-      if (this.conflictKeys.has(taskLinkKey(link))) path.classList.add("is-violated");
+      const conflicts = this.dragConflictKeys ?? this.conflictKeys;
+      if (conflicts.has(taskLinkKey(link))) path.classList.add("is-violated");
+      if (floating && (link.from === floating.path || link.to === floating.path)) {
+        path.classList.add("is-highlighted");
+      }
       path.dataset.from = link.from;
       path.dataset.to = link.to;
       path.setAttribute("d", d);
@@ -1046,25 +1069,13 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.render();
   }
 
-  /** What a drop of `task` into a slot would break, in words — the drop target's note. */
-  private describeConflicts(task: StreamTask, conflicts: readonly TaskLink[]): string[] {
-    return conflicts
-      .slice(0, 3)
-      .map((link) =>
-        link.to === task.path
-          ? `Ждёт «${this.taskTitle(link.from)}»`
-          : link.from === task.path
-            ? `«${this.taskTitle(link.to)}» ждёт её`
-            : `«${this.taskTitle(link.to)}» ждёт «${this.taskTitle(link.from)}»`,
-      );
-  }
-
   /**
    * Moves a task by its grip — to another slot, or to another place in its own: the
    * card follows the pointer as a ghost, and a placeholder of its size stands exactly
    * where it would land — in the slot under the pointer, between the cards it falls
    * between. When the dependencies do not allow the task in that slot
-   * (`newConflictsAt`) the placeholder turns red and says what breaks. The empty slot
+   * (`newConflictsAt`) the placeholder turns red, as do the arrows and the cards at both
+   * ends of every link the drop would break. The empty slot
    * right of the last occupied one takes a task further out. The drop orders the slot's cards as shown and,
    * when the task changed slots, pins it there whatever the dependencies say: the
    * conflict is then drawn on the board, not refused. Escape cancels; the board
@@ -1098,6 +1109,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     ghost.addClass("is-ghost");
     ghost.style.width = `${rect.width}px`;
     board.doc.body.appendChild(ghost);
+    this.floating = { path: task.path, el: ghost };
     // The placeholder takes the card's place at once, so nothing shifts on the press.
     const placeholder = createDiv({ cls: "axonite-projects-task-placeholder" });
     placeholder.style.height = `${rect.height}px`;
@@ -1149,19 +1161,22 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         target === from ? [] : newConflictsAt(this.tasks, this.positions, task.path, target);
       columns.forEach((column, index) => column.toggleClass("is-drop-target", index === target));
       placeholder.toggleClass("is-conflict", conflicts.length > 0);
-      placeholder.empty();
-      if (conflicts.length > 0) {
-        placeholder.createDiv({
-          cls: "axonite-projects-tasks-drop-title",
-          text: "Конфликт зависимостей",
-        });
-        for (const line of this.describeConflicts(task, conflicts)) {
-          placeholder.createDiv({ text: line });
-        }
-        if (conflicts.length > 3) {
-          placeholder.createDiv({ text: `и ещё ${conflicts.length - 3}` });
-        }
-      }
+      this.dragConflictKeys =
+        target === from
+          ? null
+          : new Set(conflictsAt(this.tasks, this.positions, task.path, target).map(taskLinkKey));
+      // The arrows follow: the moved task's to its floating copy, the rest to the cards
+      // the placeholder pushed aside; the cards at both ends of a link the drop would
+      // break turn red, as after it.
+      this.layoutLinks();
+      const keys = this.dragConflictKeys ?? this.conflictKeys;
+      const marked = new Set(
+        placement.links
+          .filter((link) => keys.has(taskLinkKey(link)))
+          .flatMap((link) => [link.from, link.to]),
+      );
+      for (const [path, el] of this.cardEls) el.toggleClass("is-conflict", marked.has(path));
+      ghost.toggleClass("is-conflict", marked.has(task.path));
     };
 
     /** The slot's task paths top to bottom as shown, the moved task where the placeholder is. */
@@ -1212,6 +1227,8 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       win.removeEventListener("keydown", onKey, true);
       if (raf) cancelAnimationFrame(raf);
       ghost.remove();
+      this.floating = null;
+      this.dragConflictKeys = null;
       board.removeClass("is-moving");
       this.dragging = false;
       this.pendingRefresh = false;
