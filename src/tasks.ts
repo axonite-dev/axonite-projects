@@ -215,12 +215,21 @@ export interface TaskLink {
   to: string;
 }
 
-/** Where the tasks stand on the board: columns are abstract time slots, left to right. */
+/**
+ * Where the tasks stand on the board — a grid: columns are abstract time slots, left to
+ * right, rows are free lanes, top to bottom; one task per cell.
+ */
 export interface TaskPlacement {
-  /** The tasks of each slot, in order; a slot may be empty (a task pinned further right). */
-  columns: StreamTask[][];
-  /** Each task's slot. */
+  /** Each task's slot (column). */
   slotOf: Map<string, number>;
+  /** Each task's row. */
+  rowOf: Map<string, number>;
+  /** The task in each cell, by {@link cellKey}. */
+  cells: Map<string, string>;
+  /** Slots up to the rightmost occupied one. */
+  columnCount: number;
+  /** Rows up to the lowest occupied one. */
+  rowCount: number;
   /** Every link between two tasks of the stream. */
   links: TaskLink[];
   /** The links the board breaks: the waiting task stands in the predecessor's slot or left of it. */
@@ -232,27 +241,36 @@ export function taskLinkKey(link: TaskLink): string {
   return `${link.from}\n${link.to}`;
 }
 
-/**
- * Where a task was put by hand on the tasks screen: its `slot` (column) when it was
- * dragged into one, and its `rank` — the order key within whatever column it stands in
- * — once the order of its column was set by a drop.
- */
-export interface TaskPosition {
-  slot?: number;
-  rank?: number;
+/** The key of a grid cell in maps. */
+export function cellKey(slot: number, row: number): string {
+  return `${slot}:${row}`;
 }
 
 /**
- * Places the tasks into slots (columns) — abstract steps of time, left to right. A
- * task **pinned** to a slot (`pinned`, dragged there by hand) stands exactly there;
- * any other one stands one slot right of the farthest of its predecessors — the first
- * slot when it waits for nothing — so it follows them when they move. A pinned task
- * may thus stand where its dependencies do not allow it: such links are reported as
- * `conflicts`, drawn, not repaired. Within a slot the tasks with a `rank` (ordered by
- * hand) come first, by rank; the rest follow the mean row of their predecessors (fewer
- * crossings), then `created`, then the title. A cycle (only
- * a hand edit makes one) does not hang the placement: its unpinned tasks go after
- * everything else, and its links come out as conflicts.
+ * Where a task was put by hand on the tasks screen: its `slot` (column) when it was
+ * dragged into one, and its `row`.
+ */
+export interface TaskPosition {
+  slot?: number;
+  row?: number;
+}
+
+function validIndex(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
+/**
+ * Places the tasks on the grid. A task **pinned** to a slot (dragged there by hand)
+ * stands exactly in it; any other one stands one slot right of the farthest of its
+ * predecessors — the first slot when it waits for nothing — so it follows them when
+ * they move. A pinned task may thus stand where its dependencies do not allow it: such
+ * links are reported as `conflicts`, drawn, not repaired. A cycle (only a hand edit
+ * makes one) does not hang the placement: its unpinned tasks go after everything else.
+ *
+ * In its slot a task takes its stored `row`; when another task already holds that
+ * cell (two tasks drifted into one column) it moves down to the next free one. A task
+ * with no row takes the first free cell from the top, the tasks of a column in the
+ * order of their predecessors' mean row, then `created`, then the title.
  */
 export function placeTasks(
   tasks: readonly StreamTask[],
@@ -263,10 +281,7 @@ export function placeTasks(
     task.dependsOnPaths
       .map((path) => byPath.get(path))
       .filter((pred): pred is StreamTask => pred !== undefined && pred !== task);
-  const pin = (task: StreamTask): number | undefined => {
-    const slot = positions.get(task.path)?.slot;
-    return slot !== undefined && Number.isInteger(slot) && slot >= 0 ? slot : undefined;
-  };
+  const pin = (task: StreamTask): number | undefined => validIndex(positions.get(task.path)?.slot);
 
   // Kahn's order: a task is placed once all its predecessors are.
   const slotOf = new Map<string, number>();
@@ -310,31 +325,76 @@ export function placeTasks(
   }
   const byCreated = (a: StreamTask, b: StreamTask): number =>
     a.created.localeCompare(b.created) || a.title.localeCompare(b.title);
-  const row = new Map<string, number>();
-  for (const column of columns) {
+  const rowOf = new Map<string, number>();
+  const cells = new Map<string, string>();
+  const take = (task: StreamTask, slot: number, from: number): void => {
+    let row = from;
+    while (cells.has(cellKey(slot, row))) row++;
+    cells.set(cellKey(slot, row), task.path);
+    rowOf.set(task.path, row);
+  };
+  columns.forEach((column, slot) => {
+    const stored = (task: StreamTask): number | undefined =>
+      validIndex(positions.get(task.path)?.row);
+    const placed = column
+      .filter((task) => stored(task) !== undefined)
+      .sort((a, b) => (stored(a) ?? 0) - (stored(b) ?? 0) || byCreated(a, b));
+    for (const task of placed) take(task, slot, stored(task) ?? 0);
     const weight = (task: StreamTask): number => {
       const rows = preds(task)
-        .map((pred) => row.get(pred.path))
+        .map((pred) => rowOf.get(pred.path))
         .filter((value): value is number => value !== undefined);
       return rows.length === 0 ? Infinity : rows.reduce((a, b) => a + b, 0) / rows.length;
     };
-    const weights = new Map(column.map((task) => [task.path, weight(task)]));
-    column.sort((a, b) => {
-      const ra = positions.get(a.path)?.rank;
-      const rb = positions.get(b.path)?.rank;
-      if (ra !== undefined || rb !== undefined) {
-        if (ra === undefined) return 1;
-        if (rb === undefined) return -1;
-        if (ra !== rb) return ra - rb;
-      }
-      const wa = weights.get(a.path) ?? Infinity;
-      const wb = weights.get(b.path) ?? Infinity;
-      if (wa !== wb) return wa === Infinity ? 1 : wb === Infinity ? -1 : wa - wb;
-      return byCreated(a, b);
-    });
-    column.forEach((task, index) => row.set(task.path, index));
+    const rest = column
+      .filter((task) => stored(task) === undefined)
+      .map((task) => ({ task, weight: weight(task) }))
+      .sort((a, b) =>
+        a.weight !== b.weight
+          ? a.weight === Infinity
+            ? 1
+            : b.weight === Infinity
+              ? -1
+              : a.weight - b.weight
+          : byCreated(a.task, b.task),
+      );
+    for (const { task } of rest) take(task, slot, 0);
+  });
+
+  return {
+    slotOf,
+    rowOf,
+    cells,
+    columnCount: columns.length,
+    rowCount: Math.max(0, ...[...rowOf.values()].map((row) => row + 1)),
+    links,
+    conflicts,
+  };
+}
+
+/**
+ * The cells after the task at `path` is dropped into (`slot`, `row`): it takes that
+ * cell, and the task holding it — with every task right below it, down to the first
+ * free cell — moves one row down. The rest stay. What a drag shows, and what a drop
+ * writes.
+ */
+export function cellsAfterDrop(
+  placement: TaskPlacement,
+  path: string,
+  slot: number,
+  row: number,
+): Map<string, { slot: number; row: number }> {
+  const out = new Map<string, { slot: number; row: number }>();
+  for (const [task, taskSlot] of placement.slotOf) {
+    out.set(task, { slot: taskSlot, row: placement.rowOf.get(task) ?? 0 });
   }
-  return { columns, slotOf, links, conflicts };
+  for (let r = row; ; r++) {
+    const occupant = placement.cells.get(cellKey(slot, r));
+    if (occupant === undefined || occupant === path) break;
+    out.set(occupant, { slot, row: r + 1 });
+  }
+  out.set(path, { slot, row });
+  return out;
 }
 
 /**
@@ -365,20 +425,22 @@ export function conflictsAt(
 }
 
 /**
- * The positions after a drop of the task at `path` into `slot` at `order` — the paths
- * of that column top to bottom, the dropped task among them: the column's tasks get
- * ranks in that order, and the dropped one is pinned to the slot when it changed
- * columns (`move`; a reorder within its column leaves it following its dependencies).
- * Entries of tasks no longer in the stream are dropped, so the stored map does not
- * grow with deleted tasks.
+ * The positions after a drop of the task at `path` into (`slot`, `row`): every task
+ * keeps the row it stands in (so nothing jumps later), the cells shift as
+ * {@link cellsAfterDrop} says, and the dropped task is pinned to the slot when it
+ * changed columns (`move`; a move within its column leaves it following its
+ * dependencies). Entries of tasks no longer in the stream are dropped.
  */
 export function dropPositions(
   tasks: readonly StreamTask[],
   positions: ReadonlyMap<string, TaskPosition>,
-  drop: { path: string; slot: number; order: readonly string[]; move: boolean },
+  placement: TaskPlacement,
+  drop: { path: string; slot: number; row: number; move: boolean },
 ): Record<string, TaskPosition> {
   const next = new Map(positions);
-  drop.order.forEach((path, rank) => next.set(path, { ...next.get(path), rank }));
+  for (const [path, cell] of cellsAfterDrop(placement, drop.path, drop.slot, drop.row)) {
+    next.set(path, { ...next.get(path), row: cell.row });
+  }
   if (drop.move) next.set(drop.path, { ...next.get(drop.path), slot: drop.slot });
   return prunePositions(tasks, next);
 }
@@ -391,7 +453,7 @@ export function prunePositions(
   const out: Record<string, TaskPosition> = {};
   for (const task of tasks) {
     const position = positions.get(task.path);
-    if (position && (position.slot !== undefined || position.rank !== undefined)) {
+    if (position && (position.slot !== undefined || position.row !== undefined)) {
       out[task.path] = { ...position };
     }
   }
@@ -400,17 +462,19 @@ export function prunePositions(
 
 function sanitizePosition(raw: unknown): TaskPosition | null {
   const index = (value: unknown): number | undefined =>
-    typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
+    typeof value === "number" ? validIndex(value) : undefined;
   // An earlier shape stored the bare slot.
   if (typeof raw === "number") {
     const slot = index(raw);
     return slot === undefined ? null : { slot };
   }
   if (!raw || typeof raw !== "object") return null;
-  const slot = index((raw as TaskPosition).slot);
-  const rank = index((raw as TaskPosition).rank);
-  if (slot === undefined && rank === undefined) return null;
-  return { ...(slot !== undefined ? { slot } : {}), ...(rank !== undefined ? { rank } : {}) };
+  const record = raw as { slot?: unknown; row?: unknown; rank?: unknown };
+  const slot = index(record.slot);
+  // An earlier version ordered a column by `rank`: it reads as the row.
+  const row = index(record.row) ?? index(record.rank);
+  if (slot === undefined && row === undefined) return null;
+  return { ...(slot !== undefined ? { slot } : {}), ...(row !== undefined ? { row } : {}) };
 }
 
 /**

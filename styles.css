@@ -3816,15 +3816,28 @@
   background-color: var(--background-secondary);
 }
 
-/* Карточки задач — постоянной высоты: название в две строки (длиннее — многоточие),
-   строка чипов не переносится. */
-.axonite-projects-tasks-board {
+/* Доска — сетка: колонки — абстрактные временные слоты слева направо, строки —
+   свободные дорожки сверху вниз, в ячейке одна задача. Число колонок и строк задаёт
+   код (`--axonite-task-columns` / `--axonite-task-rows`). Карточки — постоянной
+   высоты: название в две строки (длиннее — многоточие), строка чипов не переносится. */
+.axonite-projects-tasks-board,
+.axonite-projects-task-card.is-ghost {
   --axonite-task-head-h: calc(var(--font-ui-small) * var(--line-height-tight) * 2);
   --axonite-task-meta-h: 20px;
+  --axonite-task-card-h: calc(
+    var(--axonite-task-head-h) + var(--axonite-task-meta-h) + 3 * var(--size-4-2) + 2px
+  );
+}
+
+.axonite-projects-tasks-board {
   position: relative;
-  display: flex;
-  align-items: stretch;
-  gap: 72px;
+  display: grid;
+  grid-template-columns: repeat(var(--axonite-task-columns, 2), 240px);
+  grid-template-rows: repeat(var(--axonite-task-rows, 2), var(--axonite-task-card-h));
+  column-gap: 72px;
+  row-gap: var(--size-4-3);
+  align-content: start;
+  justify-content: start;
   width: max-content;
   min-width: 100%;
   min-height: 100%;
@@ -3832,37 +3845,21 @@
   padding: var(--size-4-4) var(--size-4-6) var(--size-4-8);
 }
 
-/* Колонка — абстрактный временной слот. Колонки
-   тянутся на всю высоту доски, чтобы при перетаскивании подсвечивалась вся. */
-.axonite-projects-tasks-column {
+.axonite-projects-tasks-cell {
   position: relative;
   display: flex;
-  flex: 0 0 auto;
   flex-direction: column;
-  gap: var(--size-4-2);
-  width: 240px;
-  border-radius: var(--radius-l);
-  outline: 2px dashed transparent;
-  outline-offset: 8px;
-  transition:
-    background-color 120ms ease-out,
-    outline-color 120ms ease-out;
+  min-width: 0;
+  border-radius: var(--radius-m);
 }
 
-.axonite-projects-tasks-column-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--size-4-3);
+.axonite-projects-tasks-cell > * {
+  flex: 1 1 auto;
 }
 
-/* Пока задачу тащат, слоты обозначены пунктиром, слот под курсором подсвечен. */
-.axonite-projects-tasks-board.is-moving .axonite-projects-tasks-column {
-  outline-color: var(--background-modifier-border);
-}
-
-.axonite-projects-tasks-column.is-drop-target {
-  background-color: color-mix(in srgb, var(--interactive-accent) 8%, transparent);
-  outline-color: var(--interactive-accent) !important;
+/* Пока задачу тащат, ячейки сетки обозначены пунктиром. */
+.axonite-projects-tasks-board.is-moving .axonite-projects-tasks-cell {
+  outline: 1px dashed var(--background-modifier-border);
 }
 
 .axonite-projects-task-card {
@@ -3905,13 +3902,6 @@
 
 .axonite-projects-task-card.is-status-canceled .axonite-projects-task-title {
   text-decoration: line-through;
-}
-
-/* Черновая карточка с полем названия — как черновая строка Гантта. */
-.axonite-projects-task-card.is-sketch {
-  justify-content: center;
-  height: calc(var(--axonite-task-head-h) + var(--axonite-task-meta-h) + 3 * var(--size-4-2) + 2px);
-  border-left-color: var(--interactive-accent);
 }
 
 .axonite-projects-task-head {
@@ -4108,34 +4098,28 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--size-4-1);
-  height: auto;
-  padding: var(--size-4-2);
+  box-sizing: border-box;
   border: 1px dashed var(--background-modifier-border-hover);
   border-radius: var(--radius-m);
-  background: none;
-  box-shadow: none;
   color: var(--text-faint);
-  font-size: var(--font-ui-small);
   cursor: pointer;
   opacity: 0;
   transition: opacity 120ms ease-out;
 }
 
-/* «Добавить задачу» есть в каждой колонке, но видна только под курсором (и пока на
-   ней фокус с клавиатуры); во время перетаскивания задач — нигде. */
-.axonite-projects-tasks-column:hover .axonite-projects-task-ghost,
+/* Кнопка добавления задачи — серая рамка с плюсом во всю ячейку, без фона; есть в каждой пустой
+   ячейке, но видна только под курсором (и пока
+   на ней фокус с клавиатуры); во время перетаскивания задач — нигде. */
+.axonite-projects-tasks-cell:hover .axonite-projects-task-ghost,
 .axonite-projects-task-ghost:focus-visible {
+  outline: none;
   opacity: 1;
 }
 
+/* Во время перетаскивания кнопка убрана из раскладки, а не просто прозрачна: иначе
+   она делила бы ячейку с призраком места или со сдвинутой в неё карточкой. */
 .axonite-projects-tasks-board.is-moving .axonite-projects-task-ghost {
-  opacity: 0;
-}
-
-.axonite-projects-task-ghost:hover {
-  border-color: var(--interactive-accent);
-  color: var(--interactive-accent);
+  display: none;
 }
 
 .axonite-projects-task-ghost-icon {
@@ -4143,8 +4127,8 @@
 }
 
 .axonite-projects-task-ghost-icon .svg-icon {
-  width: 14px;
-  height: 14px;
+  width: 18px;
+  height: 18px;
 }
 
 /* Слой стрелок поверх карточек, прозрачный для курсора; ловят его только двойники. */
@@ -4340,8 +4324,8 @@
   display: none;
 }
 
-/* Призрак места, куда упадёт задача: пунктирная рамка её размера ровно между
-   карточками; если зависимости туда не пускают — красная. */
+/* Призрак места, куда упадёт задача: пунктирная рамка во всю ячейку; если
+   зависимости туда не пускают — красная. */
 .axonite-projects-task-placeholder {
   box-sizing: border-box;
   border: 2px dashed var(--interactive-accent);
