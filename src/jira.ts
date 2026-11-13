@@ -276,6 +276,114 @@ function storyPointFields(auth: IntegrationAuth): Promise<string[]> {
   return fields;
 }
 
+/** The category of every status of a site by id, read once (`GET /rest/api/3/status`). */
+const statusCategoriesBySite = new Map<string, Promise<Map<string, TrackerStatusCategory>>>();
+
+/** The site's statuses' categories by status id — the changelog names a status by id only. */
+function statusCategories(auth: IntegrationAuth): Promise<Map<string, TrackerStatusCategory>> {
+  const base = siteBase(auth);
+  let categories = statusCategoriesBySite.get(base);
+  if (!categories) {
+    categories = getJson("Jira", `${base}/rest/api/3/status`, headers(auth)).then((body) => {
+      const map = new Map<string, TrackerStatusCategory>();
+      for (const raw of asArray(body)) {
+        const status = statusOf(raw);
+        if (status) map.set(status.id, status.category);
+      }
+      return map;
+    });
+    categories.catch(() => statusCategoriesBySite.delete(base));
+    statusCategoriesBySite.set(base, categories);
+  }
+  return categories;
+}
+
+/** A Jira timestamp (`2024-01-15T10:23:45.123+0300`) as epoch ms; `undefined` for anything else. */
+function timeOf(value: unknown): number | undefined {
+  const text = asText(value)?.replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
+  const ms = text ? Date.parse(text) : NaN;
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+/** A status change of an issue's changelog. */
+interface StatusChange {
+  at: number;
+  from?: string;
+  to?: string;
+}
+
+/** The status changes of changelog `histories`, in any order. */
+function statusChangesOf(histories: readonly unknown[]): StatusChange[] {
+  const changes: StatusChange[] = [];
+  for (const raw of histories) {
+    const history = asObject(raw);
+    const at = timeOf(history?.created);
+    if (at === undefined) continue;
+    for (const rawItem of asArray(history?.items)) {
+      const item = asObject(rawItem);
+      if (asText(item?.fieldId) !== "status" && asText(item?.field)?.toLowerCase() !== "status") {
+        continue;
+      }
+      changes.push({ at, from: asText(item?.from), to: asText(item?.to) });
+    }
+  }
+  return changes;
+}
+
+/**
+ * Every status change of the issue `id`, in the order made: the search's changelog when
+ * it holds the whole history, else the issue's changelog read page by page.
+ */
+async function statusChanges(
+  auth: IntegrationAuth,
+  id: string,
+  changelog: unknown,
+): Promise<StatusChange[]> {
+  const log = asObject(changelog);
+  const histories = asArray(log?.histories);
+  const total = typeof log?.total === "number" ? log.total : histories.length;
+  let changes: StatusChange[];
+  if (histories.length >= total) {
+    changes = statusChangesOf(histories);
+  } else {
+    const all = await pagedValues(
+      `${siteBase(auth)}/rest/api/3/issue/${encodeURIComponent(id)}/changelog`,
+      auth,
+      40,
+    );
+    changes = statusChangesOf(all);
+  }
+  return changes.sort((a, b) => a.at - b.at);
+}
+
+/**
+ * When work on an issue began and ended, by its status history: it began with the
+ * first move out of a «new» status (or at its creation, when it never was in one),
+ * and ended with the last move into a «done» status — only while it is done (the
+ * resolution date, when the history has no such move).
+ */
+function workWindow(
+  changes: readonly StatusChange[],
+  current: TrackerStatus,
+  categories: ReadonlyMap<string, TrackerStatusCategory>,
+  created: number | undefined,
+  resolved: number | undefined,
+): { started?: number; finished?: number } {
+  const category = (id: string | undefined): TrackerStatusCategory | undefined =>
+    id === undefined ? undefined : id === current.id ? current.category : categories.get(id);
+  let started = changes.find(
+    (change) => category(change.to) !== undefined && category(change.to) !== "new",
+  )?.at;
+  // Made right in a working status (or a history of unknown statuses): since its creation.
+  if (started === undefined && current.category !== "new") started = created;
+  let finished: number | undefined;
+  if (current.category === "done") {
+    for (const change of changes) if (category(change.to) === "done") finished = change.at;
+    finished ??= resolved ?? started;
+  }
+  return { started, finished };
+}
+
 function statusCategoryOf(raw: unknown): TrackerStatusCategory {
   const key = asText(asObject(raw)?.key)?.toLowerCase();
   return key === "done" ? "done" : key === "indeterminate" ? "indeterminate" : "new";
@@ -346,6 +454,29 @@ function issueOf(raw: unknown, base: string, pointFields: readonly string[]): Tr
   };
 }
 
+/** {@link issueOf} with the issue's work window taken from its status history. */
+async function issueWithWindow(
+  auth: IntegrationAuth,
+  raw: unknown,
+  base: string,
+  pointFields: readonly string[],
+  categories: ReadonlyMap<string, TrackerStatusCategory>,
+): Promise<TrackerIssue | null> {
+  const issue = issueOf(raw, base, pointFields);
+  if (!issue) return null;
+  const item = asObject(raw);
+  const fields = asObject(item?.fields);
+  const changes = await statusChanges(auth, issue.id, item?.changelog);
+  const window = workWindow(
+    changes,
+    issue.status,
+    categories,
+    timeOf(fields?.created),
+    timeOf(fields?.resolutiondate),
+  );
+  return { ...issue, ...window };
+}
+
 /** A JQL string literal. */
 function jqlString(value: string): string {
   return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
@@ -404,8 +535,9 @@ export const jiraTasks: TasksProvider = {
 
   /**
    * The epic's child issues (`GET /rest/api/3/search/jql`, `parent = <key>`, every page)
-   * with their status, assignee, story points, «blocks» links and the description
-   * rendered to HTML, read back as Markdown.
+   * with their status, assignee, story points, «blocks» links, the description
+   * rendered to HTML, read back as Markdown, and the work window read from the
+   * status history (`expand=changelog`).
    */
   async fetchTasks(
     auth: IntegrationAuth,
@@ -415,8 +547,20 @@ export const jiraTasks: TasksProvider = {
     const ref = key.trim();
     if (!ISSUE_REF.test(ref)) throw new Error(`Jira: «${ref}» — не ключ задачи`);
     const base = siteBase(auth);
-    const points = await storyPointFields(auth);
-    const fields = ["summary", "status", "assignee", "issuelinks", "project", ...points].join(",");
+    const [points, categories] = await Promise.all([
+      storyPointFields(auth),
+      statusCategories(auth),
+    ]);
+    const fields = [
+      "summary",
+      "status",
+      "assignee",
+      "issuelinks",
+      "project",
+      "created",
+      "resolutiondate",
+      ...points,
+    ].join(",");
     let jql = `parent = ${jqlString(ref)}`;
     if (changedWithinMinutes !== undefined) {
       jql += ` AND updated >= "-${Math.max(1, Math.ceil(changedWithinMinutes))}m"`;
@@ -427,11 +571,11 @@ export const jiraTasks: TasksProvider = {
     for (let page = 0; page < 50; page++) {
       const url =
         `${base}/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}` +
-        `&fields=${encodeURIComponent(fields)}&expand=renderedFields&maxResults=${ISSUE_PAGE}` +
+        `&fields=${encodeURIComponent(fields)}&expand=${encodeURIComponent("renderedFields,changelog")}&maxResults=${ISSUE_PAGE}` +
         (token ? `&nextPageToken=${encodeURIComponent(token)}` : "");
       const body = asObject(await getJson("Jira", url, headers(auth)));
       for (const raw of asArray(body?.issues)) {
-        const issue = issueOf(raw, base, points);
+        const issue = await issueWithWindow(auth, raw, base, points, categories);
         if (issue) issues.push(issue);
       }
       token = asText(body?.nextPageToken);

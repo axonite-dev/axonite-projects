@@ -78,7 +78,13 @@ import {
   serializePeriodTrackNote,
 } from "@/periods";
 import type { DutySource } from "@/duty";
-import { parseTaskFrontmatter, serializeTaskNote, StreamTask, TaskFlag } from "@/tasks";
+import {
+  localWorkWindow,
+  parseTaskFrontmatter,
+  serializeTaskNote,
+  StreamTask,
+  TaskFlag,
+} from "@/tasks";
 import { readDescription, writeDescription } from "@/trackerTasks";
 import { todayDayIndex } from "@/gantt";
 import { parseSubstreamMirror, substreamEntryKey, substreamMirrorText } from "@/substreamLog";
@@ -1381,8 +1387,16 @@ export class ProjectsRepository {
 
   /** Writes a task's `status`. */
   async setTaskStatus(path: string, status: string): Promise<void> {
+    const now = formatDateTime(new Date());
     await this.updateTask(path, (fm) => {
       fm.status = status;
+      // A tracked task's work window is the tracker's (the pull writes it).
+      if (fm.tracker_id !== undefined && fm.tracker_id !== null) return;
+      const window = localWorkWindow(status, fm.started, fm.finished, now);
+      for (const field of ["started", "finished"] as const) {
+        if (window[field] === undefined) delete fm[field];
+        else fm[field] = window[field];
+      }
     });
   }
 

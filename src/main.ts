@@ -1,4 +1,5 @@
 import { App, debounce, Editor, MarkdownView, Menu, Notice, Plugin, TFile } from "obsidian";
+import { formatDateTime } from "@/datetime";
 import {
   AxoniteProjectsSettings,
   DEFAULT_SETTINGS,
@@ -1761,6 +1762,15 @@ export default class AxoniteProjectsPlugin extends Plugin {
       if (existing?.trackerUrl !== issue.url) set.tracker_url = issue.url;
       if (!existing || existing.status !== plan.status) set.status = plan.status;
       if (existing?.trackerStatus !== issue.status.name) set.tracker_status = issue.status.name;
+      // The work window is the tracker's, as the status: none there is none here.
+      for (const [field, at, now] of [
+        ["started", issue.started, existing?.started],
+        ["finished", issue.finished, existing?.finished],
+      ] as const) {
+        const value = at === undefined ? undefined : formatDateTime(new Date(at));
+        if (value !== undefined && value !== now) set[field] = value;
+        else if (value === undefined && now !== undefined) remove.push(field);
+      }
       if (!plan.mapped && !existing?.trackerUnmapped) set.tracker_unmapped = true;
       if (plan.mapped && existing?.trackerUnmapped) remove.push("tracker_unmapped");
       if (!existing && plan.title !== undefined) set.title = plan.title;

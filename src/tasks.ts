@@ -106,6 +106,10 @@ export interface StreamTask {
   localOnly: boolean;
   /** `created`, `YYYY-MM-DD HH:mm` (or a bare day), for a stable order. */
   created: string;
+  /** `started`: when work on the task began, `YYYY-MM-DDTHH:mm:ss` (local); the tracker's for a tracked task. */
+  started?: string;
+  /** `finished`: when work on the task ended, `YYYY-MM-DDTHH:mm:ss` (local); the tracker's for a tracked task. */
+  finished?: string;
   /** `tracker`: which tracker the task comes from (`jira`). */
   tracker?: string;
   /** `tracker_id`: the tracker's stable id — present only on a tracker's task. */
@@ -174,6 +178,8 @@ export function parseTaskFrontmatter(
     flags: parseTaskFlags(fm.flags),
     localOnly: asFlag(fm.local_only),
     created,
+    started: asTrimmedString(fm.started) ?? asIsoDate(fm.started),
+    finished: asTrimmedString(fm.finished) ?? asIsoDate(fm.finished),
     tracker: asTrimmedString(fm.tracker)?.toLowerCase(),
     trackerId: asTrimmedString(fm.tracker_id),
     trackerKey: asTrimmedString(fm.tracker_key),
@@ -203,6 +209,27 @@ export function serializeTaskNote(
     "## Описание",
     "",
   ].join("\n");
+}
+
+/**
+ * A local task's work window after its status became `status` at `now`, as the tracker
+ * reads it: work begins with the first status past `todo` (`started` is kept from then
+ * on) and ends with the last move to `done` / `canceled` — `finished` goes while the
+ * task is not closed.
+ */
+export function localWorkWindow(
+  status: string,
+  started: unknown,
+  finished: unknown,
+  now: string,
+): { started?: unknown; finished?: unknown } {
+  const has = (value: unknown): boolean =>
+    value !== undefined && value !== null && String(value).trim().length > 0;
+  const closed = status === "done" || status === "canceled" || status === "cancelled";
+  return {
+    started: has(started) ? started : status === "todo" ? undefined : now,
+    finished: !closed ? undefined : has(finished) ? finished : now,
+  };
 }
 
 /** `true` while the tracker owns the task's status and assignee. */
