@@ -3979,7 +3979,8 @@
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
   transition:
     box-shadow 120ms ease-out,
-    border-color 120ms ease-out;
+    border-color 120ms ease-out,
+    background-color 120ms ease-out;
 }
 
 .axonite-projects-task-card:hover {
@@ -4421,6 +4422,19 @@
 
 .axonite-projects-task-card.is-link-target {
   border-color: var(--interactive-accent);
+}
+
+/* Наведённая задача и задачи на другом конце её связей — с рамкой акцентного цвета
+   (полоса статуса слева остаётся); связанные ещё и на нежно-акцентном фоне, чтобы
+   зависимости читались на всей схеме. */
+.axonite-projects-task-card:hover,
+.axonite-projects-task-card.is-related {
+  border-color: var(--interactive-accent);
+  border-left-color: var(--axonite-task-status-color, var(--background-modifier-border));
+}
+
+.axonite-projects-task-card.is-related {
+  background-color: color-mix(in srgb, var(--interactive-accent) 8%, var(--background-primary));
 }
 
 /* Ручка перетаскивания — полоса у левого края карточки с точками: за неё задачу

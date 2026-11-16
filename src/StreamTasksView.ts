@@ -1432,7 +1432,10 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       const hit = document.createElementNS("http://www.w3.org/2000/svg", "path");
       hit.classList.add("axonite-projects-task-link-hit");
       hit.setAttribute("d", d);
-      hit.addEventListener("pointerenter", () => path.classList.add("is-highlighted"));
+      hit.addEventListener("pointerenter", () => {
+        path.classList.add("is-highlighted");
+        svg.appendChild(path);
+      });
       hit.addEventListener("pointerleave", () => path.classList.remove("is-highlighted"));
       hit.addEventListener("contextmenu", (event) => {
         event.preventDefault();
@@ -1440,16 +1443,31 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       });
       svg.appendChild(hit);
     }
+    // The dragged task's arrows go over the rest.
+    for (const lit of Array.from(
+      svg.querySelectorAll("path.axonite-projects-task-link.is-highlighted"),
+    )) {
+      svg.appendChild(lit);
+    }
   }
 
+  /**
+   * Lights the hovered task's arrows — raised over the others, SVG painting in DOM
+   * order — and frames the tasks at their other ends in the accent colour.
+   */
   private highlightLinks(path: string, on: boolean): void {
     const svg = this.linksEl;
-    if (!svg || this.dragging) return;
+    if (!svg || (on && this.dragging)) return;
     for (const line of Array.from(svg.querySelectorAll("path.axonite-projects-task-link"))) {
       const el = line as SVGPathElement;
       if (el.dataset.from === path || el.dataset.to === path) {
         el.classList.toggle("is-highlighted", on);
+        if (on) svg.appendChild(el);
       }
+    }
+    for (const link of this.links) {
+      const other = link.from === path ? link.to : link.to === path ? link.from : null;
+      if (other !== null) this.cardEls.get(other)?.classList.toggle("is-related", on);
     }
   }
 
