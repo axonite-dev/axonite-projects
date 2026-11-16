@@ -2,6 +2,7 @@ import {
   ItemView,
   Menu,
   Notice,
+  Scope,
   setIcon,
   setTooltip,
   TFolder,
@@ -20,7 +21,7 @@ import {
   formatEstimate,
   isTrackerTask,
   cellKey,
-  cellsAfterDrop,
+  cellsAfterMove,
   conflictsAt,
   filterTasks,
   newConflictsAt,
@@ -93,6 +94,8 @@ const PORT_NEAR = 64;
 const PORT_SNAP = 20;
 /** Distance (px) from the scroll area's edge at which a link drag scrolls it. */
 const AUTOSCROLL_EDGE = 28;
+/** How far (px) a press on the board's empty space travels before it draws a selection frame. */
+const MARQUEE_SLOP = 4;
 
 /** What the card of a task being created shows: a new local task, `draft`, nothing set. */
 const DRAFT_TASK: StreamTask = {
@@ -264,10 +267,12 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   private conflictKeys = new Set<string>();
   private resizeObserver: ResizeObserver | null = null;
   /**
-   * The task being moved by its grip and the floating copy that stands for its hidden
-   * card: its arrows are drawn to the copy, so they follow the pointer.
+   * The tasks being moved by a grip and the floating copies that stand for their hidden
+   * cards: their arrows are drawn to the copies, so they follow the pointer.
    */
-  private floating: { path: string; el: HTMLElement } | null = null;
+  private floating: Map<string, HTMLElement> | null = null;
+  /** The selected tasks (paths): a grip of one of them moves them all. */
+  private selection = new Set<string>();
   /**
    * While a task is moved: the conflicts the board would have with it dropped where the
    * placeholder stands (`taskLinkKey`) — the arrows are coloured by these, not by the
@@ -299,6 +304,37 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   ) {
     super(leaf);
     this.navigation = false;
+    // Esc drops the selection, Mod+A selects every task on the board — unless a field
+    // has the focus, where both keep their usual meaning.
+    this.scope = new Scope(this.app.scope);
+    this.scope.register([], "Escape", () => {
+      if (this.inField() || this.selection.size === 0) return true;
+      this.setSelection(new Set());
+      return false;
+    });
+    this.scope.register(["Mod"], "a", () => {
+      if (this.inField()) return true;
+      this.setSelection(new Set(this.visible.map((task) => task.path)));
+      return false;
+    });
+  }
+
+  private inField(): boolean {
+    const active = this.contentEl.doc.activeElement;
+    return (
+      active instanceof HTMLElement && active.closest("input, textarea, [contenteditable]") !== null
+    );
+  }
+
+  /** Replaces the selection and marks the cards. */
+  private setSelection(next: Set<string>): void {
+    this.selection = next;
+    this.paintSelection();
+  }
+
+  private paintSelection(): void {
+    for (const [path, card] of this.cardEls)
+      card.toggleClass("is-selected", this.selection.has(path));
   }
 
   /** The stream note this screen shows — the identity {@link openStreamTasksTab} matches on. */
@@ -485,7 +521,11 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       { passive: false },
     );
 
+    scroll.addEventListener("pointerdown", (event) => this.beginMarquee(event));
+
     this.positions = new Map(Object.entries(this.slotStore.load(this.streamPath)));
+    const shown = new Set(this.visible.map((task) => task.path));
+    for (const path of this.selection) if (!shown.has(path)) this.selection.delete(path);
     const placement = placeTasks(this.visible, this.positions);
     this.placement = placement;
     this.conflictKeys = new Set(placement.conflicts.map(taskLinkKey));
@@ -825,6 +865,23 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     if (!draft) {
       card.dataset.path = task.path;
       this.cardEls.set(task.path, card);
+      if (this.selection.has(task.path)) card.addClass("is-selected");
+      // ⌘ / Ctrl / Shift + click adds the task to the selection or takes it out — caught
+      // before the card's own clicks (the title's edit, the chips' menus).
+      card.addEventListener(
+        "click",
+        (event) => {
+          if (!(event.metaKey || event.ctrlKey || event.shiftKey)) return;
+          if ((event.target as HTMLElement).closest("input")) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const next = new Set(this.selection);
+          if (next.has(task.path)) next.delete(task.path);
+          else next.add(task.path);
+          this.setSelection(next);
+        },
+        true,
+      );
     }
 
     const grip = card.createDiv({ cls: "axonite-projects-task-grip" });
@@ -1406,7 +1463,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     const byPath = new Map(this.tasks.map((task) => [task.path, task]));
     const floating = this.floating;
     const elOf = (path: string): HTMLElement | undefined =>
-      floating?.path === path ? floating.el : this.cardEls.get(path);
+      floating?.get(path) ?? this.cardEls.get(path);
     for (const link of this.links) {
       const fromEl = elOf(link.from);
       const toEl = elOf(link.to);
@@ -1422,7 +1479,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       }
       const conflicts = this.dragConflictKeys ?? this.conflictKeys;
       if (conflicts.has(taskLinkKey(link))) path.classList.add("is-violated");
-      if (floating && (link.from === floating.path || link.to === floating.path)) {
+      if (floating && (floating.has(link.from) || floating.has(link.to))) {
         path.classList.add("is-highlighted");
       }
       path.dataset.from = link.from;
@@ -1514,16 +1571,124 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
-   * Moves a task by its grip to another cell of the grid: the card follows the pointer
-   * as a ghost, and a placeholder stands in the cell under the pointer — the nearest
-   * column and row, up to the empty ones right of and below the occupied cells. When that
-   * cell holds a task, it moves one row down, with every task right below it down to the
-   * first free cell (`cellsAfterDrop`), and the board shows that as it would be. When the
-   * dependencies do not allow the task in that column (`newConflictsAt`) the placeholder
-   * turns red, as do the arrows and the cards at both ends of every link the drop would
-   * break. The drop keeps every task's row and, when the task changed columns, pins it
-   * there whatever the dependencies say: the conflict is then drawn on the board, not
-   * refused. Escape cancels; the board scrolls at its edges.
+   * Selects tasks with a frame: a press on the board's empty space (an empty cell
+   * included) drawn out past {@link MARQUEE_SLOP} spans a rectangle, and the cards it
+   * touches are selected — added to the selection with ⌘ / Ctrl / Shift held, else in
+   * its place. A press without travel drops the selection (an empty cell's add button
+   * still works); the click after a frame is swallowed. The board scrolls at its edges.
+   */
+  private beginMarquee(event: PointerEvent): void {
+    if (event.button !== 0 || this.dragging) return;
+    if (!this.boardEl || !this.scrollEl) return;
+    // The board and its scroller are read anew each time: the press may blur an open
+    // field, whose commit redraws the board under the frame.
+    const board = (): HTMLElement => this.boardEl as HTMLElement;
+    const scroll = (): HTMLElement => this.scrollEl as HTMLElement;
+    const target = event.target as HTMLElement;
+    if (target.closest(".axonite-projects-task-card, input, button, a")) return;
+    const win = board().win;
+    const additive = event.metaKey || event.ctrlKey || event.shiftKey;
+    const base = additive ? new Set(this.selection) : new Set<string>();
+    // The frame is kept in the board's units, so it stays put on the board as it scrolls.
+    const toBoard = (x: number, y: number): { x: number; y: number } => {
+      const origin = board().getBoundingClientRect();
+      const scale = this.boardScale();
+      return { x: (x - origin.left) / scale, y: (y - origin.top) / scale };
+    };
+    const start = toBoard(event.clientX, event.clientY);
+    const press = { x: event.clientX, y: event.clientY };
+    let last = press;
+    let frame: HTMLElement | null = null;
+    let autoDx = 0;
+    let autoDy = 0;
+    let raf = 0;
+
+    const update = (): void => {
+      if (!frame) return;
+      const end = toBoard(last.x, last.y);
+      const box = {
+        left: Math.min(start.x, end.x),
+        top: Math.min(start.y, end.y),
+        right: Math.max(start.x, end.x),
+        bottom: Math.max(start.y, end.y),
+      };
+      frame.style.left = `${box.left}px`;
+      frame.style.top = `${box.top}px`;
+      frame.style.width = `${box.right - box.left}px`;
+      frame.style.height = `${box.bottom - box.top}px`;
+      const next = new Set(base);
+      for (const [path, card] of this.cardEls) {
+        const rect = card.getBoundingClientRect();
+        const a = toBoard(rect.left, rect.top);
+        const b = toBoard(rect.right, rect.bottom);
+        if (a.x < box.right && b.x > box.left && a.y < box.bottom && b.y > box.top) next.add(path);
+      }
+      this.setSelection(next);
+    };
+    const pump = (): void => {
+      if (autoDx === 0 && autoDy === 0) {
+        raf = 0;
+        return;
+      }
+      scroll().scrollTop += autoDy;
+      scroll().scrollLeft += autoDx;
+      update();
+      raf = requestAnimationFrame(pump);
+    };
+    const onMove = (move: PointerEvent): void => {
+      if (move.pointerId !== event.pointerId) return;
+      last = { x: move.clientX, y: move.clientY };
+      if (!frame) {
+        if (Math.hypot(last.x - press.x, last.y - press.y) < MARQUEE_SLOP) return;
+        frame = board().createDiv({ cls: "axonite-projects-tasks-marquee" });
+        board().addClass("is-selecting");
+      }
+      update();
+      if (!frame.isConnected) board().appendChild(frame);
+      const box = scroll().getBoundingClientRect();
+      autoDy =
+        last.y < box.top + AUTOSCROLL_EDGE ? -8 : last.y > box.bottom - AUTOSCROLL_EDGE ? 8 : 0;
+      autoDx =
+        last.x < box.left + AUTOSCROLL_EDGE ? -8 : last.x > box.right - AUTOSCROLL_EDGE ? 8 : 0;
+      if ((autoDx !== 0 || autoDy !== 0) && raf === 0) raf = requestAnimationFrame(pump);
+    };
+    const onUp = (up: PointerEvent): void => {
+      if (up.pointerId !== event.pointerId) return;
+      win.removeEventListener("pointermove", onMove, true);
+      win.removeEventListener("pointerup", onUp, true);
+      win.removeEventListener("pointercancel", onUp, true);
+      if (raf) cancelAnimationFrame(raf);
+      if (frame) {
+        frame.remove();
+        board().removeClass("is-selecting");
+        // The release ends a frame, not a click on what lies under it.
+        const swallow = (click: MouseEvent): void => {
+          click.stopPropagation();
+          click.preventDefault();
+        };
+        win.addEventListener("click", swallow, { capture: true, once: true });
+        win.setTimeout(() => win.removeEventListener("click", swallow, true), 0);
+      } else if (!additive && this.selection.size > 0) {
+        this.setSelection(new Set());
+      }
+    };
+    win.addEventListener("pointermove", onMove, true);
+    win.addEventListener("pointerup", onUp, true);
+    win.addEventListener("pointercancel", onUp, true);
+  }
+
+  /**
+   * Moves a task by its grip to another cell of the grid — or, when the task is
+   * selected with others, the whole selection, each keeping its offset from it (none
+   * going left of the first column or above the first row): the cards follow the pointer
+   * as ghosts, and placeholders stand in the cells they would take. A task holding such
+   * a cell moves down, with every task right below it, to the first free cell
+   * (`cellsAfterMove`), and the board shows that as it would be. When the dependencies
+   * do not allow the tasks in those columns (`newConflictsAt`) the placeholders turn red,
+   * as do the arrows and the cards at both ends of every link the drop would break. The
+   * drop keeps every task's row and, when the tasks changed columns, pins them there
+   * whatever the dependencies say: the conflict is then drawn on the board, not refused.
+   * Escape cancels; the board scrolls at its edges.
    */
   private beginMoveDrag(event: PointerEvent, task: StreamTask): void {
     if (event.button !== 0) return;
@@ -1539,8 +1704,22 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     // target loses the pointer, so the release would never arrive.
     const win = board.win;
 
+    // The moved tasks: the selection when the grabbed task is in it, else the task alone.
+    const group = (
+      this.selection.has(task.path) ? [...this.selection].filter((path) => path !== task.path) : []
+    ).filter((path) => this.cardEls.has(path) && placement.slotOf.has(path));
+    group.push(task.path);
+    const origin = new Map(
+      group.map((path) => [
+        path,
+        { slot: placement.slotOf.get(path) ?? 0, row: placement.rowOf.get(path) ?? 0 },
+      ]),
+    );
     const fromSlot = placement.slotOf.get(task.path) ?? 0;
     const fromRow = placement.rowOf.get(task.path) ?? 0;
+    // The grabbed task goes no further left or up than the group allows.
+    const minSlot = fromSlot - Math.min(...[...origin.values()].map((cell) => cell.slot));
+    const minRow = fromRow - Math.min(...[...origin.values()].map((cell) => cell.row));
     // The cell under the pointer, from the grid's pitch measured on its first cells, so
     // a point past the edge of the grid names a cell there too: the grid grows to it.
     const cellAt = (x: number, y: number): { slot: number; row: number } => {
@@ -1551,74 +1730,101 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       const pitchX = Math.max(1, right.left - first.left);
       const pitchY = Math.max(1, below.top - first.top);
       return {
-        slot: Math.max(0, Math.round((x - first.left - first.width / 2) / pitchX)),
-        row: Math.max(0, Math.round((y - first.top - first.height / 2) / pitchY)),
+        slot: Math.max(minSlot, Math.round((x - first.left - first.width / 2) / pitchX)),
+        row: Math.max(minRow, Math.round((y - first.top - first.height / 2) / pitchY)),
       };
     };
 
     const rect = card.getBoundingClientRect();
     const offset = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-    const ghost = card.cloneNode(true) as HTMLElement;
-    ghost.addClass("is-ghost");
-    // The copy lives outside the board, so it takes the board's scale itself.
+    // The copies live outside the board, so they take the board's scale themselves.
     const scale = this.boardScale();
-    ghost.style.width = `${rect.width / scale}px`;
-    ghost.style.scale = String(scale);
-    ghost.style.transformOrigin = "top left";
-    board.doc.body.appendChild(ghost);
-    this.floating = { path: task.path, el: ghost };
-    // The placeholder takes the card's place at once, so nothing shifts on the press.
-    const placeholder = createDiv({ cls: "axonite-projects-task-placeholder" });
-    card.before(placeholder);
-    card.addClass("is-moving");
+    const ghosts = new Map<string, { el: HTMLElement; dx: number; dy: number }>();
+    const placeholders = new Map<string, HTMLElement>();
+    for (const path of group) {
+      const el = this.cardEls.get(path) as HTMLElement;
+      const box = el.getBoundingClientRect();
+      const ghost = el.cloneNode(true) as HTMLElement;
+      ghost.addClass("is-ghost");
+      ghost.removeClass("is-selected");
+      ghost.style.width = `${box.width / scale}px`;
+      ghost.style.scale = String(scale);
+      ghost.style.transformOrigin = "top left";
+      // The grabbed card's copy goes last, over the others.
+      board.doc.body.appendChild(ghost);
+      ghosts.set(path, { el: ghost, dx: box.left - rect.left, dy: box.top - rect.top });
+      // The placeholder takes the card's place at once, so nothing shifts on the press.
+      const placeholder = createDiv({ cls: "axonite-projects-task-placeholder" });
+      el.before(placeholder);
+      el.addClass("is-moving");
+      placeholders.set(path, placeholder);
+    }
+    this.floating = new Map([...ghosts].map(([path, ghost]) => [path, ghost.el]));
     board.addClass("is-moving");
 
     let last = { x: event.clientX, y: event.clientY };
-    let targetSlot = fromSlot;
-    let targetRow = fromRow;
+    let delta = { slot: 0, row: 0 };
+    let moves = new Map<string, { slot: number; row: number }>();
     let shown = "";
     let autoDx = 0;
     let autoDy = 0;
     let raf = 0;
 
     const update = (): void => {
-      ghost.style.left = `${last.x - offset.x}px`;
-      ghost.style.top = `${last.y - offset.y}px`;
-      ({ slot: targetSlot, row: targetRow } = cellAt(last.x, last.y));
-      // Room for the target and one more cell beyond it, so the pointer can go on.
-      this.growGrid(targetSlot + 2, targetRow + 2);
-      const key = cellKey(targetSlot, targetRow);
+      for (const { el, dx, dy } of ghosts.values()) {
+        el.style.left = `${last.x - offset.x + dx}px`;
+        el.style.top = `${last.y - offset.y + dy}px`;
+      }
+      const target = cellAt(last.x, last.y);
+      delta = { slot: target.slot - fromSlot, row: target.row - fromRow };
+      const key = cellKey(delta.slot, delta.row);
       if (key !== shown) {
         shown = key;
+        moves = new Map(
+          [...origin].map(([path, cell]) => [
+            path,
+            { slot: cell.slot + delta.slot, row: cell.row + delta.row },
+          ]),
+        );
         // Lay the board out as the drop would leave it: the shifted cards in their new
-        // cells, the placeholder in the target one.
-        const next = cellsAfterDrop(placement, task.path, targetSlot, targetRow);
-        // A shift down may push a card past the grid's last row: grow to hold it.
-        this.growGrid(0, Math.max(...[...next.values()].map((cell) => cell.row)) + 2);
+        // cells, the placeholders in the target ones.
+        const next = cellsAfterMove(placement, moves);
+        // Room for the targets and one more cell beyond them, so the pointer can go on;
+        // a shift down may push a card past the grid's last row too.
+        const cells = [...next.values()];
+        this.growGrid(
+          Math.max(...cells.map((cell) => cell.slot)) + 2,
+          Math.max(...cells.map((cell) => cell.row)) + 2,
+        );
+        const targets = new Set<string>();
         for (const [path, cell] of next) {
-          if (path === task.path) continue;
-          const el = this.cardEls.get(path);
           const home = this.cellEls.get(cellKey(cell.slot, cell.row));
-          if (el && home && el.parentElement !== home) home.appendChild(el);
+          if (!home) continue;
+          const placeholder = placeholders.get(path);
+          if (placeholder) {
+            targets.add(cellKey(cell.slot, cell.row));
+            if (placeholder.parentElement !== home) home.appendChild(placeholder);
+            continue;
+          }
+          const el = this.cardEls.get(path);
+          if (el && el.parentElement !== home) home.appendChild(el);
         }
-        this.cellEls.get(key)?.appendChild(placeholder);
         for (const [cellId, cell] of this.cellEls)
-          cell.toggleClass("is-drop-target", cellId === key);
+          cell.toggleClass("is-drop-target", targets.has(cellId));
       }
-      const conflicts =
-        targetSlot === fromSlot
-          ? []
-          : newConflictsAt(this.visible, this.positions, task.path, targetSlot);
-      placeholder.toggleClass("is-conflict", conflicts.length > 0);
-      this.dragConflictKeys =
-        targetSlot === fromSlot
+      const slots =
+        delta.slot === 0
           ? null
-          : new Set(
-              conflictsAt(this.visible, this.positions, task.path, targetSlot).map(taskLinkKey),
-            );
-      // The arrows follow: the moved task's to its floating copy, the rest to the cards
-      // in their cells; the cards at both ends of a link the drop would break turn red,
-      // as after it.
+          : new Map([...moves].map(([path, cell]) => [path, cell.slot] as [string, number]));
+      const added = slots ? newConflictsAt(this.visible, this.positions, slots) : [];
+      for (const placeholder of placeholders.values())
+        placeholder.toggleClass("is-conflict", added.length > 0);
+      this.dragConflictKeys = slots
+        ? new Set(conflictsAt(this.visible, this.positions, slots).map(taskLinkKey))
+        : null;
+      // The arrows follow: the moved tasks' to their floating copies, the rest to the
+      // cards in their cells; the cards at both ends of a link the drop would break turn
+      // red, as after it.
       this.layoutLinks();
       const keys = this.dragConflictKeys ?? this.conflictKeys;
       const marked = new Set(
@@ -1627,7 +1833,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
           .flatMap((link) => [link.from, link.to]),
       );
       for (const [path, el] of this.cardEls) el.toggleClass("is-conflict", marked.has(path));
-      ghost.toggleClass("is-conflict", marked.has(task.path));
+      for (const [path, { el }] of ghosts) el.toggleClass("is-conflict", marked.has(path));
     };
 
     const pump = (): void => {
@@ -1663,7 +1869,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       win.removeEventListener("pointercancel", onCancel, true);
       win.removeEventListener("keydown", onKey, true);
       if (raf) cancelAnimationFrame(raf);
-      ghost.remove();
+      for (const { el } of ghosts.values()) el.remove();
       this.floating = null;
       this.dragConflictKeys = null;
       board.removeClass("is-moving");
@@ -1674,15 +1880,10 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       if (up.pointerId !== event.pointerId) return;
       finish();
       try {
-        if (targetSlot !== fromSlot || targetRow !== fromRow) {
+        if (delta.slot !== 0 || delta.row !== 0) {
           this.slotStore.save(
             this.streamPath,
-            dropPositions(this.tasks, this.positions, placement, {
-              path: task.path,
-              slot: targetSlot,
-              row: targetRow,
-              move: targetSlot !== fromSlot,
-            }),
+            dropPositions(this.tasks, this.positions, placement, moves, delta.slot !== 0),
           );
         }
       } finally {

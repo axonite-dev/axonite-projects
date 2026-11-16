@@ -441,76 +441,100 @@ export function placeTasks(
   };
 }
 
+/** Where the tasks of a move go: each moved task's target cell. */
+export type TaskMoves = ReadonlyMap<string, { slot: number; row: number }>;
+
 /**
- * The cells after the task at `path` is dropped into (`slot`, `row`): it takes that
- * cell, and the task holding it — with every task right below it, down to the first
- * free cell — moves one row down. The rest stay. What a drag shows, and what a drop
- * writes.
+ * The cells after the tasks in `moves` are dropped into their target cells: each takes
+ * its cell, and a task left standing in one of them — with every task right below it,
+ * down to the first free cell — moves down as far as it must. The cells the moved tasks
+ * leave are free; the rest stay. What a drag shows, and what a drop writes.
  */
+export function cellsAfterMove(
+  placement: TaskPlacement,
+  moves: TaskMoves,
+): Map<string, { slot: number; row: number }> {
+  const out = new Map<string, { slot: number; row: number }>();
+  const taken = new Set<string>();
+  for (const [path, cell] of moves) {
+    out.set(path, { ...cell });
+    taken.add(cellKey(cell.slot, cell.row));
+  }
+  // The tasks that stay, top to bottom in each column: one standing in a taken cell
+  // goes down to the next free one, and so pushes the one right below it.
+  const staying = [...placement.slotOf.keys()]
+    .filter((path) => !moves.has(path))
+    .map((path) => ({
+      path,
+      slot: placement.slotOf.get(path) ?? 0,
+      row: placement.rowOf.get(path) ?? 0,
+    }))
+    .sort((a, b) => a.slot - b.slot || a.row - b.row);
+  for (const task of staying) {
+    let row = task.row;
+    while (taken.has(cellKey(task.slot, row))) row++;
+    taken.add(cellKey(task.slot, row));
+    out.set(task.path, { slot: task.slot, row });
+  }
+  return out;
+}
+
+/** {@link cellsAfterMove} for one task dropped into (`slot`, `row`). */
 export function cellsAfterDrop(
   placement: TaskPlacement,
   path: string,
   slot: number,
   row: number,
 ): Map<string, { slot: number; row: number }> {
-  const out = new Map<string, { slot: number; row: number }>();
-  for (const [task, taskSlot] of placement.slotOf) {
-    out.set(task, { slot: taskSlot, row: placement.rowOf.get(task) ?? 0 });
-  }
-  for (let r = row; ; r++) {
-    const occupant = placement.cells.get(cellKey(slot, r));
-    if (occupant === undefined || occupant === path) break;
-    out.set(occupant, { slot, row: r + 1 });
-  }
-  out.set(path, { slot, row });
-  return out;
+  return cellsAfterMove(placement, new Map([[path, { slot, row }]]));
 }
 
 /**
- * The conflicts moving the task at `path` to `slot` (pinning it there) would add to
- * those the board already has — what a drag shows before the drop. Unpinned tasks
- * after it follow it, so they add nothing; a pinned one they cannot pass does.
+ * The conflicts moving the tasks to the slots in `slots` (pinning them there) would add
+ * to those the board already has — what a drag shows before the drop. Unpinned tasks
+ * after them follow them, so they add nothing; a pinned one they cannot pass does.
  */
 export function newConflictsAt(
   tasks: readonly StreamTask[],
   positions: ReadonlyMap<string, TaskPosition>,
-  path: string,
-  slot: number,
+  slots: ReadonlyMap<string, number>,
 ): TaskLink[] {
   const before = new Set(placeTasks(tasks, positions).conflicts.map(taskLinkKey));
-  return conflictsAt(tasks, positions, path, slot).filter((link) => !before.has(taskLinkKey(link)));
+  return conflictsAt(tasks, positions, slots).filter((link) => !before.has(taskLinkKey(link)));
 }
 
-/** Every conflict of the board with the task at `path` moved to `slot` (pinned there). */
+/** Every conflict of the board with the tasks moved to the slots in `slots` (pinned there). */
 export function conflictsAt(
   tasks: readonly StreamTask[],
   positions: ReadonlyMap<string, TaskPosition>,
-  path: string,
-  slot: number,
+  slots: ReadonlyMap<string, number>,
 ): TaskLink[] {
   const next = new Map(positions);
-  next.set(path, { ...next.get(path), slot });
+  for (const [path, slot] of slots) next.set(path, { ...next.get(path), slot });
   return placeTasks(tasks, next).conflicts;
 }
 
 /**
- * The positions after a drop of the task at `path` into (`slot`, `row`): every task
- * keeps the row it stands in (so nothing jumps later), the cells shift as
- * {@link cellsAfterDrop} says, and the dropped task is pinned to the slot when it
- * changed columns (`move`; a move within its column leaves it following its
+ * The positions after a drop of the tasks in `moves` into their cells: every task keeps
+ * the row it stands in (so nothing jumps later), the cells shift as
+ * {@link cellsAfterMove} says, and the moved tasks are pinned to their slots when they
+ * changed columns (`pin`; a move within the columns leaves them following their
  * dependencies). Entries of tasks no longer in the stream are dropped.
  */
 export function dropPositions(
   tasks: readonly StreamTask[],
   positions: ReadonlyMap<string, TaskPosition>,
   placement: TaskPlacement,
-  drop: { path: string; slot: number; row: number; move: boolean },
+  moves: TaskMoves,
+  pin: boolean,
 ): Record<string, TaskPosition> {
   const next = new Map(positions);
-  for (const [path, cell] of cellsAfterDrop(placement, drop.path, drop.slot, drop.row)) {
+  for (const [path, cell] of cellsAfterMove(placement, moves)) {
     next.set(path, { ...next.get(path), row: cell.row });
   }
-  if (drop.move) next.set(drop.path, { ...next.get(drop.path), slot: drop.slot });
+  if (pin) {
+    for (const [path, cell] of moves) next.set(path, { ...next.get(path), slot: cell.slot });
+  }
   return prunePositions(tasks, next);
 }
 

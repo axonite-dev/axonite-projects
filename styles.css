@@ -4437,6 +4437,33 @@
   background-color: color-mix(in srgb, var(--interactive-accent) 8%, var(--background-primary));
 }
 
+/* Выделенная задача (⌘ / Shift + клик, рамка по пустому месту доски): акцентная
+   обводка поверх рамки и нежно-акцентный фон; ручка любой выделенной двигает их все. */
+.axonite-projects-task-card.is-selected {
+  border-color: var(--interactive-accent);
+  border-left-color: var(--axonite-task-status-color, var(--background-modifier-border));
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 1px;
+  background-color: color-mix(in srgb, var(--interactive-accent) 12%, var(--background-primary));
+}
+
+/* Рамка выделения, которую тянут по пустому месту доски. */
+.axonite-projects-tasks-marquee {
+  position: absolute;
+  z-index: 3;
+  border: 1px solid var(--interactive-accent);
+  background-color: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
+  pointer-events: none;
+}
+
+.axonite-projects-tasks-board.is-selecting {
+  user-select: none;
+}
+
+.axonite-projects-tasks-board.is-selecting .axonite-projects-task-ghost {
+  opacity: 0;
+}
+
 /* Ручка перетаскивания — полоса у левого края карточки с точками: за неё задачу
    переносят из колонки в колонку. Поставленная вручную — с точками акцентного цвета. */
 .axonite-projects-task-grip {
