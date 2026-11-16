@@ -156,6 +156,16 @@ export interface TrackerContainer {
   url: string;
 }
 
+/** The sprint a task is in, as the tracker has it. */
+export interface TrackerSprintRef {
+  id: string;
+  name: string;
+  /** The first day, `YYYY-MM-DD` (local); absent while the sprint is not started. */
+  start?: string;
+  /** The last day, `YYYY-MM-DD` (local); absent while the sprint has no dates. */
+  end?: string;
+}
+
 /** A task of a container as the tracker has it, in the neutral shape the notes take. */
 export interface TrackerIssue {
   /** Stable id — a key changes when the issue moves between projects. */
@@ -179,6 +189,11 @@ export interface TrackerIssue {
   finished?: number;
   /** Links to the issue's pull requests; absent when they could not be read. */
   pullRequests?: string[];
+  /**
+   * The issue's sprint — the open one it is in, else the last closed one; `null` when it
+   * is in none, absent when the tracker has no sprints field.
+   */
+  sprint?: TrackerSprintRef | null;
 }
 
 /** The `tasks` capability: a container's issues, pulled into the stream's task notes. */

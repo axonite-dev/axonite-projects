@@ -3958,6 +3958,80 @@
   flex: 1 1 auto;
 }
 
+/* Проекция на спринты: первая строка сетки — шапки спринтов, за ячейками каждой группы
+   колонок — полоса до середины соседних промежутков. Только просмотр. */
+.axonite-projects-tasks-board.is-sprints {
+  grid-template-rows: auto repeat(var(--axonite-task-rows, 2), var(--axonite-task-card-h));
+  isolation: isolate;
+  padding-top: 0;
+}
+
+.axonite-projects-tasks-sprint-band {
+  z-index: -1;
+  margin: 0 -30px calc(-1 * var(--size-4-4));
+  border-radius: var(--radius-l);
+  background: var(--background-secondary);
+  pointer-events: none;
+}
+
+.axonite-projects-tasks-sprint-band.is-odd {
+  background: var(--background-secondary-alt);
+}
+
+.axonite-projects-tasks-sprint-band.is-current {
+  background: color-mix(in srgb, var(--interactive-accent) 8%, var(--background-primary));
+}
+
+.axonite-projects-tasks-sprint-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: baseline;
+  gap: var(--size-4-2);
+  min-width: 0;
+  margin: 0 -30px;
+  padding: var(--size-4-3) calc(30px + var(--size-4-1)) var(--size-4-2);
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  font-size: var(--font-ui-small);
+  white-space: nowrap;
+}
+
+.axonite-projects-tasks-sprint-name {
+  overflow: hidden;
+  font-weight: var(--font-semibold);
+  text-overflow: ellipsis;
+}
+
+.axonite-projects-tasks-sprint-dates,
+.axonite-projects-tasks-sprint-count {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.axonite-projects-tasks-sprint-count {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.axonite-projects-tasks-sprint-head.is-current {
+  border-bottom-color: var(--interactive-accent);
+}
+
+.axonite-projects-tasks-sprint-head.is-current .axonite-projects-tasks-sprint-name {
+  color: var(--text-accent);
+}
+
+.axonite-projects-tasks-sprint-head.is-past .axonite-projects-tasks-sprint-name,
+.axonite-projects-tasks-sprint-head.is-future .axonite-projects-tasks-sprint-name {
+  color: var(--text-muted);
+}
+
+.axonite-projects-tasks-sprints.is-filtered {
+  color: var(--text-accent);
+}
+
 /* Пока задачу тащат, ячейки сетки обозначены пунктиром. */
 .axonite-projects-tasks-board.is-moving .axonite-projects-tasks-cell {
   outline: 1px dashed var(--background-modifier-border);

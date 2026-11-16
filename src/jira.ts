@@ -7,6 +7,7 @@ import type {
   TasksProvider,
   TrackerContainer,
   TrackerIssue,
+  TrackerSprintRef,
   TrackerStatus,
   TrackerStatusCategory,
   TrackerUser,
@@ -257,6 +258,8 @@ interface SiteFields {
   points: string[];
   /** The «Development» field — the summary of the issue's branches, commits and pull requests. */
   development?: string;
+  /** The «Sprint» field (Jira Software's `gh-sprint`). */
+  sprint?: string;
 }
 
 /** The fields the pull needs per site, read once (`GET /rest/api/3/field`). */
@@ -281,6 +284,7 @@ function siteFields(auth: IntegrationAuth): Promise<SiteFields> {
         if (/^story ?points?( estimate)?$/i.test(name)) result.points.push(id);
         const custom = asText(asObject(field?.schema)?.custom) ?? "";
         if (custom.endsWith(":devsummarycf")) result.development ??= id;
+        if (custom.endsWith(":gh-sprint")) result.sprint ??= id;
       }
       return result;
     });
@@ -490,7 +494,46 @@ async function issueWithWindow(
     timeOf(fields?.created),
     timeOf(fields?.resolutiondate),
   );
-  return { ...issue, ...window, pullRequests };
+  const sprint = known.sprint ? currentSprintOf(fields?.[known.sprint]) : undefined;
+  return { ...issue, ...window, pullRequests, sprint };
+}
+
+/** A Jira date-time (`2026-11-02T09:00:00.000Z`) as the local day `YYYY-MM-DD`. */
+function localDayOf(value: unknown): string | undefined {
+  const at = timeOf(value);
+  if (at === undefined) return undefined;
+  const date = new Date(at);
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/**
+ * The sprint an issue is in by its «Sprint» field (every sprint it has been in): the
+ * active one, else a future one, else the closed one that ended last; `null` for none.
+ */
+function currentSprintOf(value: unknown): TrackerSprintRef | null {
+  const rank: Record<string, number> = { active: 0, future: 1, closed: 2 };
+  let best: { ref: TrackerSprintRef; rank: number; at: number } | null = null;
+  for (const raw of asArray(value)) {
+    const item = asObject(raw);
+    const id = item?.id === undefined || item.id === null ? undefined : String(item.id);
+    const name = asText(item?.name);
+    if (!id || !name) continue;
+    const state = (asText(item?.state) ?? "").toLowerCase();
+    const candidate = {
+      ref: { id, name, start: localDayOf(item?.startDate), end: localDayOf(item?.endDate) },
+      rank: rank[state] ?? 3,
+      at: timeOf(item?.completeDate) ?? timeOf(item?.endDate) ?? (Number(id) || 0),
+    };
+    if (
+      !best ||
+      candidate.rank < best.rank ||
+      (candidate.rank === best.rank && candidate.at > best.at)
+    ) {
+      best = candidate;
+    }
+  }
+  return best?.ref ?? null;
 }
 
 /** The pull requests' part of a development summary: how many, and in which kinds of tools. */
@@ -660,6 +703,7 @@ export const jiraTasks: TasksProvider = {
       "resolutiondate",
       ...known.points,
       ...(known.development ? [known.development] : []),
+      ...(known.sprint ? [known.sprint] : []),
     ].join(",");
     let jql = `parent = ${jqlString(ref)}`;
     if (changedWithinMinutes !== undefined) {

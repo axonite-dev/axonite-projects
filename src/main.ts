@@ -1777,6 +1777,20 @@ export default class AxoniteProjectsPlugin extends Plugin {
         if (prs.length > 0) set.pull_requests = prs;
         else remove.push("pull_requests");
       }
+      // The sprint is the tracker's, as the status — kept when the site has no sprints field.
+      if (issue.sprint !== undefined) {
+        const sprint = issue.sprint;
+        const now = existing?.trackerSprint;
+        for (const [field, value, was] of [
+          ["tracker_sprint", sprint?.name, now?.name],
+          ["tracker_sprint_id", sprint?.id, now?.id],
+          ["tracker_sprint_start", sprint?.start, now?.start],
+          ["tracker_sprint_end", sprint?.end, now?.end],
+        ] as const) {
+          if (value !== undefined && value !== was) set[field] = value;
+          else if (value === undefined && was !== undefined) remove.push(field);
+        }
+      }
       if (!plan.mapped && !existing?.trackerUnmapped) set.tracker_unmapped = true;
       if (plan.mapped && existing?.trackerUnmapped) remove.push("tracker_unmapped");
       if (!existing && plan.title !== undefined) set.title = plan.title;

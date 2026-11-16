@@ -124,6 +124,19 @@ export interface StreamTask {
   trackerUnmapped?: boolean;
   /** `pull_requests`: links to the task's pull requests (the tracker's for a tracked task). */
   pullRequests: string[];
+  /**
+   * `tracker_sprint` (the name), `tracker_sprint_id`, `tracker_sprint_start` /
+   * `tracker_sprint_end` (`YYYY-MM-DD`): the tracker's sprint the task is in.
+   */
+  trackerSprint?: TaskSprint;
+}
+
+/** A tracker's sprint as a task note keeps it. */
+export interface TaskSprint {
+  id: string;
+  name: string;
+  start?: string;
+  end?: string;
 }
 
 function asTrimmedString(value: unknown): string | undefined {
@@ -189,6 +202,19 @@ export function parseTaskFrontmatter(
     trackerStatus: asTrimmedString(fm.tracker_status),
     trackerUnmapped: asFlag(fm.tracker_unmapped) || undefined,
     pullRequests: parsePullRequests(fm.pull_requests),
+    trackerSprint: parseTaskSprint(fm),
+  };
+}
+
+/** The `tracker_sprint*` fields; `undefined` without a name. */
+function parseTaskSprint(fm: RawFrontmatter): TaskSprint | undefined {
+  const name = asTrimmedString(fm.tracker_sprint);
+  if (name === undefined) return undefined;
+  return {
+    id: asTrimmedString(fm.tracker_sprint_id) ?? name,
+    name,
+    start: asIsoDate(fm.tracker_sprint_start),
+    end: asIsoDate(fm.tracker_sprint_end),
   };
 }
 
@@ -438,6 +464,102 @@ export function placeTasks(
     rowCount: Math.max(0, ...[...rowOf.values()].map((row) => row + 1)),
     links,
     conflicts,
+  };
+}
+
+// --- Projection on sprints ------------------------------------------------------------
+
+/** A group of columns of the sprints' projection: one sprint, or the tasks in none. */
+export interface SprintGroup {
+  /** The sprint; `null` for the rightmost group — the tasks in no sprint (the future). */
+  sprint: TaskSprint | null;
+  /** The group's first column. */
+  first: number;
+  /** How many columns it spans (at least one). */
+  span: number;
+  /** How many of the tasks are in it. */
+  count: number;
+}
+
+/** The board laid out by sprints: the placement with its columns regrouped. */
+export interface SprintProjection {
+  placement: TaskPlacement;
+  /** The groups left to right; the last is always the future's. */
+  groups: SprintGroup[];
+}
+
+/** Sprints in time order: by start (an undated one after the dated), then by id, then name. */
+export function compareSprints(a: TaskSprint, b: TaskSprint): number {
+  if (a.start !== b.start) {
+    if (a.start === undefined) return 1;
+    if (b.start === undefined) return -1;
+    return a.start.localeCompare(b.start);
+  }
+  const ia = Number(a.id);
+  const ib = Number(b.id);
+  if (Number.isFinite(ia) && Number.isFinite(ib) && ia !== ib) return ia - ib;
+  return a.id.localeCompare(b.id) || a.name.localeCompare(b.name);
+}
+
+/**
+ * Projects a placement on the sprints its tasks are in: only the sprints some task is
+ * in get columns, in time order, then one group for the tasks in no sprint. Inside a
+ * group the columns are the placement's own, in their order, with the ones none of its
+ * tasks stands in left out; a task keeps its row and one cell. Nothing is stored — the
+ * projection is a reading of the board, and a link whose waiting task now stands in its
+ * predecessor's column or left of it is a conflict as on the board itself.
+ */
+export function projectOnSprints(
+  tasks: readonly StreamTask[],
+  placement: TaskPlacement,
+): SprintProjection {
+  const sprints = new Map<string, TaskSprint>();
+  const members = new Map<string | null, StreamTask[]>([[null, []]]);
+  for (const task of tasks) {
+    if (!placement.slotOf.has(task.path)) continue;
+    const sprint = task.trackerSprint ?? null;
+    if (sprint && !sprints.has(sprint.id)) sprints.set(sprint.id, sprint);
+    const key = sprint?.id ?? null;
+    const list = members.get(key) ?? [];
+    list.push(task);
+    members.set(key, list);
+  }
+  const order: (TaskSprint | null)[] = [...[...sprints.values()].sort(compareSprints), null];
+
+  const slotOf = new Map<string, number>();
+  const groups: SprintGroup[] = [];
+  let cursor = 0;
+  for (const sprint of order) {
+    const list = members.get(sprint?.id ?? null) ?? [];
+    const slots = [...new Set(list.map((task) => placement.slotOf.get(task.path) ?? 0))].sort(
+      (a, b) => a - b,
+    );
+    const column = new Map(slots.map((slot, i) => [slot, cursor + i]));
+    for (const task of list) {
+      slotOf.set(task.path, column.get(placement.slotOf.get(task.path) ?? 0) ?? cursor);
+    }
+    const span = Math.max(1, slots.length);
+    groups.push({ sprint, first: cursor, span, count: list.length });
+    cursor += span;
+  }
+
+  const rowOf = new Map(placement.rowOf);
+  const cells = new Map<string, string>();
+  for (const [path, slot] of slotOf) cells.set(cellKey(slot, rowOf.get(path) ?? 0), path);
+  const conflicts = placement.links.filter(
+    (link) => (slotOf.get(link.to) ?? 0) <= (slotOf.get(link.from) ?? 0),
+  );
+  return {
+    placement: {
+      slotOf,
+      rowOf,
+      cells,
+      columnCount: cursor,
+      rowCount: placement.rowCount,
+      links: placement.links,
+      conflicts,
+    },
+    groups,
   };
 }
 

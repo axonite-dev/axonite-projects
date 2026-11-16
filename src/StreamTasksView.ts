@@ -47,6 +47,8 @@ import {
   TaskFilter,
   TaskPosition,
   pullRequestLabel,
+  projectOnSprints,
+  SprintGroup,
 } from "@/tasks";
 
 /** View type of a stream's tasks screen — also the `data-type` its leaf carries. */
@@ -60,6 +62,8 @@ interface StreamTasksViewState {
   stream: string;
   /** The board's scale (see {@link TASK_ZOOM_MIN} … {@link TASK_ZOOM_MAX}); 1 when absent. */
   zoom?: number;
+  /** The board projected on the sprints (see {@link projectOnSprints}); off when absent. */
+  sprints?: boolean;
 }
 
 /** The board's scale bounds: far enough out to see a large stream whole. */
@@ -75,6 +79,26 @@ function clampZoom(zoom: number): number {
 function readZoom(raw: unknown): number {
   const zoom = raw && typeof raw === "object" ? (raw as StreamTasksViewState).zoom : undefined;
   return typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? clampZoom(zoom) : 1;
+}
+
+/** A date as the local day `YYYY-MM-DD`. */
+function localDay(date: Date): string {
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** A sprint's dates for its head: «3.11 – 16.11»; empty without a start. */
+function sprintDates(start: string | undefined, end: string | undefined): string {
+  const short = (day: string): string => {
+    const [, month, date] = day.split("-");
+    return `${Number(date)}.${month}`;
+  };
+  if (start === undefined) return "";
+  return end === undefined ? `с ${short(start)}` : `${short(start)} – ${short(end)}`;
+}
+
+function readSprints(raw: unknown): boolean {
+  return Boolean(raw && typeof raw === "object" && (raw as StreamTasksViewState).sprints === true);
 }
 
 function readStream(raw: unknown): string {
@@ -282,6 +306,14 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   /** The board's scale — CSS `zoom` on the board, kept in the leaf's state. */
   private zoom = 1;
   private zoomLabel: HTMLElement | null = null;
+  /**
+   * The board is projected on the sprints: columns grouped under the sprints the tasks
+   * are in, plus the future's. A reading only — nothing is moved, created or stored
+   * from it, so the board's own positions stay as they were.
+   */
+  private sprintsMode = false;
+  /** The projection's column groups while {@link sprintsMode} draws them. */
+  private sprintGroups: SprintGroup[] | null = null;
 
   private readonly filterButton = new TaskFilterButton({
     getFilter: () => this.filterStore.get(),
@@ -356,15 +388,17 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   }
 
   getState(): Record<string, unknown> {
-    return { stream: this.streamPath, zoom: this.zoom };
+    return { stream: this.streamPath, zoom: this.zoom, sprints: this.sprintsMode };
   }
 
   async setState(state: unknown, result: ViewStateResult): Promise<void> {
     const stream = readStream(state);
     this.zoom = readZoom(state);
     this.applyZoom();
-    if (stream !== this.streamPath) {
+    const sprints = readSprints(state);
+    if (stream !== this.streamPath || sprints !== this.sprintsMode) {
       this.streamPath = stream;
+      this.sprintsMode = sprints;
       this.edit = null;
       this.render();
     }
@@ -526,7 +560,15 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.positions = new Map(Object.entries(this.slotStore.load(this.streamPath)));
     const shown = new Set(this.visible.map((task) => task.path));
     for (const path of this.selection) if (!shown.has(path)) this.selection.delete(path);
-    const placement = placeTasks(this.visible, this.positions);
+    let placement = placeTasks(this.visible, this.positions);
+    this.sprintGroups = null;
+    board.toggleClass("is-sprints", this.sprintsMode);
+    if (this.sprintsMode) {
+      const projection = projectOnSprints(this.visible, placement);
+      placement = projection.placement;
+      this.sprintGroups = projection.groups;
+      if (this.edit?.kind === "draft") this.edit = null;
+    }
     this.placement = placement;
     this.conflictKeys = new Set(placement.conflicts.map(taskLinkKey));
     // An open draft takes the first free cell from its own down (a task created from it
@@ -537,11 +579,14 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     }
     // The occupied columns and rows (at least one, and the draft's), plus one empty of
     // each right of and below them: a task goes at most one column or row further out.
-    const columns = Math.max(placement.columnCount, (draft?.slot ?? 0) + 1, 1) + 1;
-    const rows = Math.max(placement.rowCount, (draft?.row ?? 0) + 1, 1) + 1;
+    // The projection adds nothing: no empty column or row to put a task in.
+    const extra = this.sprintsMode ? 0 : 1;
+    const columns = Math.max(placement.columnCount, (draft?.slot ?? 0) + 1, 1) + extra;
+    const rows = Math.max(placement.rowCount, (draft?.row ?? 0) + 1, 1) + extra;
     this.cellEls.clear();
     this.gridSize = { columns: 0, rows: 0 };
     this.growGrid(columns, rows);
+    if (this.sprintGroups) this.renderSprintGroups(board, this.sprintGroups, rows);
 
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.classList.add("axonite-projects-tasks-links");
@@ -590,15 +635,60 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         if (slot < size.columns && row < size.rows) continue;
         const cell = board.createDiv({ cls: "axonite-projects-tasks-cell" });
         cell.style.gridColumn = String(slot + 1);
-        cell.style.gridRow = String(row + 1);
+        // The projection's first grid row is the sprints' heads.
+        cell.style.gridRow = String(row + (this.sprintsMode ? 2 : 1));
         this.cellEls.set(cellKey(slot, row), cell);
         const path = placement.cells.get(cellKey(slot, row));
         const task = path === undefined ? undefined : byPath.get(path);
         if (task) this.renderCard(cell, task);
-        else this.renderEmptyCell(cell, slot, row);
+        else if (!this.sprintsMode) this.renderEmptyCell(cell, slot, row);
       }
     }
     this.gridSize = next;
+  }
+
+  /**
+   * The projection's sprints: a head over each group's columns (the sprint's name and
+   * dates, the current one accented; «Будущее» for the tasks in no sprint) and a band
+   * behind its cells, alternating, so the groups read apart.
+   */
+  private renderSprintGroups(board: HTMLElement, groups: SprintGroup[], rows: number): void {
+    const today = localDay(new Date());
+    groups.forEach((group, index) => {
+      const columns = `${group.first + 1} / span ${group.span}`;
+      const band = board.createDiv({ cls: "axonite-projects-tasks-sprint-band" });
+      band.style.gridColumn = columns;
+      band.style.gridRow = `1 / span ${rows + 1}`;
+      if (index % 2 === 1) band.addClass("is-odd");
+      const head = board.createDiv({ cls: "axonite-projects-tasks-sprint-head" });
+      head.style.gridColumn = columns;
+      head.style.gridRow = "1";
+      const sprint = group.sprint;
+      const current =
+        sprint?.start !== undefined &&
+        sprint.start <= today &&
+        (sprint.end === undefined || today <= sprint.end);
+      const past = sprint?.end !== undefined && sprint.end < today;
+      if (current) {
+        head.addClass("is-current");
+        band.addClass("is-current");
+      }
+      if (past) head.addClass("is-past");
+      if (!sprint) head.addClass("is-future");
+      head.createSpan({
+        cls: "axonite-projects-tasks-sprint-name",
+        text: sprint ? sprint.name : "Будущее",
+      });
+      const dates = sprint ? sprintDates(sprint.start, sprint.end) : "вне спринтов";
+      if (dates) head.createSpan({ cls: "axonite-projects-tasks-sprint-dates", text: dates });
+      head.createSpan({ cls: "axonite-projects-tasks-sprint-count", text: String(group.count) });
+      setTooltip(
+        head,
+        sprint
+          ? `${sprint.name}${dates ? ` · ${dates}` : ""}${current ? " · текущий" : ""} · задач: ${group.count}`
+          : `Задачи вне спринтов: ${group.count}`,
+      );
+    });
   }
 
   private renderHeader(root: HTMLElement, stream: Stream): void {
@@ -624,7 +714,20 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     if (hidden > 0) summary.push(`скрыто фильтром: ${hidden}`);
     header.createSpan({ cls: "axonite-projects-tasks-summary", text: summary.join(" · ") });
     this.renderTrackerState(header, stream);
-    if (this.visible.some((task) => task.trackerKey)) {
+    const sprints = header.createEl("button", {
+      cls: "axonite-projects-tasks-sprints clickable-icon",
+    });
+    sprints.type = "button";
+    setIcon(sprints, "calendar-range");
+    if (this.sprintsMode) sprints.addClass("is-filtered");
+    setTooltip(
+      sprints,
+      this.sprintsMode
+        ? "По спринтам · вернуться к доске"
+        : "Разложить по спринтам (только просмотр)",
+    );
+    sprints.addEventListener("click", () => this.toggleSprints());
+    if (!this.sprintsMode && this.visible.some((task) => task.trackerKey)) {
       const sort = header.createEl("button", {
         cls: "axonite-projects-tasks-sort clickable-icon",
       });
@@ -636,11 +739,21 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.renderZoom(header);
     this.filterButton.render(header);
 
+    if (this.sprintsMode) return;
     const add = header.createEl("button", { cls: "axonite-projects-tasks-add clickable-icon" });
     add.type = "button";
     setIcon(add, "plus");
     setTooltip(add, "Добавить задачу");
     add.addEventListener("click", () => this.openDraft(0, 0));
+  }
+
+  /** Turns the sprints' projection on or off; kept in the leaf's state. */
+  private toggleSprints(): void {
+    this.sprintsMode = !this.sprintsMode;
+    this.edit = null;
+    this.setSelection(new Set());
+    this.render();
+    this.app.workspace.requestSaveLayout();
   }
 
   /** The header's zoom: «−», the scale (a click returns to 100%), «+» and «fit». */
@@ -894,7 +1007,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       { delay: 600 },
     );
     if (this.isPinned(task.path)) grip.addClass("is-pinned");
-    if (draft) grip.setAttribute("inert", "");
+    if (draft || this.sprintsMode) grip.setAttribute("inert", "");
     else grip.addEventListener("pointerdown", (event) => this.beginMoveDrag(event, task));
 
     // Верхняя строка — ключ трекера слева, значки справа; под ней — название во всю ширину.
@@ -1316,6 +1429,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
    * a title typed into a draft open elsewhere is created first.
    */
   private openDraft(slot: number, row: number): void {
+    if (this.sprintsMode) return;
     const current = this.edit;
     if (current?.kind === "draft") {
       if (current.slot === slot && current.row === row) {
