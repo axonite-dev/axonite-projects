@@ -251,27 +251,41 @@ const ISSUE_REF = /^([A-Z][A-Z0-9_]*-\d+|\d+)$/i;
 /** How many issues one page of the search returns. */
 const ISSUE_PAGE = 100;
 
-/** The ids of the story points fields per site, read once (`GET /rest/api/3/field`). */
-const storyPointFieldsBySite = new Map<string, Promise<string[]>>();
+/** The fields of a site the pull needs, by id. */
+interface SiteFields {
+  /** The story points fields. */
+  points: string[];
+  /** The «Development» field — the summary of the issue's branches, commits and pull requests. */
+  development?: string;
+}
+
+/** The fields the pull needs per site, read once (`GET /rest/api/3/field`). */
+const siteFieldsBySite = new Map<string, Promise<SiteFields>>();
 
 /**
- * The ids of the site's story points fields: the classic «Story Points» of a
- * company-managed project and the «Story point estimate» of a team-managed one.
+ * The site's fields the pull reads: the story points — the classic «Story Points» of a
+ * company-managed project and the «Story point estimate» of a team-managed one — and
+ * the «Development» summary, which tells whether an issue has pull requests at all.
  */
-function storyPointFields(auth: IntegrationAuth): Promise<string[]> {
+function siteFields(auth: IntegrationAuth): Promise<SiteFields> {
   const base = siteBase(auth);
-  let fields = storyPointFieldsBySite.get(base);
+  let fields = siteFieldsBySite.get(base);
   if (!fields) {
-    fields = getJson("Jira", `${base}/rest/api/3/field`, headers(auth)).then((body) =>
-      asArray(body).flatMap((raw) => {
+    fields = getJson("Jira", `${base}/rest/api/3/field`, headers(auth)).then((body) => {
+      const result: SiteFields = { points: [] };
+      for (const raw of asArray(body)) {
         const field = asObject(raw);
         const id = asText(field?.id);
+        if (!id) continue;
         const name = asText(field?.name) ?? "";
-        return id && /^story ?points?( estimate)?$/i.test(name) ? [id] : [];
-      }),
-    );
-    fields.catch(() => storyPointFieldsBySite.delete(base));
-    storyPointFieldsBySite.set(base, fields);
+        if (/^story ?points?( estimate)?$/i.test(name)) result.points.push(id);
+        const custom = asText(asObject(field?.schema)?.custom) ?? "";
+        if (custom.endsWith(":devsummarycf")) result.development ??= id;
+      }
+      return result;
+    });
+    fields.catch(() => siteFieldsBySite.delete(base));
+    siteFieldsBySite.set(base, fields);
   }
   return fields;
 }
@@ -459,14 +473,16 @@ async function issueWithWindow(
   auth: IntegrationAuth,
   raw: unknown,
   base: string,
-  pointFields: readonly string[],
+  known: SiteFields,
   categories: ReadonlyMap<string, TrackerStatusCategory>,
 ): Promise<TrackerIssue | null> {
-  const issue = issueOf(raw, base, pointFields);
+  const issue = issueOf(raw, base, known.points);
   if (!issue) return null;
   const item = asObject(raw);
   const fields = asObject(item?.fields);
   const changes = await statusChanges(auth, issue.id, item?.changelog);
+  const development = known.development ? (fields?.[known.development] ?? "") : undefined;
+  const pullRequests = await pullRequestsOf(auth, issue.id, development);
   const window = workWindow(
     changes,
     issue.status,
@@ -474,7 +490,93 @@ async function issueWithWindow(
     timeOf(fields?.created),
     timeOf(fields?.resolutiondate),
   );
-  return { ...issue, ...window };
+  return { ...issue, ...window, pullRequests };
+}
+
+/** The pull requests' part of a development summary: how many, and in which kinds of tools. */
+interface PullRequestSummary {
+  count: number;
+  /** The tools (`GitHub`, `bitbucket`, …) — the `applicationType` of the details' request. */
+  types: string[];
+}
+
+/** The `pullrequest` part of a development summary (`{ overall: { count }, byInstanceType }`). */
+function pullRequestSummaryOf(summary: unknown): PullRequestSummary | null {
+  const pr = asObject(asObject(summary)?.pullrequest);
+  if (!pr) return null;
+  const count = asObject(pr.overall)?.count;
+  return {
+    count: typeof count === "number" ? count : 0,
+    types: Object.keys(asObject(pr.byInstanceType) ?? {}),
+  };
+}
+
+/**
+ * The «Development» field's value as a summary — a string that carries the summary as
+ * JSON after `json=` (`{pullrequest={…}, json={"cachedValue":{"summary":{…}}}}`).
+ */
+function developmentFieldSummary(value: unknown): PullRequestSummary | null {
+  const text = typeof value === "string" ? value : "";
+  if (text.length === 0 || text === "{}") return { count: 0, types: [] };
+  const at = text.indexOf("json=");
+  if (at < 0) return null;
+  try {
+    const json = asObject(JSON.parse(text.slice(at + 5, text.lastIndexOf("}"))));
+    return pullRequestSummaryOf(asObject(asObject(json?.cachedValue)?.summary));
+  } catch {
+    return null;
+  }
+}
+
+/** The tools to ask when the summary names none. */
+const PULL_REQUEST_TYPES = ["GitHub", "githube", "bitbucket", "stash", "gitlab"];
+
+/**
+ * The links to the issue's pull requests from the development panel's API
+ * (`/rest/dev-status/latest/issue/…`): the summary — the «Development» field's when the
+ * search returned it, else `…/summary` — then `…/detail` per tool it counts PRs in.
+ * `undefined` when they could not be read, so the note keeps what it has.
+ */
+async function pullRequestsOf(
+  auth: IntegrationAuth,
+  issueId: string,
+  developmentValue: unknown,
+): Promise<string[] | undefined> {
+  const base = siteBase(auth);
+  try {
+    let summary = developmentValue === undefined ? null : developmentFieldSummary(developmentValue);
+    if (!summary) {
+      const body = asObject(
+        await getJson(
+          "Jira",
+          `${base}/rest/dev-status/latest/issue/summary?issueId=${encodeURIComponent(issueId)}`,
+          headers(auth),
+        ),
+      );
+      summary = pullRequestSummaryOf(asObject(body?.summary)) ?? { count: 0, types: [] };
+    }
+    if (summary.count === 0) return [];
+    const urls: string[] = [];
+    for (const type of summary.types.length > 0 ? summary.types : PULL_REQUEST_TYPES) {
+      const body = asObject(
+        await getJson(
+          "Jira",
+          `${base}/rest/dev-status/latest/issue/detail?issueId=${encodeURIComponent(issueId)}` +
+            `&applicationType=${encodeURIComponent(type)}&dataType=pullrequest`,
+          headers(auth),
+        ).catch(() => undefined),
+      );
+      for (const detail of asArray(body?.detail)) {
+        for (const raw of asArray(asObject(detail)?.pullRequests)) {
+          const url = asText(asObject(raw)?.url);
+          if (url && !urls.includes(url)) urls.push(url);
+        }
+      }
+    }
+    return urls;
+  } catch {
+    return undefined;
+  }
 }
 
 /** A JQL string literal. */
@@ -547,10 +649,7 @@ export const jiraTasks: TasksProvider = {
     const ref = key.trim();
     if (!ISSUE_REF.test(ref)) throw new Error(`Jira: «${ref}» — не ключ задачи`);
     const base = siteBase(auth);
-    const [points, categories] = await Promise.all([
-      storyPointFields(auth),
-      statusCategories(auth),
-    ]);
+    const [known, categories] = await Promise.all([siteFields(auth), statusCategories(auth)]);
     const fields = [
       "summary",
       "status",
@@ -559,7 +658,8 @@ export const jiraTasks: TasksProvider = {
       "project",
       "created",
       "resolutiondate",
-      ...points,
+      ...known.points,
+      ...(known.development ? [known.development] : []),
     ].join(",");
     let jql = `parent = ${jqlString(ref)}`;
     if (changedWithinMinutes !== undefined) {
@@ -575,7 +675,7 @@ export const jiraTasks: TasksProvider = {
         (token ? `&nextPageToken=${encodeURIComponent(token)}` : "");
       const body = asObject(await getJson("Jira", url, headers(auth)));
       for (const raw of asArray(body?.issues)) {
-        const issue = await issueWithWindow(auth, raw, base, points, categories);
+        const issue = await issueWithWindow(auth, raw, base, known, categories);
         if (issue) issues.push(issue);
       }
       token = asText(body?.nextPageToken);

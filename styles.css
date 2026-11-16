@@ -4108,6 +4108,25 @@
   font-size: var(--font-ui-smaller);
 }
 
+.axonite-projects-task-prs {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.axonite-projects-task-prs-icon {
+  display: inline-flex;
+}
+
+.axonite-projects-task-prs-icon svg {
+  width: 12px;
+  height: 12px;
+}
+
 .axonite-projects-task-open {
   flex: 0 0 auto;
   margin-left: auto;

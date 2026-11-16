@@ -122,6 +122,8 @@ export interface StreamTask {
   trackerStatus?: string;
   /** `tracker_unmapped`: the tracker's status is missing from its project's status map. */
   trackerUnmapped?: boolean;
+  /** `pull_requests`: links to the task's pull requests (the tracker's for a tracked task). */
+  pullRequests: string[];
 }
 
 function asTrimmedString(value: unknown): string | undefined {
@@ -186,7 +188,41 @@ export function parseTaskFrontmatter(
     trackerUrl: asTrimmedString(fm.tracker_url),
     trackerStatus: asTrimmedString(fm.tracker_status),
     trackerUnmapped: asFlag(fm.tracker_unmapped) || undefined,
+    pullRequests: parsePullRequests(fm.pull_requests),
   };
+}
+
+/** `pull_requests` as a list of web links (a scalar is one); anything else and repeats dropped. */
+export function parsePullRequests(value: unknown): string[] {
+  const items = Array.isArray(value) ? value : [value];
+  const result: string[] = [];
+  for (const item of items) {
+    const url = asTrimmedString(item);
+    if (url && /^https?:\/\//i.test(url) && !result.includes(url)) result.push(url);
+  }
+  return result;
+}
+
+/**
+ * A pull request's short name from its link: `repo #12` for GitHub and Bitbucket,
+ * `repo !12` for a GitLab merge request, else the link without its scheme.
+ */
+export function pullRequestLabel(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return url;
+  }
+  const parts = parsed.pathname.split("/").filter((part) => part.length > 0);
+  const mr = parts.indexOf("merge_requests");
+  if (mr >= 1 && parts[mr + 1]) {
+    const repo = parts[mr - 1] === "-" ? parts[mr - 2] : parts[mr - 1];
+    if (repo) return `${repo} !${parts[mr + 1]}`;
+  }
+  const pull = parts.findIndex((part) => part === "pull" || part === "pull-requests");
+  if (pull >= 1 && parts[pull + 1]) return `${parts[pull - 1]} #${parts[pull + 1]}`;
+  return `${parsed.host}${parsed.pathname}`.replace(/\/$/, "");
 }
 
 /** Serializes a new local task note: flat frontmatter and an empty description heading. */

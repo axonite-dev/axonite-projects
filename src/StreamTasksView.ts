@@ -45,6 +45,7 @@ import {
   TaskPlacement,
   TaskFilter,
   TaskPosition,
+  pullRequestLabel,
 } from "@/tasks";
 
 /** View type of a stream's tasks screen — also the `data-type` its leaf carries. */
@@ -105,6 +106,7 @@ const DRAFT_TASK: StreamTask = {
   flags: ["draft"],
   localOnly: false,
   created: "",
+  pullRequests: [],
 };
 
 /** An inline field open on the screen; kept across redraws so a vault change does not drop it. */
@@ -848,6 +850,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       });
       if (!task.trackerUrl) key.addEventListener("click", (event) => event.preventDefault());
     }
+    if (task.pullRequests.length > 0) this.renderPullRequests(top, task);
     if (!draft) {
       const open = top.createEl("button", { cls: "axonite-projects-task-open clickable-icon" });
       open.type = "button";
@@ -958,6 +961,30 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     });
     card.addEventListener("pointerenter", () => this.highlightLinks(task.path, true));
     card.addEventListener("pointerleave", () => this.highlightLinks(task.path, false));
+  }
+
+  /** The pull requests' mark: a click opens the menu of them, an item opens its page. */
+  private renderPullRequests(top: HTMLElement, task: StreamTask): void {
+    const prs = task.pullRequests;
+    const button = top.createEl("button", { cls: "axonite-projects-task-prs clickable-icon" });
+    button.type = "button";
+    setIcon(button.createSpan({ cls: "axonite-projects-task-prs-icon" }), "git-pull-request");
+    if (prs.length > 1)
+      button.createSpan({ cls: "axonite-projects-task-prs-count", text: `${prs.length}` });
+    setTooltip(button, prs.length === 1 ? "Pull request" : `Pull requests: ${prs.length}`);
+    button.addEventListener("click", (event) => {
+      const menu = new Menu();
+      menu.setUseNativeMenu(false);
+      for (const url of prs) {
+        menu.addItem((item) =>
+          item
+            .setTitle(pullRequestLabel(url))
+            .setIcon("git-pull-request")
+            .onClick(() => window.open(url)),
+        );
+      }
+      menu.showAtMouseEvent(event);
+    });
   }
 
   private renderStatusChip(meta: HTMLElement, task: StreamTask): void {

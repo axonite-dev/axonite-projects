@@ -1771,6 +1771,12 @@ export default class AxoniteProjectsPlugin extends Plugin {
         if (value !== undefined && value !== now) set[field] = value;
         else if (value === undefined && now !== undefined) remove.push(field);
       }
+      // The pull requests are the tracker's, as the status — kept when they could not be read.
+      const prs = issue.pullRequests;
+      if (prs !== undefined && prs.join("\n") !== (existing?.pullRequests ?? []).join("\n")) {
+        if (prs.length > 0) set.pull_requests = prs;
+        else remove.push("pull_requests");
+      }
       if (!plan.mapped && !existing?.trackerUnmapped) set.tracker_unmapped = true;
       if (plan.mapped && existing?.trackerUnmapped) remove.push("tracker_unmapped");
       if (!existing && plan.title !== undefined) set.title = plan.title;

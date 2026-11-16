@@ -177,6 +177,8 @@ export interface TrackerIssue {
   started?: number;
   /** When work ended (epoch ms): the last move into a «done» status; absent while it is not done. */
   finished?: number;
+  /** Links to the issue's pull requests; absent when they could not be read. */
+  pullRequests?: string[];
 }
 
 /** The `tasks` capability: a container's issues, pulled into the stream's task notes. */
