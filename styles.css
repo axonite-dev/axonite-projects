@@ -3893,6 +3893,21 @@
   text-align: center;
 }
 
+/* Зум доски: «−», масштаб (клик — 100%), «+», «показать всё». */
+.axonite-projects-tasks-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+}
+
+.axonite-projects-tasks-zoom-level {
+  min-width: 3.5em;
+  justify-content: center;
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
 .axonite-projects-tasks-scroll {
   flex: 1 1 auto;
   overflow: auto;
@@ -3910,8 +3925,8 @@
   --axonite-task-head-h: calc(var(--font-ui-small) * var(--line-height-tight) * 2);
   --axonite-task-meta-h: 20px;
   --axonite-task-card-h: calc(
-    var(--axonite-task-top-h) + var(--axonite-task-head-h) + var(--axonite-task-meta-h) +
-      2 * var(--size-4-2) + var(--size-4-1) + var(--size-4-2) + 2px
+    var(--axonite-task-top-h) + var(--axonite-task-head-h) + var(--axonite-task-meta-h) + 2 *
+      var(--size-4-2) + var(--size-4-1) + var(--size-4-2) + 2px
   );
 }
 

@@ -56,6 +56,23 @@ export const STREAM_TASKS_ICON = "list-checks";
 /** Persisted leaf state of a tasks screen: the stream note's vault path. */
 interface StreamTasksViewState {
   stream: string;
+  /** The board's scale (see {@link TASK_ZOOM_MIN} … {@link TASK_ZOOM_MAX}); 1 when absent. */
+  zoom?: number;
+}
+
+/** The board's scale bounds: far enough out to see a large stream whole. */
+const TASK_ZOOM_MIN = 0.2;
+const TASK_ZOOM_MAX = 1.5;
+/** The scales the «−» / «+» buttons step through. */
+const TASK_ZOOM_STEPS = [0.2, 0.25, 0.33, 0.5, 0.67, 0.8, 1, 1.25, 1.5];
+
+function clampZoom(zoom: number): number {
+  return Math.min(TASK_ZOOM_MAX, Math.max(TASK_ZOOM_MIN, zoom));
+}
+
+function readZoom(raw: unknown): number {
+  const zoom = raw && typeof raw === "object" ? (raw as StreamTasksViewState).zoom : undefined;
+  return typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? clampZoom(zoom) : 1;
 }
 
 function readStream(raw: unknown): string {
@@ -255,6 +272,9 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
    * board's current ones.
    */
   private dragConflictKeys: Set<string> | null = null;
+  /** The board's scale — CSS `zoom` on the board, kept in the leaf's state. */
+  private zoom = 1;
+  private zoomLabel: HTMLElement | null = null;
 
   private readonly filterButton = new TaskFilterButton({
     getFilter: () => this.filterStore.get(),
@@ -298,11 +318,13 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   }
 
   getState(): Record<string, unknown> {
-    return { stream: this.streamPath };
+    return { stream: this.streamPath, zoom: this.zoom };
   }
 
   async setState(state: unknown, result: ViewStateResult): Promise<void> {
     const stream = readStream(state);
+    this.zoom = readZoom(state);
+    this.applyZoom();
     if (stream !== this.streamPath) {
       this.streamPath = stream;
       this.edit = null;
@@ -409,6 +431,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     root.empty();
     root.addClass("axonite-projects-tasks");
     this.cardEls.clear();
+    this.zoomLabel = null;
     this.scrollEl = null;
     this.boardEl = null;
     this.linksEl = null;
@@ -446,6 +469,19 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.scrollEl = scroll;
     const board = scroll.createDiv({ cls: "axonite-projects-tasks-board" });
     this.boardEl = board;
+    this.applyZoom();
+    // Ctrl / Cmd + wheel — and a trackpad's pinch, which arrives as one — zooms about
+    // the pointer.
+    scroll.addEventListener(
+      "wheel",
+      (event) => {
+        if (!event.ctrlKey && !event.metaKey) return;
+        event.preventDefault();
+        const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1;
+        this.setZoom(this.zoom * Math.exp((-event.deltaY * unit) / 300), event);
+      },
+      { passive: false },
+    );
 
     this.positions = new Map(Object.entries(this.slotStore.load(this.streamPath)));
     const placement = placeTasks(this.visible, this.positions);
@@ -555,6 +591,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       setTooltip(sort, "Упорядочить по ключу трекера");
       sort.addEventListener("click", () => this.sortByKey());
     }
+    this.renderZoom(header);
     this.filterButton.render(header);
 
     const add = header.createEl("button", { cls: "axonite-projects-tasks-add clickable-icon" });
@@ -562,6 +599,107 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     setIcon(add, "plus");
     setTooltip(add, "Добавить задачу");
     add.addEventListener("click", () => this.openDraft(0, 0));
+  }
+
+  /** The header's zoom: «−», the scale (a click returns to 100%), «+» and «fit». */
+  private renderZoom(header: HTMLElement): void {
+    const group = header.createDiv({ cls: "axonite-projects-tasks-zoom" });
+    const out = group.createEl("button", { cls: "clickable-icon" });
+    out.type = "button";
+    setIcon(out, "zoom-out");
+    setTooltip(out, "Отдалить (Ctrl/⌘ + колесо)");
+    out.addEventListener("click", () => {
+      const next = [...TASK_ZOOM_STEPS].reverse().find((step) => step < this.zoom - 0.005);
+      this.setZoom(next ?? TASK_ZOOM_MIN);
+    });
+    const label = group.createEl("button", {
+      cls: "axonite-projects-tasks-zoom-level clickable-icon",
+    });
+    label.type = "button";
+    setTooltip(label, "Масштаб 100%");
+    label.addEventListener("click", () => this.setZoom(1));
+    this.zoomLabel = label;
+    const into = group.createEl("button", { cls: "clickable-icon" });
+    into.type = "button";
+    setIcon(into, "zoom-in");
+    setTooltip(into, "Приблизить (Ctrl/⌘ + колесо)");
+    into.addEventListener("click", () => {
+      const next = TASK_ZOOM_STEPS.find((step) => step > this.zoom + 0.005);
+      this.setZoom(next ?? TASK_ZOOM_MAX);
+    });
+    const fit = group.createEl("button", { cls: "clickable-icon" });
+    fit.type = "button";
+    setIcon(fit, "scan");
+    setTooltip(fit, "Показать все задачи");
+    fit.addEventListener("click", () => this.zoomToFit());
+    this.paintZoomLabel();
+  }
+
+  private paintZoomLabel(): void {
+    this.zoomLabel?.setText(`${Math.round(this.zoom * 100)}%`);
+  }
+
+  /** Puts the current scale on the board (and its label). */
+  private applyZoom(): void {
+    this.boardEl?.style.setProperty("zoom", String(this.zoom));
+    this.paintZoomLabel();
+  }
+
+  /**
+   * What client coordinates are divided by to land in the board's own (the arrows')
+   * units: the board's CSS `zoom`, which scales its client boxes.
+   */
+  private boardScale(): number {
+    return this.boardEl ? this.zoom : 1;
+  }
+
+  /**
+   * Sets the board's scale, keeping the point under `anchor` (else the view's centre)
+   * where it was on screen; remembered in the leaf's state.
+   */
+  private setZoom(value: number, anchor?: { clientX: number; clientY: number }): void {
+    const next = clampZoom(value);
+    if (Math.abs(next - this.zoom) < 0.001) return;
+    const scroll = this.scrollEl;
+    const before = this.zoom;
+    let at: { x: number; y: number } | null = null;
+    if (scroll) {
+      const box = scroll.getBoundingClientRect();
+      at = anchor
+        ? { x: anchor.clientX - box.left, y: anchor.clientY - box.top }
+        : { x: box.width / 2, y: box.height / 2 };
+    }
+    const contentX = scroll && at ? (scroll.scrollLeft + at.x) / before : 0;
+    const contentY = scroll && at ? (scroll.scrollTop + at.y) / before : 0;
+    this.zoom = next;
+    this.applyZoom();
+    if (scroll && at) {
+      scroll.scrollLeft = contentX * next - at.x;
+      scroll.scrollTop = contentY * next - at.y;
+    }
+    this.layoutLinks();
+    this.app.workspace.requestSaveLayout();
+  }
+
+  /** Scales the board so every occupied cell fits the view (never above 100%). */
+  private zoomToFit(): void {
+    const scroll = this.scrollEl;
+    const board = this.boardEl;
+    const placement = this.placement;
+    if (!scroll || !board || !placement) return;
+    const lastCell = this.cellEls.get(
+      cellKey(Math.max(placement.columnCount, 1) - 1, Math.max(placement.rowCount, 1) - 1),
+    );
+    if (!lastCell) return;
+    const style = getComputedStyle(board);
+    const origin = board.getBoundingClientRect();
+    const cell = lastCell.getBoundingClientRect();
+    const width = (cell.right - origin.left) / this.zoom + parseFloat(style.paddingRight);
+    const height = (cell.bottom - origin.top) / this.zoom + parseFloat(style.paddingBottom);
+    const zoom = Math.min(1, scroll.clientWidth / width, scroll.clientHeight / height);
+    this.setZoom(zoom);
+    scroll.scrollLeft = 0;
+    scroll.scrollTop = 0;
   }
 
   /**
@@ -1210,11 +1348,13 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     const board = this.boardEl as HTMLElement;
     const origin = board.getBoundingClientRect();
     const rect = card.getBoundingClientRect();
+    // Client boxes are on-screen; the arrows are drawn in the (zoomed) board's units.
+    const scale = this.boardScale();
     return {
-      left: rect.left - origin.left,
-      right: rect.right - origin.left,
-      mid: rect.top - origin.top + rect.height / 2,
-      half: rect.height / 2,
+      left: (rect.left - origin.left) / scale,
+      right: (rect.right - origin.left) / scale,
+      mid: (rect.top - origin.top + rect.height / 2) / scale,
+      half: rect.height / 2 / scale,
     };
   }
 
@@ -1375,7 +1515,11 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     const offset = { x: event.clientX - rect.left, y: event.clientY - rect.top };
     const ghost = card.cloneNode(true) as HTMLElement;
     ghost.addClass("is-ghost");
-    ghost.style.width = `${rect.width}px`;
+    // The copy lives outside the board, so it takes the board's scale itself.
+    const scale = this.boardScale();
+    ghost.style.width = `${rect.width / scale}px`;
+    ghost.style.scale = String(scale);
+    ghost.style.transformOrigin = "top left";
     board.doc.body.appendChild(ghost);
     this.floating = { path: task.path, el: ghost };
     // The placeholder takes the card's place at once, so nothing shifts on the press.
@@ -1569,8 +1713,9 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
 
     const update = (): void => {
       const origin = board.getBoundingClientRect();
-      const px = last.x - origin.left;
-      const py = last.y - origin.top;
+      const scale = this.boardScale();
+      const px = (last.x - origin.left) / scale;
+      const py = (last.y - origin.top) / scale;
       let best: (typeof targets)[number] | null = null;
       let bestDist = Infinity;
       for (const target of targets) {
