@@ -1196,6 +1196,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       });
       const anchor = els.track.nextSibling;
       while (holder.firstChild) section.insertBefore(holder.firstChild, anchor);
+      // Drawn detached, the children's titles could not be centered yet.
+      this.layoutBarLabels();
     }
     this.layoutEnvelope(path);
     // The arrows are one layer over the whole chart; the rows below just moved.
@@ -1600,6 +1602,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       // folded since it was last drawn, and it must come back folded.
       const nodes = flattenGanttTree(els.rows, this.tree, this.foldedParents());
       for (const node of nodes) this.renderRow(els.section, node, view.range, view.dayWidth, now);
+      this.layoutBarLabels();
     }
     const to = closing ? els.header.offsetHeight : els.section.offsetHeight;
     this.animateFold(els, from, to, closing);

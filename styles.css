@@ -2676,6 +2676,9 @@
 .axonite-projects-gantt-bar-label {
   position: absolute;
   top: 0;
+  /* До первого пересчёта — по центру колбаски и не шире её. */
+  left: 50%;
+  max-width: 100%;
   display: block;
   box-sizing: border-box;
   height: 100%;
