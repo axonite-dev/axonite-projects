@@ -268,6 +268,10 @@ export interface AxoniteProjectsSettings {
   velocityStat: "median" | "mean";
   /** Over how many sprints that statistic is taken (one of `CHART_STAT_WINDOWS`). */
   velocityWindow: number;
+  /** The burndown forecast's statistic over the sprints, for every stream. */
+  burndownStat: "median" | "mean";
+  /** Over how many last ended sprints it is taken (one of `FORECAST_SPRINT_WINDOWS`; 0 = all). */
+  burndownWindow: number;
 }
 
 export const DEFAULT_SETTINGS: AxoniteProjectsSettings = {
@@ -275,4 +279,6 @@ export const DEFAULT_SETTINGS: AxoniteProjectsSettings = {
   integrations: defaultIntegrationSettings(),
   velocityStat: "median",
   velocityWindow: 5,
+  burndownStat: "median",
+  burndownWindow: 2,
 };

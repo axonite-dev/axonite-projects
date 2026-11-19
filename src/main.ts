@@ -64,6 +64,8 @@ import {
   TaskFilterStore,
   TaskTrackerPort,
 } from "@/StreamTasksView";
+import type { ForecastBasisStore } from "@/BurndownChart";
+import { DEFAULT_FORECAST_BASIS, FORECAST_SPRINT_WINDOWS } from "@/burndown";
 import {
   cloneTaskFilter,
   DEFAULT_TASK_FILTER,
@@ -595,6 +597,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
           this.taskSlotStore,
           this.taskTrackerPort,
           this.taskFilterStore,
+          this.forecastBasisStore,
         ),
     );
     // A task's slot is kept by its path: a renamed task, stream or folder takes it along.
@@ -1382,6 +1385,28 @@ export default class AxoniteProjectsPlugin extends Plugin {
       set: (filter) => {
         this.taskFilter = cloneTaskFilter(filter);
         void this.savePersisted();
+        for (const leaf of this.app.workspace.getLeavesOfType(STREAM_TASKS_VIEW_TYPE)) {
+          if (leaf.view instanceof StreamTasksView) leaf.view.refresh();
+        }
+      },
+    };
+  }
+
+  /** Backs the burndown's {@link ForecastBasisStore}: kept in the settings, a change redraws every tasks screen. */
+  private get forecastBasisStore(): ForecastBasisStore {
+    return {
+      get: () => ({
+        stat: this.settings.burndownStat === "mean" ? "mean" : "median",
+        window: (FORECAST_SPRINT_WINDOWS as readonly number[]).includes(
+          this.settings.burndownWindow,
+        )
+          ? this.settings.burndownWindow
+          : DEFAULT_FORECAST_BASIS.window,
+      }),
+      set: (basis) => {
+        this.settings.burndownStat = basis.stat;
+        this.settings.burndownWindow = basis.window;
+        void this.saveSettings();
         for (const leaf of this.app.workspace.getLeavesOfType(STREAM_TASKS_VIEW_TYPE)) {
           if (leaf.view instanceof StreamTasksView) leaf.view.refresh();
         }

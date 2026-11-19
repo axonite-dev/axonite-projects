@@ -4,15 +4,52 @@
  * Read-only; the numbers come from {@link computeBurndown}.
  */
 
+import { setIcon, setTooltip } from "obsidian";
 import type { Stream } from "@/model";
 import { formatEstimate, StreamTask } from "@/tasks";
-import { Burndown, computeBurndown, dayString, idealAt, weekday } from "@/burndown";
+import {
+  Burndown,
+  BurndownSprintInput,
+  computeBurndown,
+  dayString,
+  forecastAt,
+  rulerAt,
+  ForecastBasis,
+  FORECAST_SPRINT_WINDOWS,
+  FORECAST_WINDOW,
+  idealAt,
+  weekday,
+} from "@/burndown";
+
+/** The forecast's basis, one for every stream (plugin settings); `set` stores it and redraws. */
+export interface ForecastBasisStore {
+  get(): ForecastBasis;
+  set(basis: ForecastBasis): void;
+}
+
+/** «за …» of a sprint window: 1 → «последний спринт», 0 → «все спринты». */
+function windowLabel(window: number): string {
+  if (window === 0) return "все спринты";
+  if (window === 1) return "последний спринт";
+  const mod10 = window % 10;
+  const mod100 = window % 100;
+  const many = mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14);
+  return `${window} ${many ? "последних спринта" : "последних спринтов"}`;
+}
+
+function round(value: number, digits: number): string {
+  const scale = 10 ** digits;
+  return formatEstimate(Math.round(value * scale) / scale);
+}
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const PAD = { left: 44, right: 20, top: 22, bottom: 28 };
 /** The least room between two labels of the date axis. */
 const LABEL_SPACING = 56;
 const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
+/** The sprints' strip under the plot: its height and the gap above it. */
+const STRIP_H = 20;
+const STRIP_GAP = 4;
 
 function svg<K extends keyof SVGElementTagNameMap>(
   parent: Element,
@@ -62,21 +99,31 @@ function tasksWord(n: number): string {
   return `${n} задач`;
 }
 
-/**
- * Draws the burndown of `tasks` into `container`; returns the disposer (the chart
- * follows the container's size until then).
- */
-export function renderBurndown(
-  container: HTMLElement,
-  tasks: readonly StreamTask[],
-  stream: Stream,
-  today: string,
-): () => void {
-  const data = computeBurndown(tasks, stream.start, stream.end, today);
-  const root = container.createDiv({ cls: "axonite-projects-burndown" });
+/** The ruler's value kept by the screen (its leaf state); `onChange` is told every edit. */
+export interface BurndownRuler {
+  value?: number;
+  onChange(value: number | undefined): void;
+}
 
+/** `d.MM`, then how it stands against the deadline: «, на 5 дней позже срока». */
+function finishText(data: Burndown, finish: number): string {
+  let text = shortDate(finish);
+  if (data.end !== undefined) {
+    const late = finish - data.end;
+    text +=
+      late > 0
+        ? `, на ${days(late)} позже срока`
+        : late < 0
+          ? `, на ${days(-late)} раньше срока`
+          : ", день в день";
+  }
+  return text;
+}
+
+/** The summary over the chart and its legend; redrawn when the ruler changes. */
+function paintHead(head: HTMLElement, data: Burndown): void {
+  head.empty();
   const elapsed = data.actual.length - 1;
-  const head = root.createDiv({ cls: "axonite-projects-burndown-head" });
   const facts: string[] = [
     `Осталось ${formatEstimate(data.remaining)} из ${formatEstimate(data.scope)} SP`,
   ];
@@ -102,11 +149,40 @@ export function renderBurndown(
           : `срок ${shortDate(data.end)} прошёл ${days(-left)} назад`,
     );
   }
+  if (data.forecast) facts.push(`прогноз ${finishText(data, data.forecast.finish)}`);
   head.createSpan({ cls: "axonite-projects-burndown-facts", text: facts.join(" · ") });
   const legend = head.createDiv({ cls: "axonite-projects-burndown-legend" });
   legend.createSpan({ cls: "axonite-projects-burndown-key is-actual", text: "Факт" });
   if (data.ideal)
     legend.createSpan({ cls: "axonite-projects-burndown-key is-ideal", text: "План" });
+  if (data.forecast)
+    legend.createSpan({ cls: "axonite-projects-burndown-key is-forecast", text: "Прогноз" });
+  if (data.ruler)
+    legend.createSpan({ cls: "axonite-projects-burndown-key is-ruler", text: "Линейка" });
+}
+
+/**
+ * Draws the burndown of `tasks` into `container`; returns the disposer (the chart
+ * follows the container's size until then). The ruler is redrawn in place as it is
+ * typed — the rest stays.
+ */
+export function renderBurndown(
+  container: HTMLElement,
+  tasks: readonly StreamTask[],
+  stream: Stream,
+  today: string,
+  sprints: readonly BurndownSprintInput[],
+  basisStore: ForecastBasisStore,
+  ruler: BurndownRuler,
+): () => void {
+  const basis = basisStore.get();
+  let rulerValue = ruler.value;
+  const compute = (): Burndown =>
+    computeBurndown(tasks, stream.start, stream.end, today, sprints, basis, rulerValue);
+  let data = compute();
+  const root = container.createDiv({ cls: "axonite-projects-burndown" });
+  const head = root.createDiv({ cls: "axonite-projects-burndown-head" });
+  paintHead(head, data);
 
   const notes: string[] = [];
   if (data.end === undefined) notes.push("У стрима нет даты окончания — плановой прямой нет.");
@@ -116,7 +192,13 @@ export function renderBurndown(
     notes.push(`Без оценки: ${tasksWord(data.unestimated)} — на графике не учтены.`);
   if (data.undated > 0)
     notes.push(`Закрыты без даты закрытия: ${tasksWord(data.undated)} — на графике не учтены.`);
+  if (data.sprints.length > 0)
+    notes.push(
+      "Под графиком — спринты: у закончившихся SP, закрытые в них; у текущего и будущих — взятые в них сейчас. Клик ставит число в линейку.",
+    );
   notes.push("Оценки — текущие: переоценка задачи меняет график задним числом.");
+
+  renderBasis(root, data, basisStore);
 
   const hasPoints = data.actual.some((v) => v > 0) || data.scope > 0;
   if (!hasPoints) {
@@ -128,18 +210,78 @@ export function renderBurndown(
     return () => root.remove();
   }
 
+  // What it takes to make the deadline; its number puts itself into the ruler.
+  const need =
+    data.remaining > 0 && data.today >= data.start && data.end !== undefined
+      ? root.createDiv({ cls: "axonite-projects-burndown-need" })
+      : null;
+
+  // The ruler: «Прикинуть: [ N ] SP в спринт → date».
+  let setRuler: (value: number | undefined) => void = () => undefined;
+  if (data.remaining > 0 && data.today >= data.start) {
+    const row = root.createDiv({ cls: "axonite-projects-burndown-ruler" });
+    row.createSpan({ text: "Прикинуть:" });
+    const input = row.createEl("input", {
+      cls: "axonite-projects-burndown-ruler-input",
+      type: "number",
+    });
+    input.min = "0";
+    input.step = "1";
+    const typical =
+      data.forecast?.basis.kind === "sprints" ? data.forecast.basis.perSprint : undefined;
+    if (typical !== undefined) input.placeholder = round(typical, 1);
+    if (rulerValue !== undefined) input.value = String(rulerValue);
+    row.createSpan({ text: `SP в спринт (${round(data.sprintDays, 1)} дн.)` });
+    const result = row.createSpan({ cls: "axonite-projects-burndown-ruler-result" });
+    const clear = row.createEl("button", {
+      cls: "axonite-projects-burndown-ruler-clear clickable-icon",
+    });
+    clear.type = "button";
+    setIcon(clear, "x");
+    setTooltip(clear, "Убрать линейку");
+    const paintResult = (): void => {
+      result.setText(data.ruler ? `→ ${finishText(data, data.ruler.finish)}` : "");
+      clear.toggleClass("is-hidden", rulerValue === undefined);
+    };
+    paintResult();
+    setRuler = (value) => {
+      rulerValue = value !== undefined && Number.isFinite(value) && value > 0 ? value : undefined;
+      data = compute();
+      paintHead(head, data);
+      paintResult();
+      ruler.onChange(rulerValue);
+      redraw();
+    };
+    input.addEventListener("input", () => {
+      const raw = input.value.trim().replace(",", ".");
+      setRuler(raw === "" ? undefined : Number(raw));
+    });
+    clear.addEventListener("click", () => {
+      input.value = "";
+      setRuler(undefined);
+    });
+    const pick = setRuler;
+    setRuler = (value) => {
+      input.value = value === undefined ? "" : formatEstimate(value);
+      pick(value);
+    };
+  }
+
+  if (need) renderNeed(need, data, (value) => setRuler(value));
+
   const chart = root.createDiv({ cls: "axonite-projects-burndown-chart" });
   for (const note of notes) root.createDiv({ cls: "axonite-projects-burndown-note", text: note });
 
   let width = 0;
   let height = 0;
+  const redraw = (): void => draw(chart, data, width, height, (value) => setRuler(value));
   const observer = new ResizeObserver(() => {
     const w = chart.clientWidth;
     const h = chart.clientHeight;
     if (w === width && h === height) return;
     width = w;
     height = h;
-    draw(chart, data, w, h);
+    redraw();
   });
   observer.observe(chart);
   return () => {
@@ -148,11 +290,150 @@ export function renderBurndown(
   };
 }
 
-function draw(chart: HTMLElement, data: Burndown, width: number, height: number): void {
+/**
+ * «Чтобы успеть к 15.12 (26 дней, ≈ 1,9 спринта), брать по 9,2 SP в спринт — в 2 раза
+ * больше текущего темпа (4,5)»; the number puts itself into the ruler, whose line then
+ * ends on the deadline.
+ */
+function renderNeed(line: HTMLElement, data: Burndown, pick: (value: number) => void): void {
+  const required = data.required;
+  if (data.end === undefined) return;
+  if (!required) {
+    line.addClass("is-late");
+    line.setText(
+      data.end === data.today
+        ? `Срок — сегодня, осталось ${formatEstimate(data.remaining)} SP.`
+        : `Срок прошёл, осталось ${formatEstimate(data.remaining)} SP.`,
+    );
+    return;
+  }
+  line.appendText(
+    `Чтобы успеть к ${shortDate(data.end)} (${days(required.days)}, ≈ ${round(required.sprints, 1)} спр.), брать по `,
+  );
+  const perSprint = Math.round(required.perSprint * 10) / 10;
+  const value = line.createSpan({
+    cls: "axonite-projects-burndown-need-value",
+    text: `${formatEstimate(perSprint)} SP в спринт`,
+  });
+  setTooltip(value, "Поставить в линейку");
+  value.addEventListener("click", () => pick(perSprint));
+  const forecast = data.forecast;
+  const pace =
+    forecast === undefined
+      ? undefined
+      : forecast.basis.kind === "sprints"
+        ? forecast.basis.perSprint
+        : forecast.rate * data.sprintDays;
+  if (pace === undefined || pace <= 0) {
+    line.appendText(data.stalled ? " — сейчас темп нулевой." : ".");
+    return;
+  }
+  const ratio = required.perSprint / pace;
+  const now = `${round(pace, 1)} SP`;
+  line.appendText(
+    ratio >= 1.1
+      ? ` — в ${round(ratio, 1)} раза больше текущего темпа (${now}).`
+      : ratio <= 0.9
+        ? ` — текущего темпа (${now}) хватает с запасом.`
+        : ` — примерно текущий темп (${now}).`,
+  );
+  if (ratio >= 1.1) line.addClass("is-late");
+}
+
+/**
+ * What the forecast is read from, in words, under the summary: the statistic and the
+ * sprint window are dotted-underlined switches, as in the capacity popup's velocity
+ * heading (median ⇄ mean, last sprint → 2 → all).
+ */
+function renderBasis(root: HTMLElement, data: Burndown, store: ForecastBasisStore): void {
+  if (data.remaining <= 0 || data.today < data.start) return;
+  const line = root.createDiv({ cls: "axonite-projects-burndown-basis" });
+  const asked = data.basisAsked;
+  const ended = data.sprints.filter((sprint) => sprint.ended && sprint.active);
+  const idle = data.sprints.filter((sprint) => sprint.ended && !sprint.active).length;
+  const forecast = data.forecast;
+  if (ended.length === 0) {
+    const window = days(FORECAST_WINDOW);
+    if (forecast?.basis.kind === "days") {
+      line.appendText(
+        `Прогноз — по темпу за последние ${window}: ${round(forecast.rate, 2)} SP в день.`,
+      );
+    } else line.appendText(`Прогноза нет: за последние ${window} ничего не закрыто.`);
+    line.appendText(
+      data.sprints.length === 0
+        ? " Спринтов у задач стрима не найдено."
+        : idle > 0
+          ? " Закончившихся спринтов с задачами стрима пока нет."
+          : " Закончившихся спринтов пока нет.",
+    );
+    line.appendText(" Рост объёма не учтён.");
+    return;
+  }
+  const counted = asked.window > 0 ? ended.slice(-asked.window) : ended;
+  line.appendText(forecast ? "Прогноз — по " : "Прогноза нет: по ");
+  const stat = line.createSpan({
+    cls: "axonite-projects-capacity-stat",
+    text: asked.stat === "mean" ? "среднему" : "медиане",
+  });
+  setTooltip(stat, asked.stat === "mean" ? "Считать по медиане" : "Считать по среднему");
+  stat.addEventListener("click", () =>
+    store.set({ ...asked, stat: asked.stat === "mean" ? "median" : "mean" }),
+  );
+  line.appendText(" закрытого за ");
+  const windows = FORECAST_SPRINT_WINDOWS as readonly number[];
+  const next = windows[(windows.indexOf(asked.window) + 1) % windows.length] ?? windows[0];
+  const span = line.createSpan({
+    cls: "axonite-projects-capacity-stat",
+    text: windowLabel(asked.window),
+  });
+  setTooltip(
+    span,
+    asked.window > ended.length
+      ? `Закончившихся спринтов с задачами стрима пока ${ended.length}. Считать за ${windowLabel(next)}`
+      : `Считать за ${windowLabel(next)}`,
+  );
+  span.addEventListener("click", () => store.set({ ...asked, window: next }));
+  const perSprint = forecast?.basis.kind === "sprints" ? forecast.basis.perSprint : 0;
+  line.appendText(" — ");
+  const value = line.createSpan({
+    cls: "axonite-projects-burndown-basis-value",
+    text: `${round(perSprint, 1)} SP в спринт`,
+  });
+  setTooltip(
+    value,
+    counted.map((sprint) => `${sprint.name}: ${formatEstimate(sprint.done)} SP`).join("\n"),
+  );
+  if (idle > 0) {
+    line.appendText(" (");
+    const skipped = line.createSpan({
+      text: `пропущено спринтов без задач стрима: ${idle}`,
+    });
+    setTooltip(
+      skipped,
+      "Спринты, в которых ни одна задача стрима не была в работе, в темп не входят",
+    );
+    line.appendText(")");
+  }
+  if (forecast?.basis.kind === "sprints") {
+    line.appendText(
+      ` (${round(forecast.basis.sprintDays, 1)} дн.), ${round(forecast.rate, 2)} SP в день.`,
+    );
+  } else line.appendText(".");
+  line.appendText(" Рост объёма не учтён.");
+}
+
+function draw(
+  chart: HTMLElement,
+  data: Burndown,
+  width: number,
+  height: number,
+  onPickSprint: (points: number) => void,
+): void {
   chart.empty();
   if (width < 120 || height < 80) return;
+  const strip = data.sprints.length > 0 ? STRIP_H + STRIP_GAP : 0;
   const plotW = width - PAD.left - PAD.right;
-  const plotH = height - PAD.top - PAD.bottom;
+  const plotH = height - PAD.top - PAD.bottom - strip;
   const maxValue = Math.max(1, data.ideal?.value ?? 0, ...data.actual);
   const step = niceStep(maxValue, Math.max(2, Math.floor(plotH / 48)));
   const top = Math.ceil(maxValue / step) * step;
@@ -188,7 +469,7 @@ function draw(chart: HTMLElement, data: Burndown, width: number, height: number)
     svg(
       root,
       "line",
-      { x1: x(i), x2: x(i), y1: PAD.top + plotH, y2: PAD.top + plotH + 4 },
+      { x1: x(i), x2: x(i), y1: PAD.top + plotH + strip, y2: PAD.top + plotH + strip + 4 },
       "is-tick",
     );
     const label = svg(root, "text", { x: x(i + 0.5), y: height - 8 }, "is-axis is-date");
@@ -200,6 +481,35 @@ function draw(chart: HTMLElement, data: Burndown, width: number, height: number)
     { x1: PAD.left, x2: PAD.left + plotW, y1: PAD.top + plotH, y2: PAD.top + plotH },
     "is-baseline",
   );
+
+  // The sprints: what each took (a running or future one) or closed (an ended one).
+  const stripY = PAD.top + plotH + STRIP_GAP;
+  for (const sprint of data.sprints) {
+    const from = Math.max(0, sprint.start - data.start);
+    const to = Math.min(data.days, sprint.end - data.start + 1);
+    if (to <= from) continue;
+    const current = !sprint.ended && sprint.start <= data.today;
+    const points = sprint.ended ? sprint.done : (sprint.taken ?? 0);
+    const group = svg(root, "g", {}, "is-sprint");
+    if (current) group.addClass("is-current");
+    else if (!sprint.ended) group.addClass("is-future");
+    else if (!sprint.active) group.addClass("is-idle");
+    const w = Math.max(0, x(to) - x(from) - 2);
+    svg(group, "rect", { x: x(from) + 1, y: stripY, width: w, height: STRIP_H, rx: 3 });
+    if (w >= 16) {
+      const label = svg(group, "text", { x: x(from) + 1 + w / 2, y: stripY + STRIP_H / 2 + 4 });
+      label.textContent =
+        !sprint.ended && w >= 72 ? `взято ${formatEstimate(points)}` : formatEstimate(points);
+    }
+    const dates = `${shortDate(sprint.start)} – ${shortDate(sprint.end)}`;
+    const tip = sprint.ended
+      ? `${sprint.name} · ${dates}\nЗакрыто: ${formatEstimate(sprint.done)} SP` +
+        (sprint.active ? "" : "\nЗадач стрима в работе не было — в прогноз не входит")
+      : `${sprint.name} · ${dates}${current ? " · текущий" : ""}\nВзято: ${formatEstimate(points)} SP` +
+        (current ? `\nЗакрыто: ${formatEstimate(sprint.done)} SP` : "");
+    svg(group, "title", {}).textContent = `${tip}\nКлик — в линейку`;
+    group.addEventListener("click", () => onPickSprint(points));
+  }
 
   // The deadline and today.
   const marker = (b: number, text: string, cls: string): void => {
@@ -217,6 +527,40 @@ function draw(chart: HTMLElement, data: Burndown, width: number, height: number)
   if (data.ideal) {
     const { from, value, to } = data.ideal;
     svg(root, "line", { x1: x(from), y1: y(value), x2: x(to), y2: y(0) }, "is-ideal");
+  }
+
+  // The forecast: from today's point down to zero at the recent pace (cut at the axis' end).
+  if (data.forecast) {
+    const to = Math.min(data.forecast.to, data.days);
+    const value = forecastAt(data, to) ?? 0;
+    svg(
+      root,
+      "line",
+      { x1: x(now), y1: y(data.remaining), x2: x(to), y2: y(value) },
+      "is-forecast",
+    );
+    if (data.forecast.to <= data.days) {
+      svg(root, "circle", { cx: x(to), cy: y(0), r: 3.5 }, "is-forecast-dot");
+      const label = svg(root, "text", { x: x(to), y: y(0) - 8 }, "is-forecast-label");
+      label.textContent = `≈ ${shortDate(data.forecast.finish)}`;
+    }
+  }
+
+  // The ruler: the same kind of line at the pace asked.
+  if (data.ruler) {
+    const to = Math.min(data.ruler.to, data.days);
+    const value = rulerAt(data, to) ?? 0;
+    svg(root, "line", { x1: x(now), y1: y(data.remaining), x2: x(to), y2: y(value) }, "is-ruler");
+    if (data.ruler.to <= data.days) {
+      svg(root, "circle", { cx: x(to), cy: y(0), r: 3.5 }, "is-ruler-dot");
+      // Above the forecast's label when the two would meet.
+      const near =
+        data.forecast !== undefined &&
+        data.forecast.to <= data.days &&
+        Math.abs(x(data.forecast.to) - x(to)) < 56;
+      const label = svg(root, "text", { x: x(to), y: y(0) - (near ? 22 : 8) }, "is-ruler-label");
+      label.textContent = `≈ ${shortDate(data.ruler.finish)}`;
+    }
   }
 
   // The fact: an area and its line.
@@ -264,18 +608,26 @@ function draw(chart: HTMLElement, data: Burndown, width: number, height: number)
     };
     const left = b < data.actual.length ? data.actual[b] : undefined;
     const plan = idealAt(data, b);
+    // Today's own point is the fact; the forecast starts after it.
+    const ahead = b > now ? forecastAt(data, b) : undefined;
+    const asked = b > now ? rulerAt(data, b) : undefined;
     if (left !== undefined) line(`Осталось: ${formatEstimate(left)} SP`, "is-actual");
+    if (ahead !== undefined)
+      line(`По прогнозу: ${formatEstimate(Math.round(ahead * 10) / 10)} SP`, "is-forecast");
+    if (asked !== undefined)
+      line(`По линейке: ${formatEstimate(Math.round(asked * 10) / 10)} SP`, "is-ruler");
     if (plan !== undefined)
       line(`По плану: ${formatEstimate(Math.round(plan * 10) / 10)} SP`, "is-ideal");
     if (data.burnt[i] > 0) line(`Закрыто: ${formatEstimate(data.burnt[i])} SP`);
     if (data.added[i] > 0) line(`Добавлено: ${formatEstimate(data.added[i])} SP`);
     if (data.dropped[i] > 0) line(`Отменено: ${formatEstimate(data.dropped[i])} SP`);
-    if (left === undefined && plan === undefined) line("Ещё не наступил");
+    if (left === undefined && plan === undefined && ahead === undefined && asked === undefined)
+      line("Ещё не наступил");
 
     root.addClass("is-hovered");
     guide.setAttribute("x1", String(x(b)));
     guide.setAttribute("x2", String(x(b)));
-    const shown = left ?? plan;
+    const shown = left ?? ahead ?? asked ?? plan;
     dot.toggleClass("is-hidden", shown === undefined);
     if (shown !== undefined) {
       dot.setAttribute("cx", String(x(b)));

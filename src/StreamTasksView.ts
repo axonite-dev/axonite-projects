@@ -18,7 +18,8 @@ import { renderIntegrationLogo } from "@/AxoniteProjectsSettingTab";
 import { INTEGRATIONS } from "@/integrations";
 import { TaskFilterButton } from "@/TaskFilterPopup";
 import { autoLayoutPositions } from "@/taskLayout";
-import { renderBurndown } from "@/BurndownChart";
+import { ForecastBasisStore, renderBurndown } from "@/BurndownChart";
+import { burndownSprints } from "@/burndown";
 import { RouteEdge, RouteGrid, RouteHops, routeHops, routeLinks, RouteSpan } from "@/taskRoutes";
 import {
   formatEstimate,
@@ -69,6 +70,8 @@ interface StreamTasksViewState {
   sprints?: boolean;
   /** The burndown shown in place of the board; off when absent. */
   burndown?: boolean;
+  /** The burndown's ruler, SP per sprint; none when absent. */
+  ruler?: number;
 }
 
 /** The board's scale bounds: far enough out to see a large stream whole. */
@@ -114,6 +117,11 @@ function samePositions(a: Record<string, TaskPosition>, b: Record<string, TaskPo
 
 function readSprints(raw: unknown): boolean {
   return Boolean(raw && typeof raw === "object" && (raw as StreamTasksViewState).sprints === true);
+}
+
+function readRuler(raw: unknown): number | undefined {
+  const ruler = raw && typeof raw === "object" ? (raw as StreamTasksViewState).ruler : undefined;
+  return typeof ruler === "number" && Number.isFinite(ruler) && ruler > 0 ? ruler : undefined;
 }
 
 function readBurndown(raw: unknown): boolean {
@@ -365,6 +373,8 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   private burndownMode = false;
   /** Stops the burndown's chart from following its size; set while it is drawn. */
   private disposeBurndown: (() => void) | null = null;
+  /** The burndown's ruler (SP per sprint), kept in the leaf's state; dropped with another stream. */
+  private ruler: number | undefined;
   /** The projection's column groups while {@link sprintsMode} draws them. */
   private sprintGroups: SprintGroup[] | null = null;
   /**
@@ -393,6 +403,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     private readonly slotStore: TaskSlotStore,
     private readonly tracker: TaskTrackerPort,
     private readonly filterStore: TaskFilterStore,
+    private readonly basisStore: ForecastBasisStore,
   ) {
     super(leaf);
     this.navigation = false;
@@ -463,6 +474,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       zoom: this.zoom,
       sprints: this.sprintsMode,
       burndown: this.burndownMode,
+      ...(this.ruler !== undefined ? { ruler: this.ruler } : {}),
     };
   }
 
@@ -471,6 +483,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.zoom = readZoom(state);
     this.applyZoom();
     const burndown = readBurndown(state);
+    this.ruler = readRuler(state);
     const sprints = !burndown && readSprints(state);
     if (
       stream !== this.streamPath ||
@@ -626,7 +639,21 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       return;
     }
     if (this.burndownMode) {
-      this.disposeBurndown = renderBurndown(root, this.tasks, this.stream, localDay(new Date()));
+      this.disposeBurndown = renderBurndown(
+        root,
+        this.tasks,
+        this.stream,
+        localDay(new Date()),
+        burndownSprints(this.tasks, this.project?.teams ?? []),
+        this.basisStore,
+        {
+          value: this.ruler,
+          onChange: (value) => {
+            this.ruler = value;
+            this.app.workspace.requestSaveLayout();
+          },
+        },
+      );
       return;
     }
 

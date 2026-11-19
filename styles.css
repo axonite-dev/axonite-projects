@@ -4065,6 +4065,58 @@
   font-weight: var(--font-semibold);
 }
 
+/* Из чего прогноз: статистика и окно — пунктирные переключатели, как в заголовке
+   velocity в попапе капасити (`axonite-projects-capacity-stat`). */
+.axonite-projects-burndown-basis {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.axonite-projects-burndown-basis-value {
+  color: var(--text-normal);
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-burndown-need {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.axonite-projects-burndown-need-value {
+  color: var(--text-normal);
+  font-weight: var(--font-semibold);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.axonite-projects-burndown-need.is-late .axonite-projects-burndown-need-value {
+  color: var(--color-red);
+}
+
+.axonite-projects-burndown-ruler {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--size-4-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.axonite-projects-burndown-ruler-input {
+  width: 64px;
+  font-variant-numeric: tabular-nums;
+}
+
+.axonite-projects-burndown-ruler-result {
+  color: var(--color-orange);
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-burndown-ruler-clear.is-hidden {
+  display: none;
+}
+
 .axonite-projects-burndown-legend {
   display: flex;
   gap: var(--size-4-4);
@@ -4086,6 +4138,14 @@
 
 .axonite-projects-burndown-key.is-ideal::before {
   border-top: 2px dashed var(--text-muted);
+}
+
+.axonite-projects-burndown-key.is-ruler::before {
+  border-top: 2px dashed var(--color-orange);
+}
+
+.axonite-projects-burndown-key.is-forecast::before {
+  border-top: 2px dotted var(--interactive-accent);
 }
 
 .axonite-projects-burndown-chart {
@@ -4152,6 +4212,74 @@
   stroke-dasharray: 6 4;
 }
 
+.axonite-projects-burndown-svg .is-forecast {
+  stroke: var(--interactive-accent);
+  stroke-width: 2;
+  stroke-dasharray: 2 4;
+  stroke-linecap: round;
+}
+
+.axonite-projects-burndown-svg .is-forecast-dot {
+  fill: var(--background-primary);
+  stroke: var(--interactive-accent);
+  stroke-width: 2;
+}
+
+.axonite-projects-burndown-svg text.is-forecast-label {
+  fill: var(--text-accent);
+  text-anchor: middle;
+}
+
+.axonite-projects-burndown-svg .is-ruler {
+  stroke: var(--color-orange);
+  stroke-width: 2;
+  stroke-dasharray: 8 3 2 3;
+}
+
+.axonite-projects-burndown-svg .is-ruler-dot {
+  fill: var(--background-primary);
+  stroke: var(--color-orange);
+  stroke-width: 2;
+}
+
+.axonite-projects-burndown-svg text.is-ruler-label {
+  fill: var(--color-orange);
+  text-anchor: middle;
+}
+
+/* Полоса спринтов под графиком: закрыто в закончившихся, взято в текущем и будущих. */
+.axonite-projects-burndown-svg .is-sprint {
+  cursor: pointer;
+}
+
+.axonite-projects-burndown-svg .is-sprint rect {
+  fill: var(--background-secondary);
+  stroke: var(--background-modifier-border);
+}
+
+.axonite-projects-burndown-svg .is-sprint.is-current rect {
+  fill: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
+  stroke: color-mix(in srgb, var(--interactive-accent) 50%, transparent);
+}
+
+.axonite-projects-burndown-svg .is-sprint.is-future rect {
+  fill: transparent;
+  stroke-dasharray: 3 3;
+}
+
+.axonite-projects-burndown-svg .is-sprint.is-idle {
+  opacity: 0.45;
+}
+
+.axonite-projects-burndown-svg .is-sprint:hover rect {
+  stroke: var(--color-orange);
+}
+
+.axonite-projects-burndown-svg .is-sprint text {
+  fill: var(--text-normal);
+  text-anchor: middle;
+}
+
 .axonite-projects-burndown-svg .is-actual-area {
   fill: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
 }
@@ -4213,6 +4341,15 @@
 
 .axonite-projects-burndown-tip-line.is-actual {
   color: var(--text-accent);
+}
+
+.axonite-projects-burndown-tip-line.is-forecast {
+  color: var(--text-accent);
+  font-style: italic;
+}
+
+.axonite-projects-burndown-tip-line.is-ruler {
+  color: var(--color-orange);
 }
 
 .axonite-projects-burndown-tip-line.is-ideal {
