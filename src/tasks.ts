@@ -505,7 +505,10 @@ export function compareSprints(a: TaskSprint, b: TaskSprint): number {
  * Projects a placement on the sprints its tasks are in: only the sprints some task is
  * in get columns, in time order, then one group for the tasks in no sprint. Inside a
  * group the columns are the placement's own, in their order, with the ones none of its
- * tasks stands in left out; a task keeps its row and one cell. Nothing is stored — the
+ * tasks stands in left out; a task keeps its row and one cell — except a task linked to
+ * nothing standing below every other task of its new column: such tasks are lifted to
+ * stand right under them, an empty row apart (from the top in a column of their own),
+ * since the board put them under rows the projection may have taken elsewhere. Nothing is stored — the
  * projection is a reading of the board, and a link whose waiting task now stands in its
  * predecessor's column or left of it is a conflict as on the board itself.
  */
@@ -543,7 +546,7 @@ export function projectOnSprints(
     cursor += span;
   }
 
-  const rowOf = new Map(placement.rowOf);
+  const rowOf = liftUnlinked(slotOf, placement);
   const cells = new Map<string, string>();
   for (const [path, slot] of slotOf) cells.set(cellKey(slot, rowOf.get(path) ?? 0), path);
   const conflicts = placement.links.filter(
@@ -555,12 +558,46 @@ export function projectOnSprints(
       rowOf,
       cells,
       columnCount: cursor,
-      rowCount: placement.rowCount,
+      rowCount: Math.max(0, ...[...rowOf.values()].map((row) => row + 1)),
       links: placement.links,
       conflicts,
     },
     groups,
   };
+}
+
+/**
+ * The projection's rows (see {@link projectOnSprints}): in each projected column, the
+ * tasks linked to nothing below the last other task are stacked up under it.
+ */
+function liftUnlinked(
+  slotOf: ReadonlyMap<string, number>,
+  placement: TaskPlacement,
+): Map<string, number> {
+  const rowOf = new Map(placement.rowOf);
+  const linked = new Set(placement.links.flatMap((link) => [link.from, link.to]));
+  const columns = new Map<number, string[]>();
+  for (const [path, slot] of slotOf) {
+    const column = columns.get(slot) ?? [];
+    column.push(path);
+    columns.set(slot, column);
+  }
+  for (const column of columns.values()) {
+    const row = (path: string): number => rowOf.get(path) ?? 0;
+    column.sort((a, b) => row(a) - row(b));
+    let last = -1;
+    column.forEach((path, i) => {
+      if (linked.has(path)) last = i;
+    });
+    const anchor = last === -1 ? undefined : row(column[last]);
+    let next = anchor === undefined ? 0 : anchor + 2;
+    for (const path of column.slice(last + 1)) {
+      const at = Math.min(row(path), next);
+      rowOf.set(path, at);
+      next = at + 1;
+    }
+  }
+  return rowOf;
 }
 
 /** Where the tasks of a move go: each moved task's target cell. */

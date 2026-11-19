@@ -15,9 +15,11 @@
  *    holding; rows are spent freely — space is cheaper than a bend.
  *
  * Connected groups of tasks are stacked top to bottom, the largest first, an empty row
- * apart. Tasks linked to nothing are stacked vertically under them — the horizontal is
- * time — each in the leftmost column of a linked task of its tracker sprint (else the
- * first), by sprint, status (done first), then `created`. Pure logic — the view stores what {@link autoLayoutPositions} returns.
+ * apart. Tasks linked to nothing are stacked vertically — the horizontal is time —
+ * right under what their column holds (from the top in an empty one), each in the
+ * leftmost column of a linked task of its tracker sprint (else the first), by sprint,
+ * status (done first), then `created`. Pure logic — the view stores what
+ * {@link autoLayoutPositions} returns.
  */
 
 import {
@@ -161,7 +163,8 @@ export function layoutCells(
 
   const out = new Map<string, { slot: number; row: number }>();
   let top = 0;
-  let width = 0;
+  /** The lowest row taken in each column (by a task or a long link's arrow). */
+  const columnBottom = new Map<number, number>();
   for (const group of linked) {
     const members = new Set(group);
     const groupEdges = acyclic.filter(([from]) => members.has(from));
@@ -174,16 +177,19 @@ export function layoutCells(
     }));
     const cells = layoutGroup(nodes, groupEdges);
     let bottom = 0;
-    for (const [path, cell] of cells) {
-      out.set(path, { slot: cell.slot, row: cell.row + top });
+    for (const [id, cell] of cells) {
+      const row = cell.row + top;
+      // A virtual task's cell is kept empty for its arrow, but the column is taken there.
+      columnBottom.set(cell.slot, Math.max(columnBottom.get(cell.slot) ?? -1, row));
       bottom = Math.max(bottom, cell.row + 1);
-      width = Math.max(width, cell.slot + 1);
+      if (!isVirtual(id)) out.set(id, { slot: cell.slot, row });
     }
     top += bottom + GROUP_GAP;
   }
 
-  // Unlinked tasks: stacked under the groups, each in the column of its sprint — the
-  // leftmost column holding a linked task of the same sprint (the horizontal is time).
+  // Unlinked tasks: each in the column of its sprint — the leftmost column holding a
+  // linked task of the same sprint (the horizontal is time) — stacked right under what
+  // that column holds (an empty row apart), from the top in an empty column.
   const sprintColumn = new Map<string, number>();
   for (const [path, cell] of out) {
     const key = sprintKey(byPath.get(path));
@@ -203,11 +209,17 @@ export function layoutCells(
   for (const task of loose) {
     const key = sprintKey(task);
     const slot = key === null ? 0 : (sprintColumn.get(key) ?? 0);
-    const row = nextRow.get(slot) ?? top;
+    const taken = columnBottom.get(slot);
+    const row = nextRow.get(slot) ?? (taken === undefined ? 0 : taken + 1 + GROUP_GAP);
     out.set(task.path, { slot, row });
     nextRow.set(slot, row + 1);
   }
   return out;
+}
+
+/** Virtual tasks (of long links) have ids no vault path has. */
+function isVirtual(id: string): boolean {
+  return id.startsWith("\0");
 }
 
 function sprintKey(task: StreamTask | undefined): string | null {
@@ -354,7 +366,7 @@ function layoutGroup(
 
   const out = new Map<string, { slot: number; row: number }>();
   const shift = Math.min(0, ...[...rows.values()]);
-  for (const node of nodes) {
+  for (const node of all) {
     out.set(node.id, { slot: node.layer, row: (rows.get(node.id) ?? 0) - shift });
   }
   // Rows nobody (not even a virtual task) stands in are dropped.
