@@ -1,6 +1,6 @@
 import { getIconIds } from "obsidian";
 
-/** An icon an absence kind may carry: a Lucide id and what it suggests. */
+/** An icon a kind may carry (an absence kind, a stream type): a Lucide id and what it suggests. */
 export interface KindIconDef {
   /** Lucide icon id stored in the kind's `icon`; `""` is «no icon». */
   id: string;
@@ -24,10 +24,37 @@ export const ABSENCE_KIND_ICONS: readonly KindIconDef[] = [
   { id: "party-popper", label: "Праздник" },
 ];
 
+/**
+ * The icons offered for stream types (the kind of work a stream or a substream is —
+ * Разработка, Тестирование, Запуск, …), in picker order; the first one is «no icon».
+ */
+export const STREAM_TYPE_ICONS: readonly KindIconDef[] = [
+  { id: "", label: "Без иконки" },
+  { id: "search", label: "Дискавери" },
+  { id: "brain", label: "Исследование" },
+  { id: "clipboard-list", label: "Аналитика" },
+  { id: "pen-tool", label: "Дизайн" },
+  { id: "code", label: "Разработка" },
+  { id: "flask-conical", label: "Тестирование" },
+  { id: "bug", label: "Исправление ошибок" },
+  { id: "git-pull-request", label: "Ревью" },
+  { id: "rocket", label: "Запуск" },
+  { id: "chart-line", label: "Мониторинг" },
+  { id: "file-text", label: "Документация" },
+  { id: "server", label: "Инфраструктура" },
+  { id: "database", label: "Данные" },
+  { id: "shield-check", label: "Безопасность" },
+  { id: "handshake", label: "Согласование" },
+  { id: "megaphone", label: "Коммуникация" },
+  { id: "wrench", label: "Поддержка" },
+  { id: "flag", label: "Веха" },
+];
+
 /** Older Lucide names of the offered icons, for an Obsidian bundling an older Lucide. */
 const LEGACY_ICON_IDS: Record<string, string> = {
   "tree-palm": "palmtree",
   house: "home",
+  "chart-line": "line-chart",
 };
 
 let knownIds: Set<string> | null = null;
@@ -49,4 +76,11 @@ export function absenceKindsDeleteMessage(count: number, label: string): string 
   return count === 1
     ? `Удалить тип «${label}»? У отсутствий этого типа тип будет сброшен.`
     : `Удалить выбранные типы (${count})? У отсутствий этих типов тип будет сброшен.`;
+}
+
+/** The delete confirmation of the stream types manager (see `KindsManagerHandlers.deleteMessage`). */
+export function streamTypesDeleteMessage(count: number, label: string): string {
+  return count === 1
+    ? `Удалить тип «${label}»? У стримов этого типа тип будет сброшен.`
+    : `Удалить выбранные типы (${count})? У стримов этих типов тип будет сброшен.`;
 }

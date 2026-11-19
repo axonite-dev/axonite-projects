@@ -481,6 +481,9 @@ export default class AxoniteProjectsPlugin extends Plugin {
         loadAbsenceKinds: (file) => this.repository.readProjectAbsenceKinds(file),
         persistAbsenceKinds: (file, kinds) => void this.saveProjectAbsenceKinds(file, kinds),
         resetAbsencesOfKinds: (file, keys) => void this.resetAbsencesOfKinds(file, keys),
+        loadStreamTypes: (file) => this.repository.readProjectStreamTypes(file),
+        persistStreamTypes: (file, types) => void this.saveProjectStreamTypes(file, types),
+        resetStreamsOfTypes: (file, keys) => void this.resetStreamsOfTypes(file, keys),
         createStream: (file) => this.openCreateStreamForProject(file),
       }),
     );
@@ -2289,6 +2292,26 @@ export default class AxoniteProjectsPlugin extends Plugin {
     } catch (error) {
       console.error("Axonite Projects: не удалось сохранить типы отсутствий", error);
       new Notice("Axonite Projects: не удалось сохранить типы отсутствий. Подробности в консоли.");
+    }
+  }
+
+  private async saveProjectStreamTypes(file: TFile, types: KindDef[]): Promise<void> {
+    try {
+      await this.repository.setProjectStreamTypes(file, types);
+    } catch (error) {
+      console.error("Axonite Projects: не удалось сохранить типы подстримов", error);
+      new Notice("Axonite Projects: не удалось сохранить типы подстримов. Подробности в консоли.");
+    }
+  }
+
+  /** Resets the `stream_type` of every stream of `file`'s project typed one of `keys`. */
+  private async resetStreamsOfTypes(file: TFile, keys: string[]): Promise<void> {
+    try {
+      const folder = this.repository.projectFolderForPath(file.path);
+      if (folder) await this.repository.clearStreamsTypes(folder, keys);
+    } catch (error) {
+      console.error("Axonite Projects: не удалось сбросить тип у стримов", error);
+      new Notice("Axonite Projects: не удалось сбросить тип у стримов. Подробности в консоли.");
     }
   }
 

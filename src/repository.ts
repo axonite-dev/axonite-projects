@@ -251,6 +251,48 @@ export class ProjectsRepository {
     return relative !== null && classifyEntityPath(relative).kind === "project";
   }
 
+  /** The stream types of a project note (the defaults when it declares none). */
+  readProjectStreamTypes(file: TFile): KindDef[] {
+    const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+    return parseProjectFrontmatter(fm, file.basename)?.streamTypes ?? [];
+  }
+
+  /**
+   * Writes the project note's `stream_types:` — always a list, an empty one too, since
+   * a note without the field reads as the default types.
+   */
+  async setProjectStreamTypes(file: TFile, types: KindDef[]): Promise<void> {
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      fm.stream_types = types.map((type) => ({
+        key: type.key,
+        label: type.label,
+        ...(type.icon ? { icon: type.icon } : {}),
+      }));
+    });
+  }
+
+  /** Writes a stream's `stream_type` (a key of the project's stream types); `null` removes it. */
+  async setStreamType(path: string, type: string | null): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return;
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      if (type === null) delete fm.stream_type;
+      else fm.stream_type = type;
+    });
+  }
+
+  /** Clears the `stream_type` of every stream under `projectFolder` typed one of `keys` (deleted types). */
+  async clearStreamsTypes(projectFolder: string, keys: string[]): Promise<void> {
+    if (keys.length === 0) return;
+    const keySet = new Set(keys);
+    const project = this.buildTree().projects.find((p) => p.folder === projectFolder);
+    for (const stream of project?.streams ?? []) {
+      if (stream.streamType && keySet.has(stream.streamType)) {
+        await this.setStreamType(stream.path, null);
+      }
+    }
+  }
+
   /** The stream kinds declared by a project note, or `[]` when it declares none. */
   readProjectKinds(file: TFile): KindDef[] {
     const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
@@ -1006,6 +1048,11 @@ export class ProjectsRepository {
   async createStream(project: Project, title: string, parent?: Stream): Promise<TFile> {
     const root = this.requireRoot();
     const folder = this.toFolderName(title);
+    // A stream named after one of the project's types («Разработка») is of that type.
+    const name = title.trim().toLocaleLowerCase();
+    const streamType = project.streamTypes.find(
+      (type) => type.label.trim().toLocaleLowerCase() === name,
+    )?.key;
 
     const now = new Date();
     const created = formatDateTime(now);
@@ -1041,6 +1088,7 @@ export class ProjectsRepository {
         updated: created,
         period: parent.period,
         kind: parent.kind,
+        streamType,
         parent: this.streamLink(parentFile, notePath),
         dependsOn: [],
       });
@@ -1063,6 +1111,7 @@ export class ProjectsRepository {
       priority: DEFAULT_STREAM_PRIORITY,
       created,
       updated: created,
+      streamType,
       dependsOn: [],
     });
     return this.app.vault.create(notePath, content);

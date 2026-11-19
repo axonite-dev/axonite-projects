@@ -280,7 +280,7 @@ export class ProjectStreamsView extends ItemView implements StreamsRefreshTarget
     // by the same one-level rule the chart applies — a stream somebody points at stays a
     // root, so the two never disagree about who is a child.
     const rows = project.streams.map((stream) =>
-      streamToRow(stream, project.kinds, project.persons),
+      streamToRow(stream, project.kinds, project.persons, project.streamTypes),
     );
     const { parentOf } = buildGanttTree(rows);
     return { rows: rows.filter((row) => !parentOf.has(row.path)) };

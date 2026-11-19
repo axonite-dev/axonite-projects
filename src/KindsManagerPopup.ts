@@ -21,6 +21,8 @@ export interface KindsManagerHandlers {
    * gets an icon slot next to its swatch. Stream kinds have none.
    */
   icons?: readonly KindIconDef[];
+  /** `false` drops the colour swatch (stream types: their icon takes the bar's colour). */
+  colors?: boolean;
 }
 
 /**
@@ -112,18 +114,20 @@ export function openKindsManagerPopup(
       const row = listEl.createDiv({ cls: "axonite-projects-kinds-row" });
       row.toggleClass("is-selected", selected.has(kind.key));
 
-      const swatch = row.createSpan({ cls: "axonite-projects-kinds-swatch" });
-      const swatchColor = resolveKindColor(kind.color);
-      swatch.style.backgroundColor = swatchColor;
-      swatch.style.borderColor = `color-mix(in srgb, ${swatchColor}, black 30%)`;
-      setTooltip(swatch, "Выбрать цвет");
-      // A click of its own, kept from the row's selection handler (whose re-render
-      // would detach the swatch the grid is anchored to).
-      swatch.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        openColorGrid(swatch, kind.key);
-      });
+      if (handlers.colors !== false) {
+        const swatch = row.createSpan({ cls: "axonite-projects-kinds-swatch" });
+        const swatchColor = resolveKindColor(kind.color);
+        swatch.style.backgroundColor = swatchColor;
+        swatch.style.borderColor = `color-mix(in srgb, ${swatchColor}, black 30%)`;
+        setTooltip(swatch, "Выбрать цвет");
+        // A click of its own, kept from the row's selection handler (whose re-render
+        // would detach the swatch the grid is anchored to).
+        swatch.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          openColorGrid(swatch, kind.key);
+        });
+      }
 
       if (handlers.icons) {
         const slot = row.createSpan({ cls: "axonite-projects-kinds-icon" });
@@ -214,7 +218,7 @@ export function openKindsManagerPopup(
     const kind: KindDef = {
       key: generateKindKey(kinds.map((existing) => existing.key)),
       label: "",
-      color: KIND_COLOR_NAMES[0],
+      color: handlers.colors === false ? "" : KIND_COLOR_NAMES[0],
     };
     kinds.push(kind);
     selected.clear();

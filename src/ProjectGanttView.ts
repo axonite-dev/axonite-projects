@@ -111,7 +111,14 @@ import {
 } from "@/persons";
 import { KindDef, Project } from "@/model";
 import { Period, PeriodTrack } from "@/periods";
-import { ABSENCE_KIND_ICONS, absenceKindsDeleteMessage, resolveKindIcon } from "@/kindIcons";
+import {
+  ABSENCE_KIND_ICONS,
+  absenceKindsDeleteMessage,
+  resolveKindIcon,
+  STREAM_TYPE_ICONS,
+  streamTypesDeleteMessage,
+} from "@/kindIcons";
+import { BarLabel, createBarLabel, fitBarLabel } from "@/barLabel";
 import { openKindsManagerPopup } from "@/KindsManagerPopup";
 import { fillTeamMembersMenu } from "@/teamMembersMenu";
 import {
@@ -370,7 +377,8 @@ interface RowEls {
   label: HTMLElement;
   track: HTMLElement;
   bar: HTMLElement | null;
-  dates: HTMLElement | null;
+  /** The bar's label (type icon and title), kept centred in its visible part. */
+  barLabel: BarLabel | null;
   /**
    * The translucent block hanging from an unfolded parent's bar over its children's
    * rows (see {@link ProjectGanttView.layoutEnvelope}) — `null` otherwise.
@@ -446,6 +454,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   /** The project's persons and absence kinds, refreshed with the rows (the «Отсутствия» section). */
   private persons: Person[] = [];
   private absenceKinds: KindDef[] = [];
+  /** The labels of the drawn absence bars, re-centred on scroll with the streams' (`layoutBarLabels`). */
+  private absenceBarLabels: { bar: HTMLElement; label: BarLabel }[] = [];
+  /** The project's stream types (Разработка, Тестирование, …) — the row menu's «Тип». */
+  private streamTypes: KindDef[] = [];
   /** The hovered day's column and header mark (see {@link showHoverDay}). */
   private dayHover: DayHover = emptyDayHover();
   /**
@@ -2752,6 +2764,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    */
   private renderAbsencesSection(chart: HTMLElement, range: GanttRange): void {
     this.absencesEls = null;
+    this.absenceBarLabels = [];
     const people = this.absentPersons(range);
     if (people.length === 0) return;
     const section = chart.createDiv({ cls: "axonite-projects-gantt-section is-absences" });
@@ -2968,9 +2981,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       kind?.color ? resolveKindColor(kind.color) : "var(--text-faint)",
     );
     const startHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-start" });
-    const iconId = resolveKindIcon(kind?.icon);
-    if (iconId) setIcon(el.createSpan({ cls: "axonite-projects-gantt-bar-icon" }), iconId);
-    const text = el.createSpan({ cls: "axonite-projects-gantt-bar-dates" });
+    const label = createBarLabel(el, kindLabel, resolveKindIcon(kind?.icon));
+    this.absenceBarLabels.push({ bar: el, label });
     const endHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-end" });
     const band = (shown: Bar): { offset: number; days: number } => ({
       offset: shown.start - range.start,
@@ -2984,8 +2996,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         el,
         `${person.title} · ${kindLabel}\n${isoOfDayIndex(shown.start)} — ${isoOfDayIndex(shown.end)} (${shown.end - shown.start + 1} дн.)`,
       );
+      this.centerBarLabel(el, label);
     };
-    text.setText(kindLabel);
     place(bar);
 
     el.addEventListener("pointerenter", () => this.showSprintBand(band(bar)));
@@ -3099,11 +3111,13 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.startDrag();
     track.setPointerCapture(event.pointerId);
     const ghost = track.createDiv({ cls: "axonite-projects-gantt-bar is-ghost" });
-    ghost.createSpan({
-      cls: "axonite-projects-gantt-bar-dates",
-      text: kind?.label || "Отсутствие",
-    });
+    const ghostLabel = createBarLabel(
+      ghost,
+      kind?.label || "Отсутствие",
+      resolveKindIcon(kind?.icon),
+    );
     this.positionBar(ghost, current, range, dayWidth);
+    this.centerBarLabel(ghost, ghostLabel);
 
     const onMove = (move: PointerEvent): void => {
       const day = dayAt(move.clientX);
@@ -3111,6 +3125,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       if (next.start === current.start && next.end === current.end) return;
       current = next;
       this.positionBar(ghost, next, range, dayWidth);
+      this.centerBarLabel(ghost, ghostLabel);
     };
     const finish = (): void => {
       track.removeEventListener("pointermove", onMove);
@@ -3488,7 +3503,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       label,
       track,
       bar: null,
-      dates: null,
+      barLabel: null,
       warn,
       envelope: null,
       port: null,
@@ -3613,6 +3628,83 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     );
   }
 
+  /**
+   * The project's stream types as a pick list, the current one ticked, «Без типа»
+   * first; «Настроить типы…» at the end opens the types manager (as the absence kinds'
+   * gear does) under the row's name.
+   */
+  private fillStreamTypeMenu(menu: Menu, row: StreamRow): void {
+    const current = this.streamTypes.find((type) => type.key === row.typeKey);
+    const options: (KindDef | null)[] = [null, ...this.streamTypes];
+    for (const type of options) {
+      menu.addItem((item) =>
+        item
+          .setTitle(type ? type.label || "Без названия" : "Без типа")
+          .setIcon(type ? (resolveKindIcon(type.icon) ?? "circle") : "circle-dashed")
+          .setChecked(type === null ? current === undefined : type.key === current?.key)
+          .onClick(() => {
+            const key = type?.key ?? null;
+            if (key === (current?.key ?? null)) return;
+            void this.repository.setStreamType(row.path, key).catch((error: unknown) => {
+              console.error("Axonite Projects: не удалось изменить тип стрима", error);
+              new Notice(
+                "Axonite Projects: не удалось изменить тип стрима. Подробности в консоли.",
+              );
+            });
+          }),
+      );
+    }
+    menu.addSeparator();
+    menu.addItem((item) =>
+      item
+        .setTitle("Настроить типы…")
+        .setIcon("settings")
+        .onClick(() => {
+          const anchor = this.rowEls.get(row.path)?.label;
+          if (anchor) this.toggleStreamTypes(anchor);
+        }),
+    );
+  }
+
+  /**
+   * Opens the project's stream types manager under `anchor` — the same popup as the
+   * project note toolbar's «Типы подстримов» — or closes it when it is open.
+   */
+  private toggleStreamTypes(anchor: HTMLElement): void {
+    if (this.closeKindsPopup) {
+      this.closeKindsPopup();
+      return;
+    }
+    const file = this.app.vault.getAbstractFileByPath(this.notePath);
+    if (!(file instanceof TFile)) return;
+    const folder = this.projectFolder;
+    const report = (what: string) => (error: unknown) => {
+      console.error(`Axonite Projects: не удалось ${what}`, error);
+      new Notice(`Axonite Projects: не удалось ${what}. Подробности в консоли.`);
+    };
+    this.closeKindsPopup = openKindsManagerPopup(
+      anchor,
+      this.app,
+      this.repository.readProjectStreamTypes(file),
+      {
+        onPersist: (types) =>
+          void this.repository
+            .setProjectStreamTypes(file, types)
+            .catch(report("сохранить типы подстримов")),
+        onResetStreams: (keys) =>
+          void this.repository
+            .clearStreamsTypes(folder, keys)
+            .catch(report("сбросить тип у стримов")),
+        onClose: () => {
+          this.closeKindsPopup = null;
+        },
+        icons: STREAM_TYPE_ICONS,
+        colors: false,
+        deleteMessage: streamTypesDeleteMessage,
+      },
+    );
+  }
+
   /** Writes the stream's `owner` (or clears it); the redraw shows it under the title. */
   private setOwner(row: StreamRow, personPath: string | null): void {
     // An owner naming nobody of the project (`ownerPath` null) is still cleared.
@@ -3727,7 +3819,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const el = track.createDiv({ cls: `axonite-projects-gantt-bar is-status-${row.status}` });
     el.style.setProperty("--axonite-gantt-bar-color", STREAM_STATUS_COLORS[row.status]);
     const startHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-start" });
-    const dates = el.createSpan({ cls: "axonite-projects-gantt-bar-label", text: row.title });
+    const dates = createBarLabel(el, row.title, resolveKindIcon(row.typeIcon ?? undefined));
     const endHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-end" });
     // The link port sits outside the bar (the bar clips its overflow), as a sibling on
     // the track; `positionBar` keeps it at the bar's right end.
@@ -3738,7 +3830,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const els = this.rowEls.get(row.path);
     if (els) {
       els.bar = el;
-      els.dates = dates;
+      els.barLabel = dates;
       els.port = port;
     }
 
@@ -3830,13 +3922,13 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 
   /** Writes a bar's `DD.MM – DD.MM` label (a single day shows once) and its tooltip. */
-  private labelBar(el: HTMLElement, label: HTMLElement, bar: Bar): void {
+  private labelBar(el: HTMLElement, label: BarLabel, bar: Bar): void {
     const days = bar.end - bar.start + 1;
     const dates =
       bar.start === bar.end
         ? formatShortDay(bar.start)
         : `${formatShortDay(bar.start)} – ${formatShortDay(bar.end)}`;
-    const title = label.textContent ?? "";
+    const title = label.title;
     setTooltip(
       el,
       `${title ? `${title}\n` : ""}${dates} (${isoOfDayIndex(bar.start)} — ${isoOfDayIndex(bar.end)}, ${days} дн.)`,
@@ -3845,38 +3937,34 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
-   * Keeps a bar's title centered in the visible part of the bar, like a month's or a
-   * duty's label (`layoutMonthLabels`): as the bar scrolls out of the window the title
-   * follows what is left of it and ellipsizes, and hides once that is too narrow.
-   * The bar's offset and width are read from its own inline style (`positionBar`).
+   * Keeps a bar's label (a stream's, an absence's) centered in the visible part of the
+   * bar, like a month's or a duty's label (`layoutMonthLabels`): as the bar narrows or
+   * scrolls out of the window the title ellipsizes, then goes, the icon staying to the
+   * last (`fitBarLabel`). The bar's offset and width are read from its own inline style.
    */
-  private centerBarLabel(el: HTMLElement, label: HTMLElement): void {
+  private centerBarLabel(el: HTMLElement, label: BarLabel): void {
     const scroll = this.scrollEl;
-    if (!scroll || !label.isConnected) return;
+    if (!scroll || !label.el.isConnected) return;
     const left = parseFloat(el.style.left);
     const width = parseFloat(el.style.width);
     if (!Number.isFinite(left) || !Number.isFinite(width)) return;
     const windowLeft = scroll.scrollLeft;
     const windowRight = windowLeft + Math.max(scroll.clientWidth - this.state.labelWidth, 0);
     const visibleLeft = Math.max(left, windowLeft);
-    // Inside the bar: past its thick left border and the handles' strips.
     const visibleRight = Math.min(left + width, windowRight);
-    const visible = visibleRight - visibleLeft - BAR_LABEL_INSET * 2;
-    if (visible < MIN_MONTH_LABEL_WIDTH) {
-      label.hidden = true;
-      return;
-    }
-    label.hidden = false;
-    label.style.maxWidth = `${visible}px`;
+    // Inside the bar: past its thick left border and the handles' strips.
+    const visible = visibleRight - visibleLeft - BAR_BORDER_LEFT - BAR_LABEL_INSET * 2;
+    if (!fitBarLabel(label, visible)) return;
     // `left` counts from the bar's padding box, i.e. after its left border.
-    label.style.left = `${(visibleLeft + visibleRight) / 2 - left - BAR_BORDER_LEFT}px`;
+    label.el.style.left = `${(visibleLeft + visibleRight) / 2 - left - BAR_BORDER_LEFT}px`;
   }
 
-  /** Re-centers every stream bar's title in the window (after a scroll or a resize). */
+  /** Re-centers every bar's label in the window (after a scroll or a resize). */
   private layoutBarLabels(): void {
     for (const els of this.rowEls.values()) {
-      if (els.bar && els.dates) this.centerBarLabel(els.bar, els.dates);
+      if (els.bar && els.barLabel) this.centerBarLabel(els.bar, els.barLabel);
     }
+    for (const { bar, label } of this.absenceBarLabels) this.centerBarLabel(bar, label);
   }
 
   /**
@@ -3888,7 +3976,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   private beginBarDrag(
     event: PointerEvent,
     el: HTMLElement,
-    dates: HTMLElement,
+    dates: BarLabel,
     row: StreamRow,
     bar: Bar,
     mode: GanttDragMode,
@@ -3972,9 +4060,9 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const place = (bars: ReadonlyMap<string, Bar>): void => {
       for (const [path, moved] of bars) {
         const els = this.rowEls.get(path);
-        if (!els?.bar || !els.dates) continue;
+        if (!els?.bar || !els.barLabel) continue;
         this.positionBar(els.bar, moved, range, dayWidth);
-        this.labelBar(els.bar, els.dates, moved);
+        this.labelBar(els.bar, els.barLabel, moved);
       }
     };
 
@@ -4043,7 +4131,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.startDrag();
     track.setPointerCapture(event.pointerId);
     const ghost = track.createDiv({ cls: "axonite-projects-gantt-bar is-ghost" });
-    const dates = ghost.createSpan({ cls: "axonite-projects-gantt-bar-label", text: row.title });
+    const dates = createBarLabel(ghost, row.title, resolveKindIcon(row.typeIcon ?? undefined));
     this.positionBar(ghost, current, range, dayWidth);
     this.labelBar(ghost, dates, current);
 
@@ -4123,10 +4211,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     for (const other of new Set([...previous.keys(), ...pushed.keys()])) {
       const els = this.rowEls.get(other);
       const current = live.get(other);
-      if (!els?.bar || !els.dates || !current) continue;
+      if (!els?.bar || !els.barLabel || !current) continue;
       els.bar.toggleClass("is-pushed", pushed.has(other));
       this.positionBar(els.bar, current, range, dayWidth);
-      this.labelBar(els.bar, els.dates, current);
+      this.labelBar(els.bar, els.barLabel, current);
     }
     // A dragged child may leave its parent's window, and a parent's own resize may
     // uncover its children: the ⚠ follows either, live.
@@ -4144,10 +4232,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     for (const path of pushed.keys()) {
       const els = this.rowEls.get(path);
       const bar = this.bars.get(path);
-      if (!els?.bar || !els.dates || !bar) continue;
+      if (!els?.bar || !els.barLabel || !bar) continue;
       els.bar.removeClass("is-pushed");
       this.positionBar(els.bar, bar, range, dayWidth);
-      this.labelBar(els.bar, els.dates, bar);
+      this.labelBar(els.bar, els.barLabel, bar);
     }
     this.updateOverflowWarns(this.bars);
     this.layoutDependencies(this.bars);
@@ -4748,6 +4836,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       });
     }
     menu.addItem((item) => {
+      item.setTitle("Тип").setIcon(resolveKindIcon(row.typeIcon ?? undefined) ?? "shapes");
+      const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
+      submenu.setUseNativeMenu(false);
+      this.fillStreamTypeMenu(submenu, row);
+    });
+    menu.addItem((item) => {
       item.setTitle("Ответственный").setIcon("user");
       const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
       submenu.setUseNativeMenu(false);
@@ -4936,6 +5030,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       this.periodTracks = [];
       this.persons = [];
       this.absenceKinds = [];
+      this.streamTypes = [];
       return null;
     }
     this.notePath = project.path;
@@ -4945,7 +5040,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.projectFolder = project.folder;
     this.persons = project.persons;
     this.absenceKinds = project.absenceKinds;
-    return project.streams.map((stream) => streamToRow(stream, project.kinds, project.persons));
+    this.streamTypes = project.streamTypes;
+    return project.streams.map((stream) =>
+      streamToRow(stream, project.kinds, project.persons, project.streamTypes),
+    );
   }
 
   private renderHint(parent: HTMLElement, text: string): void {

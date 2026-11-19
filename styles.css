@@ -2158,24 +2158,6 @@
   cursor: copy;
 }
 
-/* Иконка типа перед подписью; на узкой колбаске подпись прячется, а иконка остаётся. */
-.axonite-projects-gantt-bar-icon {
-  flex: 0 0 auto;
-  display: inline-flex;
-  margin-right: var(--size-2-2);
-  color: var(--axonite-gantt-bar-tone);
-}
-
-.axonite-projects-gantt-bar-icon .svg-icon {
-  width: var(--icon-xs);
-  height: var(--icon-xs);
-}
-
-.axonite-projects-gantt-bar.is-absence .axonite-projects-gantt-bar-dates {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 /*
  * Заголовок группы (режим «По критичности»): одна ячейка на обе колонки грида секции,
@@ -2600,8 +2582,7 @@
  * «Колбаска» стрима: цвет — цвет статуса (`--axonite-gantt-bar-color` из JS), тело
  * светлое (цвет статуса тонирует фон приглушённо, чтобы ряды колбасок не сливались
  * в сплошное цветовое поле), цвет несут рамка и левый край — плотная полоса. Тело тянется за курсором целиком,
- * ручки по краям меняют одну границу. `container-type` нужен, чтобы спрятать подпись
- * с датами на узкой колбаске (см. `@container` ниже). Рисуется через `--axonite-gantt-bar-tone`
+ * ручки по краям меняют одну границу. Рисуется через `--axonite-gantt-bar-tone`
  * — сейчас это сам цвет статуса на обоих уровнях; уровни разделяет конверт родителя
  * (ниже), а не тон полосы.
  */
@@ -2624,7 +2605,6 @@
   );
   overflow: hidden;
   cursor: grab;
-  container-type: inline-size;
   touch-action: none;
 }
 
@@ -2652,44 +2632,50 @@
   pointer-events: none;
 }
 
-.axonite-projects-gantt-bar-dates {
-  padding: 0 var(--size-4-1);
-  overflow: hidden;
-  /* Серым названия подстрима: подпись не спорит с цветом колбаски. */
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  pointer-events: none;
-}
-
-@container (max-width: 72px) {
-  .axonite-projects-gantt-bar-dates {
-    display: none;
-  }
-}
-
-/* Название стрима на колбаске центрируется по её видимой части — `left` и `max-width`
-   считает JS на скролле (`centerBarLabel`), как у подписей месяцев и дежурств; CSS лишь
-   ставит точку привязки в середину подписи. Блок с высотой строки, а не flex: иначе
-   `text-overflow` не сработает. */
+/* Подпись колбаски — стрима и отсутствия одинаково: иконка типа в цвет колбаски и
+   название. Центрируется по видимой части колбаски — `left` и `max-width` считает JS на
+   скролле (`centerBarLabel` → `fitBarLabel` в `barLabel.ts`), как у подписей месяцев и
+   дежурств; CSS лишь ставит точку привязки в середину подписи. На узкой колбаске сначала
+   сокращается название, затем пропадает, иконка держится до последнего (`is-hidden`). */
 .axonite-projects-gantt-bar-label {
   position: absolute;
   top: 0;
   /* До первого пересчёта — по центру колбаски и не шире её. */
   left: 50%;
   max-width: 100%;
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-2);
   box-sizing: border-box;
   height: 100%;
   overflow: hidden;
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
-  line-height: calc(var(--axonite-gantt-bar-h) - 2px);
   white-space: nowrap;
-  text-overflow: ellipsis;
   transform: translateX(-50%);
   pointer-events: none;
+}
+
+.axonite-projects-gantt-bar-label.is-hidden,
+.axonite-projects-gantt-bar-title.is-hidden {
+  display: none;
+}
+
+.axonite-projects-gantt-bar-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.axonite-projects-gantt-bar-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  color: var(--axonite-gantt-bar-tone);
+}
+
+.axonite-projects-gantt-bar-icon .svg-icon {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
 }
 
 .axonite-projects-gantt-handle {

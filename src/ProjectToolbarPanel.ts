@@ -4,7 +4,12 @@ import { EditorView, Panel, showPanel } from "@codemirror/view";
 import { KindDef } from "@/model";
 import { ProjectsRepository } from "@/repository";
 import { openKindsManagerPopup } from "@/KindsManagerPopup";
-import { ABSENCE_KIND_ICONS, absenceKindsDeleteMessage } from "@/kindIcons";
+import {
+  ABSENCE_KIND_ICONS,
+  absenceKindsDeleteMessage,
+  STREAM_TYPE_ICONS,
+  streamTypesDeleteMessage,
+} from "@/kindIcons";
 
 /** The data the project panel needs: just the project note it sits on. */
 interface ProjectPanelData {
@@ -25,6 +30,12 @@ export interface ProjectToolbarHandlers {
   persistAbsenceKinds: (file: TFile, kinds: KindDef[]) => void;
   /** Reset to "no kind" every absence of the project referencing one of `keys`. */
   resetAbsencesOfKinds: (file: TFile, keys: string[]) => void;
+  /** Current stream types of the project note (the defaults when it declares none). */
+  loadStreamTypes: (file: TFile) => KindDef[];
+  /** Persist the full stream types list to the project note. */
+  persistStreamTypes: (file: TFile, types: KindDef[]) => void;
+  /** Reset to "no type" every stream of the project typed one of `keys`. */
+  resetStreamsOfTypes: (file: TFile, keys: string[]) => void;
   /** Prompt for a title and create a new stream under this project note. */
   createStream: (file: TFile) => void;
 }
@@ -118,6 +129,20 @@ class ProjectToolbarPanel implements Panel {
       this.toggleKindsPopup(button);
     });
 
+    const typesButton = panel.createEl("button", { cls: "axonite-projects-kinds-btn" });
+    typesButton.type = "button";
+    const typesIcon = typesButton.createSpan({ cls: "axonite-projects-kinds-btn-icon" });
+    setIcon(typesIcon, "shapes");
+    typesButton.createSpan({ text: "Типы подстримов" });
+    setTooltip(typesButton, "Управление типами подстримов проекта (Разработка, Тестирование, …)");
+    typesButton.setAttribute("aria-label", "Управление типами подстримов проекта");
+    typesButton.addEventListener("mousedown", (event) => event.preventDefault());
+    typesButton.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.toggleStreamTypesPopup(typesButton);
+    });
+
     const absenceButton = panel.createEl("button", { cls: "axonite-projects-kinds-btn" });
     absenceButton.type = "button";
     const absenceIcon = absenceButton.createSpan({ cls: "axonite-projects-kinds-btn-icon" });
@@ -148,6 +173,24 @@ class ProjectToolbarPanel implements Panel {
       onClose: () => {
         this.closePopup = null;
       },
+    });
+  }
+
+  private toggleStreamTypesPopup(anchor: HTMLElement): void {
+    if (this.closePopup) {
+      this.closePopup();
+      return;
+    }
+    const file = this.data.file;
+    this.closePopup = openKindsManagerPopup(anchor, this.app, this.handlers.loadStreamTypes(file), {
+      onPersist: (types) => this.handlers.persistStreamTypes(file, types),
+      onResetStreams: (keys) => this.handlers.resetStreamsOfTypes(file, keys),
+      onClose: () => {
+        this.closePopup = null;
+      },
+      icons: STREAM_TYPE_ICONS,
+      colors: false,
+      deleteMessage: streamTypesDeleteMessage,
     });
   }
 

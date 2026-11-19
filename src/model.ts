@@ -59,6 +59,13 @@ export interface ProjectFrontmatter {
    * `absence_kinds:` frontmatter — same shape as {@link kinds}, empty when absent.
    */
   absenceKinds: KindDef[];
+  /**
+   * Stream types (Разработка, Тестирование, Запуск, …) — what work a stream or a
+   * substream is, drawn as an icon on its bar — from the note's `stream_types:`, same
+   * shape as {@link kinds} with an `icon` and no colour. A note without the field gets
+   * {@link DEFAULT_STREAM_TYPES}; an empty list there means none.
+   */
+  streamTypes: KindDef[];
 }
 
 /** Frontmatter of a stream note (see `docs/stream-format.md`). */
@@ -87,6 +94,11 @@ export interface StreamFrontmatter {
    * Stored as the raw key; the label/color are resolved against the project.
    */
   kind?: string;
+  /**
+   * Type key (`stream_type`: Разработка, Тестирование, …), referencing a stream type
+   * of the parent project ({@link ProjectFrontmatter.streamTypes}). Optional.
+   */
+  streamType?: string;
   /**
    * Planned start date, `YYYY-MM-DD` (a calendar day, no time). Optional; together
    * with `end` it places the stream on the project's Gantt page. Absent (or
@@ -386,6 +398,24 @@ export function parseProjectKinds(value: unknown): KindDef[] {
 }
 
 /**
+ * The stream types of a project whose note declares none (`stream_types:` absent): the
+ * usual stages of delivery. The first edit in the manager writes them into the note.
+ */
+export const DEFAULT_STREAM_TYPES: readonly { key: string; label: string; icon: string }[] = [
+  { key: "discovery", label: "Дискавери", icon: "search" },
+  { key: "design", label: "Дизайн", icon: "pen-tool" },
+  { key: "development", label: "Разработка", icon: "code" },
+  { key: "testing", label: "Тестирование", icon: "flask-conical" },
+  { key: "launch", label: "Запуск", icon: "rocket" },
+];
+
+/** A project's `stream_types:`, or {@link DEFAULT_STREAM_TYPES} when the note has no such list. */
+export function parseStreamTypes(value: unknown): KindDef[] {
+  if (!Array.isArray(value)) return DEFAULT_STREAM_TYPES.map((type) => ({ ...type, color: "" }));
+  return parseProjectKinds(value);
+}
+
+/**
  * Parses project frontmatter. Returns `null` when the record is not a project
  * note (missing/incorrect `type` or no usable `name`).
  *
@@ -404,6 +434,7 @@ export function parseProjectFrontmatter(
     name,
     kinds: parseProjectKinds(fm.kinds),
     absenceKinds: parseProjectKinds(fm.absence_kinds),
+    streamTypes: parseStreamTypes(fm.stream_types),
   };
 }
 
@@ -434,6 +465,7 @@ export function parseStreamFrontmatter(fm: RawFrontmatter | undefined): StreamFr
     updated,
     period: asTrimmedString(fm.period),
     kind: asTrimmedString(fm.kind),
+    streamType: asTrimmedString(fm.stream_type),
     start: asIsoDate(fm.start),
     end: asIsoDate(fm.end),
     parent: parseParent(fm.parent),
@@ -1197,6 +1229,7 @@ export function serializeStreamNote(fm: StreamFrontmatter): string {
     `updated: ${fm.updated}`,
     `period:${fm.period ? ` ${yamlScalar(fm.period)}` : ""}`,
     ...(fm.kind ? [`kind: ${yamlScalar(fm.kind)}`] : []),
+    ...(fm.streamType ? [`stream_type: ${yamlScalar(fm.streamType)}`] : []),
     ...(fm.parent ? [`parent: ${yamlScalar(fm.parent)}`] : []),
     "---",
   ];

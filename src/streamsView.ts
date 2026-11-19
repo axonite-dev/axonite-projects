@@ -62,6 +62,12 @@ export interface StreamRow {
    * the project does not declare keeps the raw key here (so a typo is visible).
    */
   kindLabel: string | null;
+  /** The stream's type (`stream_type`, a key of the project's stream types), or `null`. */
+  typeKey: string | null;
+  /** The type's label, or `null` when the stream has none the project declares. */
+  typeLabel: string | null;
+  /** The type's Lucide icon (a stored id, see `resolveKindIcon`), or `null`. */
+  typeIcon: string | null;
   /** Vault path of the stream's owner (a person of the project), or `null`. */
   ownerPath: string | null;
   /**
@@ -192,8 +198,12 @@ export function streamToRow(
   stream: Stream,
   kinds: KindDef[] = [],
   persons: readonly Person[] = [],
+  types: readonly KindDef[] = [],
 ): StreamRow {
   const def = stream.kind ? kinds.find((k) => k.key === stream.kind) : undefined;
+  const type = stream.streamType
+    ? types.find((candidate) => candidate.key === stream.streamType)
+    : undefined;
   const owner = stream.ownerPath
     ? persons.find((person) => person.path === stream.ownerPath)
     : undefined;
@@ -212,6 +222,9 @@ export function streamToRow(
     danglingDependsOn: [...stream.danglingDependsOn],
     kindColor: resolveKindColor(def?.color),
     kindLabel: def ? def.label || null : (stream.kind ?? null),
+    typeKey: stream.streamType ?? null,
+    typeLabel: type ? type.label || null : null,
+    typeIcon: type?.icon ?? null,
     ownerPath: owner?.path ?? null,
     owner: owner?.title ?? (stream.owner ? noteBasename(stream.owner) : null),
   };
