@@ -20,6 +20,7 @@ import { TaskFilterButton } from "@/TaskFilterPopup";
 import { autoLayoutPositions } from "@/taskLayout";
 import { ForecastBasisStore, renderBurndown } from "@/BurndownChart";
 import { burndownSprints } from "@/burndown";
+import { withPlannedSprints } from "@/sprintPlan";
 import { RouteEdge, RouteGrid, RouteHops, routeHops, routeLinks, RouteSpan } from "@/taskRoutes";
 import {
   formatEstimate,
@@ -161,6 +162,7 @@ const DRAFT_TASK: StreamTask = {
   localOnly: false,
   created: "",
   pullRequests: [],
+  planSprintPath: null,
 };
 
 /** An inline field open on the screen; kept across redraws so a vault change does not drop it. */
@@ -558,7 +560,12 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     }
     if (!this.stream || !this.project) return false;
     const persons = new Set(this.project.persons.map((person) => person.path));
-    this.tasks = this.repository.listStreamTasks(this.streamPath, persons);
+    // A task planned into a sprint locally (`plan_sprint`) stands in it on the sprints'
+    // projection, the burndown's strip and the automatic layout — the plan wins over Jira.
+    this.tasks = withPlannedSprints(
+      this.repository.listStreamTasks(this.streamPath, persons),
+      this.project.teams.flatMap((team) => team.sprints),
+    );
     this.visible = filterTasks(this.tasks, this.filterStore.get());
     return true;
   }

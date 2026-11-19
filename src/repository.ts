@@ -81,6 +81,7 @@ import type { DutySource } from "@/duty";
 import {
   localWorkWindow,
   parseTaskFrontmatter,
+  PLAN_SPRINT_NONE,
   serializeTaskNote,
   StreamTask,
   TaskFlag,
@@ -1091,6 +1092,7 @@ export class ProjectsRepository {
         streamType,
         parent: this.streamLink(parentFile, notePath),
         dependsOn: [],
+        performers: [],
       });
       return this.app.vault.create(notePath, content);
     }
@@ -1113,6 +1115,7 @@ export class ProjectsRepository {
       updated: created,
       streamType,
       dependsOn: [],
+      performers: [],
     });
     return this.app.vault.create(notePath, content);
   }
@@ -1347,6 +1350,10 @@ export class ProjectsRepository {
         const target = this.app.metadataCache.getFirstLinkpathDest(task.assignee, task.path);
         task.assigneePath = target && personPaths.has(target.path) ? target.path : null;
       }
+      if (task.planSprint && task.planSprint !== PLAN_SPRINT_NONE) {
+        const target = this.app.metadataCache.getFirstLinkpathDest(task.planSprint, task.path);
+        task.planSprintPath = target?.path ?? null;
+      }
     }
     return tasks;
   }
@@ -1464,6 +1471,29 @@ export class ProjectsRepository {
     await this.updateTask(path, (fm) => {
       if (link === null) delete fm.assignee;
       else fm.assignee = link;
+    });
+  }
+
+  /**
+   * Writes a task's `plan_sprint` — the sprint it is planned into locally, never sent to
+   * the tracker: a link to the sprint note at `sprintPath`, {@link PLAN_SPRINT_NONE}
+   * (planned into no sprint, whatever the tracker says), or `null` to remove the field
+   * (the tracker's sprint holds again). See `sprintPlan.ts`.
+   */
+  async setTaskPlanSprint(
+    path: string,
+    sprintPath: string | typeof PLAN_SPRINT_NONE | null,
+  ): Promise<void> {
+    let value: string | null = null;
+    if (sprintPath === PLAN_SPRINT_NONE) value = PLAN_SPRINT_NONE;
+    else if (sprintPath !== null) {
+      const sprint = this.app.vault.getAbstractFileByPath(sprintPath);
+      if (!(sprint instanceof TFile)) return;
+      value = this.plainLink(sprint, path);
+    }
+    await this.updateTask(path, (fm) => {
+      if (value === null) delete fm.plan_sprint;
+      else fm.plan_sprint = value;
     });
   }
 
@@ -1616,6 +1646,23 @@ export class ProjectsRepository {
     await this.app.fileManager.processFrontMatter(file, (fm) => {
       if (link === null) delete fm.owner;
       else fm.owner = link;
+    });
+  }
+
+  /**
+   * Writes a stream's `performers:` — wikilinks to the person notes at `personPaths` —
+   * or removes the field for an empty list (anybody may do the work). No log entry.
+   */
+  async setStreamPerformers(path: string, personPaths: readonly string[]): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return;
+    const links = personPaths.flatMap((personPath) => {
+      const person = this.app.vault.getAbstractFileByPath(personPath);
+      return person instanceof TFile ? [this.plainLink(person, path)] : [];
+    });
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      if (links.length === 0) delete fm.performers;
+      else fm.performers = links;
     });
   }
 
@@ -1928,6 +1975,11 @@ export class ProjectsRepository {
   private resolveStreamOwners(project: Project): void {
     const personPaths = new Set(project.persons.map((person) => person.path));
     for (const stream of project.streams) {
+      for (const raw of stream.performers) {
+        const target = this.app.metadataCache.getFirstLinkpathDest(raw, stream.path);
+        if (target && personPaths.has(target.path) && !stream.performerPaths.includes(target.path))
+          stream.performerPaths.push(target.path);
+      }
       if (!stream.owner) continue;
       const target = this.app.metadataCache.getFirstLinkpathDest(stream.owner, stream.path);
       stream.ownerPath = target && personPaths.has(target.path) ? target.path : null;
@@ -1966,6 +2018,7 @@ export class ProjectsRepository {
       dependsOnPaths: [],
       danglingDependsOn: [],
       ownerPath: null,
+      performerPaths: [],
     };
   }
 

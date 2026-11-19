@@ -1,3 +1,4 @@
+import { openSprintPlanTab, SPRINT_PLAN_ICON } from "@/SprintPlanView";
 import {
   ItemView,
   Menu,
@@ -2720,6 +2721,29 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       bar.addEventListener("pointerenter", () => this.showSprintBand(segment));
       bar.addEventListener("pointerleave", () => this.showSprintBand(null));
       bar.addEventListener("click", () => this.openStream(sprint.path));
+      bar.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        const menu = new Menu();
+        menu.addItem((item) =>
+          item
+            .setTitle("Спланировать спринт")
+            .setIcon(SPRINT_PLAN_ICON)
+            .onClick(() => void openSprintPlanTab(this.app.workspace, sprint.path)),
+        );
+        menu.addItem((item) =>
+          item
+            .setTitle("Капасити спринта")
+            .setIcon("gauge")
+            .onClick(() => this.openCapacity(this.projectFolder, team.path, sprint.path)),
+        );
+        menu.addItem((item) =>
+          item
+            .setTitle("Открыть заметку спринта")
+            .setIcon("file-text")
+            .onClick(() => this.openStream(sprint.path)),
+        );
+        menu.showAtMouseEvent(event);
+      });
       if (segment.days * dayWidth >= MIN_CAPACITY_CELL) this.addCapacityButton(bar, team, sprint);
     }
     return label;

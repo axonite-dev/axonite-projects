@@ -129,6 +129,12 @@ export interface StreamFrontmatter {
    * nobody is. Resolved by the repository (see `Stream.ownerPath`).
    */
   owner?: string;
+  /**
+   * `performers`: who may do the stream's work, as raw linkpaths of wikilinks to person
+   * notes of the project (see `parent`). Empty — anybody. Resolved by the repository
+   * (see `Stream.performerPaths`); used by the sprint planning (see `sprintPlan.ts`).
+   */
+  performers: string[];
   /** `tracker`: the tracker the stream's tasks come from (`jira`); one stream, one tracker. */
   tracker?: string;
   /** `tracker_parent`: the container of the stream's tasks in the tracker — Jira's epic key. */
@@ -183,6 +189,8 @@ export interface Stream extends StreamFrontmatter {
    * project — or `null`. Filled by the repository.
    */
   ownerPath: string | null;
+  /** Vault paths of the person notes `performers` resolves to (persons of the project). */
+  performerPaths: string[];
 }
 
 /** The full hierarchy returned by the repository. */
@@ -471,6 +479,7 @@ export function parseStreamFrontmatter(fm: RawFrontmatter | undefined): StreamFr
     parent: parseParent(fm.parent),
     dependsOn: parseDependsOn(fm.depends_on),
     owner: owner === undefined ? undefined : linkpathOf(owner) || undefined,
+    performers: parseDependsOn(fm.performers),
     tracker: asTrimmedString(fm.tracker)?.toLowerCase(),
     trackerParent: asTrimmedString(fm.tracker_parent),
   };

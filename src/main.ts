@@ -64,6 +64,7 @@ import {
   TaskFilterStore,
   TaskTrackerPort,
 } from "@/StreamTasksView";
+import { openSprintPlanTab, SPRINT_PLAN_VIEW_TYPE, SprintPlanView } from "@/SprintPlanView";
 import type { ForecastBasisStore } from "@/BurndownChart";
 import { DEFAULT_FORECAST_BASIS, FORECAST_SPRINT_WINDOWS } from "@/burndown";
 import {
@@ -617,6 +618,21 @@ export default class AxoniteProjectsPlugin extends Plugin {
         if (!file || !this.repository.canHaveTasks(file.path)) return false;
         if (!checking) void openStreamTasksTab(this.app.workspace, file.path);
         return true;
+      },
+    });
+    // Экран планирования спринта — центральная вкладка, по одной на спринт; вход из
+    // попапа капасити, из меню ячейки спринта на Гантте и командой.
+    this.registerView(
+      SPRINT_PLAN_VIEW_TYPE,
+      (leaf) => new SprintPlanView(leaf, this, registerHost),
+    );
+    this.addCommand({
+      id: "open-sprint-plan",
+      name: "Спланировать спринт",
+      callback: () => {
+        const sprint = this.sprintToPlan();
+        if (sprint) void openSprintPlanTab(this.app.workspace, sprint);
+        else new Notice("Axonite Projects: откройте заметку спринта или проекта с командой.");
       },
     });
     // Вкладки проектов, открытые в прошлой сессии, восстанавливаются сами: Obsidian
@@ -1396,7 +1412,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
   }
 
   /** Backs the burndown's {@link ForecastBasisStore}: kept in the settings, a change redraws every tasks screen. */
-  private get forecastBasisStore(): ForecastBasisStore {
+  get forecastBasisStore(): ForecastBasisStore {
     return {
       get: () => ({
         stat: this.settings.burndownStat === "mean" ? "mean" : "median",
@@ -2066,6 +2082,37 @@ export default class AxoniteProjectsPlugin extends Plugin {
       );
       if (capacity) await this.repository.setSprintCapacityDays(sprint.path, capacity.days);
     }
+  }
+
+  /**
+   * The sprint the command «Спланировать спринт» opens: the active note when it is a
+   * sprint, else the next sprint (the first starting after today, else the running one)
+   * of the first team with dated sprints in the active note's project — or the only
+   * project's; `null` when there is none.
+   */
+  private sprintToPlan(): string | null {
+    let projects: Project[];
+    try {
+      projects = this.repository.buildTree().projects;
+    } catch {
+      return null;
+    }
+    const active = this.app.workspace.getActiveFile();
+    const sprints = projects.flatMap((p) => p.teams.flatMap((team) => team.sprints));
+    if (active && sprints.some((sprint) => sprint.path === active.path)) return active.path;
+    const folder = active ? this.repository.projectFolderForPath(active.path) : null;
+    const project =
+      projects.find((p) => p.folder === folder) ?? (projects.length === 1 ? projects[0] : null);
+    if (!project) return null;
+    const today = isoOfDayIndex(todayDayIndex());
+    for (const team of project.teams) {
+      const dated = team.sprints.filter((sprint) => sprint.start && sprint.end);
+      const next =
+        dated.find((sprint) => (sprint.start as string) > today) ??
+        dated.find((sprint) => (sprint.end as string) >= today);
+      if (next) return next.path;
+    }
+    return null;
   }
 
   /** Opens the capacity popup of a team's sprint (from its cell on the Gantt). */

@@ -131,7 +131,18 @@ export interface StreamTask {
    * `tracker_sprint_end` (`YYYY-MM-DD`): the tracker's sprint the task is in.
    */
   trackerSprint?: TaskSprint;
+  /**
+   * `plan_sprint`: the sprint the task is planned into locally (a draft, not sent to the
+   * tracker) — the raw linkpath of a link to a sprint note, or {@link PLAN_SPRINT_NONE}
+   * for «no sprint». Wins over {@link trackerSprint}; see `sprintPlan.ts`.
+   */
+  planSprint?: string;
+  /** Vault path of the note `plan_sprint` resolves to. Filled by the repository. */
+  planSprintPath: string | null;
 }
+
+/** `plan_sprint: none` — the task is planned into no sprint, whatever the tracker says. */
+export const PLAN_SPRINT_NONE = "none";
 
 /** A tracker's sprint as a task note keeps it. */
 export interface TaskSprint {
@@ -206,7 +217,17 @@ export function parseTaskFrontmatter(
     trackerUnmapped: asFlag(fm.tracker_unmapped) || undefined,
     pullRequests: parsePullRequests(fm.pull_requests),
     trackerSprint: parseTaskSprint(fm),
+    planSprint: parsePlanSprint(fm.plan_sprint),
+    planSprintPath: null,
   };
+}
+
+/** `plan_sprint` as a linkpath, or {@link PLAN_SPRINT_NONE}; `undefined` when absent. */
+function parsePlanSprint(value: unknown): string | undefined {
+  const text = asTrimmedString(value);
+  if (text === undefined) return undefined;
+  if (text.toLowerCase() === PLAN_SPRINT_NONE) return PLAN_SPRINT_NONE;
+  return linkpathOf(text) || undefined;
 }
 
 /** The `tracker_sprint*` fields; `undefined` without a name. */

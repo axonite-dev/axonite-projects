@@ -1,3 +1,4 @@
+import { openSprintPlanTab, SPRINT_PLAN_ICON } from "@/SprintPlanView";
 import {
   App,
   debounce,
@@ -72,7 +73,7 @@ const MONTHS_SHORT = [
 ];
 
 /** «10–21 ноя», «28 окт – 7 ноя», years shown only when they differ. */
-function formatSpan(start: number, end: number): string {
+export function formatSpan(start: number, end: number): string {
   const a = new Date(start * 86_400_000);
   const b = new Date(end * 86_400_000);
   const day = (d: Date): string => String(d.getUTCDate());
@@ -85,7 +86,7 @@ function formatSpan(start: number, end: number): string {
 }
 
 /** «1 рабочий день», «3 рабочих дня», «10 рабочих дней». */
-function workdaysPhrase(count: number): string {
+export function workdaysPhrase(count: number): string {
   const tens = count % 100;
   const ones = count % 10;
   if (tens < 11 || tens > 14) {
@@ -237,6 +238,13 @@ export class SprintCapacityModal extends Modal {
     };
     button("chevron-left", "Предыдущий спринт (←)", previous);
     button("chevron-right", "Следующий спринт (→)", next);
+    const plan = titleEl.createDiv({ cls: "clickable-icon axonite-projects-capacity-plan" });
+    setIcon(plan, SPRINT_PLAN_ICON);
+    setTooltip(plan, "Спланировать спринт");
+    plan.addEventListener("click", () => {
+      this.close();
+      void openSprintPlanTab(this.app.workspace, sprint.path);
+    });
   }
 
   /** The chart's heading shows the mean of the counted sprints instead of their median (a plugin setting). */

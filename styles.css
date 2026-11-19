@@ -4986,3 +4986,473 @@
   cursor: default;
   pointer-events: none;
 }
+
+/* ---------- Планирование спринта (SprintPlanView) ---------- */
+
+.axonite-projects-plan.view-content {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.axonite-projects-plan-empty,
+.axonite-projects-plan-hint {
+  padding: var(--size-4-4);
+  color: var(--text-muted);
+}
+
+.axonite-projects-plan-muted {
+  color: var(--text-muted);
+}
+
+.axonite-projects-plan-header {
+  flex: 0 0 auto;
+  padding: var(--size-4-2) var(--size-4-3);
+  border-bottom: 1px solid var(--background-modifier-border);
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+}
+
+.axonite-projects-plan-title {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+}
+
+.axonite-projects-plan-name {
+  font-weight: var(--font-semibold);
+  font-size: var(--font-ui-large);
+}
+
+.axonite-projects-plan-meta {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.axonite-projects-plan-tools {
+  margin-left: auto;
+  display: flex;
+  gap: var(--size-2-1);
+}
+
+.axonite-projects-plan-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-3);
+  flex-wrap: wrap;
+}
+
+.axonite-projects-plan-gauge {
+  width: 180px;
+}
+
+.axonite-projects-plan-summary-text {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 var(--size-4-2);
+  font-size: var(--font-ui-small);
+}
+
+.axonite-projects-plan-big {
+  font-size: var(--font-ui-medium);
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-plan-big.is-over,
+.axonite-projects-plan-need.is-over,
+.axonite-projects-plan-stream-facts .is-over,
+.axonite-projects-plan-group-amount.is-over,
+.axonite-projects-plan-person-amount.is-over {
+  color: var(--text-error);
+}
+
+.axonite-projects-plan-group-amount.is-short {
+  color: var(--color-orange);
+}
+
+.axonite-projects-plan-badge {
+  padding: 0 var(--size-4-1);
+  border-radius: var(--radius-s);
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+}
+
+.axonite-projects-plan-switch {
+  margin-left: auto;
+  display: flex;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  overflow: hidden;
+  font-size: var(--font-ui-small);
+}
+
+.axonite-projects-plan-switch-option {
+  padding: var(--size-2-1) var(--size-4-2);
+  cursor: pointer;
+  color: var(--text-muted);
+}
+
+.axonite-projects-plan-switch-option.is-active {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.axonite-projects-plan-meter {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--background-modifier-border);
+  overflow: hidden;
+}
+
+.axonite-projects-plan-meter-fill {
+  height: 100%;
+  background: var(--interactive-accent);
+}
+
+.axonite-projects-plan-meter.is-over .axonite-projects-plan-meter-fill {
+  background: var(--color-red);
+}
+
+.axonite-projects-plan-meter.is-unknown .axonite-projects-plan-meter-fill {
+  background: var(--text-faint);
+  opacity: 0.4;
+}
+
+.axonite-projects-plan-body {
+  flex: 1 1 auto;
+  overflow: auto;
+}
+
+.axonite-projects-plan-columns {
+  display: grid;
+  grid-template-columns: minmax(260px, 2fr) minmax(320px, 3fr);
+  gap: var(--size-4-4);
+  padding: var(--size-4-3);
+  align-items: start;
+}
+
+.axonite-projects-plan-needs,
+.axonite-projects-plan-sprint {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  min-height: 200px;
+  border-radius: var(--radius-m);
+  padding: var(--size-2-2);
+}
+
+.axonite-projects-plan-caption {
+  font-size: var(--font-ui-smaller);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  font-weight: var(--font-semibold);
+}
+
+.is-drop-target {
+  outline: 2px dashed var(--interactive-accent);
+  outline-offset: 2px;
+  background: var(--background-modifier-hover);
+}
+
+.axonite-projects-plan-stream {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-2);
+  padding: var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+}
+
+.axonite-projects-plan-stream-head {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+}
+
+.axonite-projects-plan-stream-title {
+  font-weight: var(--font-semibold);
+  cursor: pointer;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.axonite-projects-plan-stream-title:hover {
+  color: var(--text-accent);
+}
+
+.axonite-projects-plan-performers {
+  color: var(--text-faint);
+}
+
+.axonite-projects-plan-performers.is-set {
+  color: var(--text-accent);
+}
+
+.axonite-projects-plan-stream-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--size-4-2);
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
+
+.axonite-projects-plan-stream-who {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-faint);
+}
+
+.axonite-projects-plan-warn {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  font-size: var(--font-ui-small);
+  color: var(--color-orange);
+}
+
+.axonite-projects-plan-warn .svg-icon,
+.axonite-projects-plan-task-warn .svg-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.axonite-projects-plan-backlog-toggle,
+.axonite-projects-plan-add-stream {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.axonite-projects-plan-backlog-toggle:hover,
+.axonite-projects-plan-add-stream:hover {
+  color: var(--text-normal);
+}
+
+.axonite-projects-plan-backlog-toggle .svg-icon,
+.axonite-projects-plan-add-stream .svg-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.axonite-projects-plan-backlog,
+.axonite-projects-plan-group-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.axonite-projects-plan-group {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  padding: var(--size-2-2) var(--size-4-2);
+}
+
+.axonite-projects-plan-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  padding: var(--size-2-1) 0;
+}
+
+.axonite-projects-plan-group-title {
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-plan-group-amount {
+  margin-left: auto;
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
+
+.axonite-projects-plan-task {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  min-height: 28px;
+  padding: 0 var(--size-2-2);
+  border-radius: var(--radius-s);
+  font-size: var(--font-ui-small);
+  cursor: grab;
+}
+
+.axonite-projects-plan-task:hover {
+  background: var(--background-modifier-hover);
+}
+
+.axonite-projects-plan-task.is-dragging {
+  opacity: 0.4;
+}
+
+.axonite-projects-plan-task-status {
+  display: inline-flex;
+}
+
+.axonite-projects-plan-task-status .svg-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.axonite-projects-plan-task-key {
+  color: var(--text-muted);
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+}
+
+.axonite-projects-plan-task-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.axonite-projects-plan-task-stream {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  max-width: 30%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.axonite-projects-plan-tag {
+  flex: 0 0 auto;
+  padding: 0 var(--size-4-1);
+  border-radius: var(--radius-s);
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.axonite-projects-plan-tag.is-diverged {
+  background: rgba(var(--color-orange-rgb), 0.15);
+  color: var(--color-orange);
+}
+
+.axonite-projects-plan-task-warn {
+  display: inline-flex;
+  color: var(--color-orange);
+}
+
+.axonite-projects-plan-task-estimate {
+  flex: 0 0 auto;
+  min-width: 2.5em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  cursor: text;
+}
+
+.axonite-projects-plan-task-estimate input {
+  width: 3.5em;
+  height: 22px;
+  padding: 0 var(--size-2-1);
+  font-size: var(--font-ui-small);
+}
+
+.axonite-projects-plan-task-assignee {
+  flex: 0 0 auto;
+  width: 9em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.axonite-projects-plan-task-assignee:hover {
+  color: var(--text-normal);
+}
+
+.axonite-projects-plan-task-assignee.is-locked {
+  cursor: default;
+}
+
+.axonite-projects-plan-task-estimate.is-missing,
+.axonite-projects-plan-task-assignee.is-missing {
+  color: var(--text-faint);
+}
+
+.axonite-projects-plan-row-action {
+  flex: 0 0 auto;
+  padding: 2px;
+}
+
+.axonite-projects-plan-task .axonite-projects-plan-row-action {
+  opacity: 0;
+}
+
+.axonite-projects-plan-task:hover .axonite-projects-plan-row-action {
+  opacity: 1;
+}
+
+.axonite-projects-plan-draft {
+  flex: 1 1 auto;
+  height: 24px;
+  font-size: var(--font-ui-small);
+}
+
+.axonite-projects-plan-people {
+  flex: 0 0 auto;
+  max-height: 40%;
+  overflow: auto;
+  padding: var(--size-4-2) var(--size-4-3);
+  border-top: 1px solid var(--background-modifier-border);
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+}
+
+.axonite-projects-plan-people-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--size-4-2);
+}
+
+.axonite-projects-plan-person {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-2);
+  padding: var(--size-4-1) var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+}
+
+.axonite-projects-plan-person.is-unassigned {
+  border-style: dashed;
+}
+
+.axonite-projects-plan-person-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--size-4-2);
+}
+
+.axonite-projects-plan-person-name {
+  font-weight: var(--font-semibold);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.axonite-projects-plan-person-amount {
+  margin-left: auto;
+  font-size: var(--font-ui-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.axonite-projects-plan-person-notes {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.axonite-projects-capacity-plan {
+  margin-left: auto;
+}
