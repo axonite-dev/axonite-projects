@@ -66,6 +66,8 @@ const GAP_PAD = 14;
 const ROW_GAP_PAD = 2;
 
 type Side = "s" | "t";
+/** Which way a vertical run's horizontal goes from one of its ends. */
+type End = "L" | "R";
 
 interface Corridor {
   /** Middle of the corridor across its runs. */
@@ -86,6 +88,8 @@ interface Segment {
   hi: number;
   /** A straight run at a card's height: it cannot move off the middle. */
   pinned?: boolean;
+  /** A column gap's run: its ends and where the arrow goes from each. */
+  ends: [number, End][];
   /**
    * A run from the source's port straight to the target's height: it may join the
    * target's bundle instead (`t:<to>`), switching the leg's net with it.
@@ -138,11 +142,20 @@ export function routeLinks(
       (seg) => seg.pinned && seg.net !== net && seg.lo < hi && lo < seg.hi,
     );
   const pin = (row: number, net: string, side: Side, lo: number, hi: number): void => {
-    rowTracks[row].segments.push({ net, side, lo, hi, pinned: true });
+    rowTracks[row].segments.push({ net, side, lo, hi, pinned: true, ends: [] });
   };
 
   const plans = new Map<string, Leg[] | null>();
-  const deferred: { corridor: Corridor; net: string; side: Side; y: number; along: Leg }[] = [];
+  const deferred: {
+    corridor: Corridor;
+    net: string;
+    side: Side;
+    y: number;
+    along: Leg;
+    /** Where the run's horizontal goes from its port end, and from its corridor end. */
+    dir: End;
+    turn: End;
+  }[] = [];
   // Short arrows first: they take the plain shapes, the long ones go round them.
   const ordered = [...edges].sort(
     (a, b) =>
@@ -173,7 +186,7 @@ export function routeLinks(
       }
       if (tc === fc + 1) {
         const leg = { corridor: columnGaps[gapA], net: sNet };
-        addSegment(leg.corridor, sNet, "s", edge.y1, edge.y2, { net: tNet, leg });
+        addSegment(leg.corridor, sNet, "s", edge.y1, edge.y2, "L", "R", { net: tNet, leg });
         plans.set(edge.id, [leg]);
         continue;
       }
@@ -182,7 +195,7 @@ export function routeLinks(
       if (rowFree(fr, fc + 1, tc - 1) && !pinnedClash(fr, sNet, edge.x1, late)) {
         pin(fr, sNet, "s", edge.x1, late);
         const leg = { corridor: columnGaps[gapB], net: tNet };
-        addSegment(leg.corridor, tNet, "t", edge.y1, edge.y2);
+        addSegment(leg.corridor, tNet, "t", edge.y1, edge.y2, "L", "R");
         plans.set(edge.id, [leg]);
         continue;
       }
@@ -190,7 +203,7 @@ export function routeLinks(
       if (rowFree(tr, fc + 1, tc - 1) && !pinnedClash(tr, tNet, early, edge.x2)) {
         pin(tr, tNet, "t", early, edge.x2);
         const leg = { corridor: columnGaps[gapA], net: sNet };
-        addSegment(leg.corridor, sNet, "s", edge.y1, edge.y2, { net: tNet, leg });
+        addSegment(leg.corridor, sNet, "s", edge.y1, edge.y2, "L", "R", { net: tNet, leg });
         plans.set(edge.id, [leg]);
         continue;
       }
@@ -206,11 +219,28 @@ export function routeLinks(
     const hNet = `h:${edge.from}`;
     const along = { corridor: track, net: hNet };
     const last = { corridor: columnGaps[gapB], net: tNet };
-    addSegment(track, hNet, "s", Math.min(xa, xb), Math.max(xa, xb));
+    addSegment(track, hNet, "s", xa, xb, "L", "R");
     // The runs down the gaps reach the corridor's lane, known once its lanes are set.
     deferred.push(
-      { corridor: first.corridor, net: sNet, side: "s", y: edge.y1, along },
-      { corridor: last.corridor, net: tNet, side: "t", y: edge.y2, along },
+      // The corridor's end turns towards the other gap: right going forward, else left.
+      {
+        corridor: first.corridor,
+        net: sNet,
+        side: "s",
+        y: edge.y1,
+        along,
+        dir: "L",
+        turn: xb > xa ? "R" : "L",
+      },
+      {
+        corridor: last.corridor,
+        net: tNet,
+        side: "t",
+        y: edge.y2,
+        along,
+        dir: "R",
+        turn: xa < xb ? "L" : "R",
+      },
     );
     plans.set(edge.id, [first, along, last]);
   }
@@ -244,7 +274,7 @@ export function routeLinks(
   for (const track of [...rowGaps, ...rowTracks]) assignLanes(track);
   for (const run of deferred) {
     const at = run.along.corridor.center + (run.along.corridor.offsets.get(run.along.net) ?? 0);
-    addSegment(run.corridor, run.net, run.side, run.y, at);
+    addSegment(run.corridor, run.net, run.side, run.y, at, run.dir, run.turn);
   }
   for (const track of columnGaps) {
     joinTargetBundles(track);
@@ -292,23 +322,36 @@ function addSegment(
   side: Side,
   a: number,
   b: number,
+  dirA: End,
+  dirB: End,
   alt?: Segment["alt"],
 ): void {
-  track.segments.push({ net, side, lo: Math.min(a, b), hi: Math.max(a, b), alt });
+  track.segments.push({
+    net,
+    side,
+    lo: Math.min(a, b),
+    hi: Math.max(a, b),
+    ends: [
+      [a, dirA],
+      [b, dirB],
+    ],
+    alt,
+  });
 }
 
 /**
- * A run from port to port joins the bundle into its target when its source has no other
- * run in the corridor and that target has — so the arrows into one card meet in one
- * line, while a source's own branches keep their trunk.
+ * A run from port to port joins the bundle into its target whenever another arrow into
+ * that target runs down the corridor too — so the arrows into one card meet in one
+ * line; a source's branches to different targets alone keep their trunk.
  */
 function joinTargetBundles(track: Corridor): void {
-  const count = new Map<string, number>();
-  for (const seg of track.segments) count.set(seg.net, (count.get(seg.net) ?? 0) + 1);
+  const into = new Map<string, number>();
   for (const seg of track.segments) {
-    if (!seg.alt || (count.get(seg.net) ?? 0) > 1 || !count.has(seg.alt.net)) continue;
-    count.set(seg.net, 0);
-    count.set(seg.alt.net, (count.get(seg.alt.net) ?? 0) + 1);
+    const target = seg.alt?.net ?? (seg.side === "t" ? seg.net : null);
+    if (target) into.set(target, (into.get(target) ?? 0) + 1);
+  }
+  for (const seg of track.segments) {
+    if (!seg.alt || (into.get(seg.alt.net) ?? 0) < 2) continue;
     seg.net = seg.alt.net;
     seg.side = "t";
     seg.alt.leg.net = seg.alt.net;
@@ -378,9 +421,13 @@ function assignLanes(track: Corridor): void {
       lane.spans.push(span);
       lane.nets.push(net);
     }
+    const order = orderLanes(
+      lanes.map((lane) => track.segments.filter((seg) => lane.nets.includes(seg.net))),
+    );
     const count = lanes.length;
     const step = count > 1 ? Math.min(LANE_STEP, (2 * track.half) / (count - 1)) : 0;
-    lanes.forEach((lane, index) => {
+    order.forEach((laneIndex, index) => {
+      const lane = lanes[laneIndex];
       for (const net of lane.nets) track.offsets.set(net, (index - (count - 1) / 2) * step);
     });
     return;
@@ -496,4 +543,56 @@ export function routeHops(
     hops.set(run.index, spans);
   }
   return out;
+}
+
+/** Lanes of a column gap tried in every order up to this many; more keep theirs. */
+const ORDER_LANES_MAX = 7;
+
+/**
+ * The left-to-right order of a column gap's lanes (given as their runs) that crosses
+ * the fewest arrows, the given order winning a tie. A run in a lane left of another
+ * crosses it where its horizontal goes right at a height inside the other's run, and
+ * the other's crosses it where it goes left at a height inside this one's.
+ */
+function orderLanes(lanes: Segment[][]): number[] {
+  const count = lanes.length;
+  const identity = lanes.map((_, index) => index);
+  if (count < 2 || count > ORDER_LANES_MAX) return identity;
+  const within = (y: number, runs: Segment[]): boolean =>
+    runs.some((run) => y > run.lo + 0.5 && y < run.hi - 0.5);
+  const ends = (runs: Segment[], dir: End): number[] =>
+    runs.flatMap((run) => run.ends.filter(([, end]) => end === dir).map(([y]) => y));
+  // cost[a][b]: the crossings with lane a left of lane b.
+  const cost = lanes.map((left) =>
+    lanes.map(
+      (right) =>
+        ends(left, "R").filter((y) => within(y, right)).length +
+        ends(right, "L").filter((y) => within(y, left)).length,
+    ),
+  );
+  const total = (order: number[]): number => {
+    let sum = 0;
+    for (let i = 0; i < order.length; i++) {
+      for (let j = i + 1; j < order.length; j++) sum += cost[order[i]][order[j]];
+    }
+    return sum;
+  };
+  let best = identity;
+  let bestCost = total(identity);
+  const permute = (prefix: number[], rest: number[]): void => {
+    if (bestCost === 0) return;
+    if (rest.length === 0) {
+      const value = total(prefix);
+      if (value < bestCost) {
+        bestCost = value;
+        best = prefix;
+      }
+      return;
+    }
+    rest.forEach((lane, index) =>
+      permute([...prefix, lane], [...rest.slice(0, index), ...rest.slice(index + 1)]),
+    );
+  };
+  permute([], identity);
+  return best;
 }
