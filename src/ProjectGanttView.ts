@@ -157,6 +157,11 @@ const NOW_TICK_MS = 60_000;
 /** Visible slice of a month (px) below which its header label is hidden rather than squeezed. */
 const MIN_MONTH_LABEL_WIDTH = 24;
 
+/** Width (px) of a bar's left border — the status stripe (`styles.css`). */
+const BAR_BORDER_LEFT = 3;
+/** Room (px) a bar's title keeps from either visible edge, clear of the resize handles. */
+const BAR_LABEL_INSET = 4;
+
 /** A label kept centered in the visible part of its cell (see `layoutMonthLabels`). */
 interface ScrollLabel {
   el: HTMLElement;
@@ -1800,6 +1805,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     else scroll.scrollLeft = (leftEdgeDay - range.start) * dayWidth;
     scroll.scrollTop = top;
     this.layoutResizer();
+    this.layoutBarLabels();
     // A fold, a new row or a resized leaf changes what is out of sight without a scroll.
     this.fadesObserver?.disconnect();
     this.fadesObserver = new ResizeObserver(() => this.updateFades());
@@ -3258,6 +3264,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
    * than its `readableText`, and hides only when the shortest does not fit.
    */
   private layoutMonthLabels(): void {
+    this.layoutBarLabels();
     const scroll = this.scrollEl;
     const labels = [...this.monthLabels, ...this.sprintLabels];
     if (!scroll || labels.length === 0) return;
@@ -3717,7 +3724,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const el = track.createDiv({ cls: `axonite-projects-gantt-bar is-status-${row.status}` });
     el.style.setProperty("--axonite-gantt-bar-color", STREAM_STATUS_COLORS[row.status]);
     const startHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-start" });
-    const dates = el.createSpan({ cls: "axonite-projects-gantt-bar-dates" });
+    const dates = el.createSpan({ cls: "axonite-projects-gantt-bar-label", text: row.title });
     const endHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-end" });
     // The link port sits outside the bar (the bar clips its overflow), as a sibling on
     // the track; `positionBar` keeps it at the bar's right end.
@@ -3820,14 +3827,53 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 
   /** Writes a bar's `DD.MM – DD.MM` label (a single day shows once) and its tooltip. */
-  private labelBar(el: HTMLElement, dates: HTMLElement, bar: Bar): void {
-    const text =
+  private labelBar(el: HTMLElement, label: HTMLElement, bar: Bar): void {
+    const days = bar.end - bar.start + 1;
+    const dates =
       bar.start === bar.end
         ? formatShortDay(bar.start)
         : `${formatShortDay(bar.start)} – ${formatShortDay(bar.end)}`;
-    dates.setText(text);
-    const days = bar.end - bar.start + 1;
-    setTooltip(el, `${isoOfDayIndex(bar.start)} — ${isoOfDayIndex(bar.end)} (${days} дн.)`);
+    const title = label.textContent ?? "";
+    setTooltip(
+      el,
+      `${title ? `${title}\n` : ""}${dates} (${isoOfDayIndex(bar.start)} — ${isoOfDayIndex(bar.end)}, ${days} дн.)`,
+    );
+    this.centerBarLabel(el, label);
+  }
+
+  /**
+   * Keeps a bar's title centered in the visible part of the bar, like a month's or a
+   * duty's label (`layoutMonthLabels`): as the bar scrolls out of the window the title
+   * follows what is left of it and ellipsizes, and hides once that is too narrow.
+   * The bar's offset and width are read from its own inline style (`positionBar`).
+   */
+  private centerBarLabel(el: HTMLElement, label: HTMLElement): void {
+    const scroll = this.scrollEl;
+    if (!scroll || !label.isConnected) return;
+    const left = parseFloat(el.style.left);
+    const width = parseFloat(el.style.width);
+    if (!Number.isFinite(left) || !Number.isFinite(width)) return;
+    const windowLeft = scroll.scrollLeft;
+    const windowRight = windowLeft + Math.max(scroll.clientWidth - this.state.labelWidth, 0);
+    const visibleLeft = Math.max(left, windowLeft);
+    // Inside the bar: past its thick left border and the handles' strips.
+    const visibleRight = Math.min(left + width, windowRight);
+    const visible = visibleRight - visibleLeft - BAR_LABEL_INSET * 2;
+    if (visible < MIN_MONTH_LABEL_WIDTH) {
+      label.hidden = true;
+      return;
+    }
+    label.hidden = false;
+    label.style.maxWidth = `${visible}px`;
+    // `left` counts from the bar's padding box, i.e. after its left border.
+    label.style.left = `${(visibleLeft + visibleRight) / 2 - left - BAR_BORDER_LEFT}px`;
+  }
+
+  /** Re-centers every stream bar's title in the window (after a scroll or a resize). */
+  private layoutBarLabels(): void {
+    for (const els of this.rowEls.values()) {
+      if (els.bar && els.dates) this.centerBarLabel(els.bar, els.dates);
+    }
   }
 
   /**
@@ -3994,7 +4040,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.startDrag();
     track.setPointerCapture(event.pointerId);
     const ghost = track.createDiv({ cls: "axonite-projects-gantt-bar is-ghost" });
-    const dates = ghost.createSpan({ cls: "axonite-projects-gantt-bar-dates" });
+    const dates = ghost.createSpan({ cls: "axonite-projects-gantt-bar-label", text: row.title });
     this.positionBar(ghost, current, range, dayWidth);
     this.labelBar(ghost, dates, current);
 

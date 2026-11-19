@@ -2669,6 +2669,26 @@
   }
 }
 
+/* Название стрима на колбаске центрируется по её видимой части — `left` и `max-width`
+   считает JS на скролле (`centerBarLabel`), как у подписей месяцев и дежурств; CSS лишь
+   ставит точку привязки в середину подписи. Блок с высотой строки, а не flex: иначе
+   `text-overflow` не сработает. */
+.axonite-projects-gantt-bar-label {
+  position: absolute;
+  top: 0;
+  display: block;
+  box-sizing: border-box;
+  height: 100%;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  line-height: calc(var(--axonite-gantt-bar-h) - 2px);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
 .axonite-projects-gantt-handle {
   position: absolute;
   top: 0;
