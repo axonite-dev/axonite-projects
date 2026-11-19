@@ -17,6 +17,7 @@ import { tintMenuIcon } from "@/menuIcons";
 import { renderIntegrationLogo } from "@/AxoniteProjectsSettingTab";
 import { INTEGRATIONS } from "@/integrations";
 import { TaskFilterButton } from "@/TaskFilterPopup";
+import { RouteEdge, RouteGrid, routeLinks, RouteSpan } from "@/taskRoutes";
 import {
   formatEstimate,
   isTrackerTask,
@@ -177,6 +178,8 @@ export interface TaskTrackerPort {
 const ARROW_RADIUS = 24;
 /** How far a backward arrow runs out of the card (and into the next) before it turns. */
 const ARROW_STUB = 24;
+/** The radius of a routed arrow's bends: its lanes stand a few pixels apart. */
+const ROUTE_RADIUS = 10;
 
 /**
  * The polyline `points` as an SVG path with its corners rounded into circular arcs of
@@ -556,6 +559,11 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     );
 
     scroll.addEventListener("pointerdown", (event) => this.beginMarquee(event));
+    scroll.addEventListener("pointerdown", (event) => this.beginPan(event));
+    // The middle button's own click (opening a link in a new tab) is the pan's.
+    scroll.addEventListener("auxclick", (event) => {
+      if (event.button === 1) event.preventDefault();
+    });
 
     this.positions = new Map(Object.entries(this.slotStore.load(this.streamPath)));
     const shown = new Set(this.visible.map((task) => task.path));
@@ -1556,6 +1564,48 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     };
   }
 
+  /**
+   * The grid as the router sees it: the columns' and rows' spans measured on the first
+   * row's and column's cells, and the cells a card or a placeholder stands in.
+   */
+  private routeGrid(): RouteGrid {
+    const board = this.boardEl as HTMLElement;
+    const origin = board.getBoundingClientRect();
+    const scale = this.boardScale();
+    const columns: RouteSpan[] = [];
+    const rows: RouteSpan[] = [];
+    for (let slot = 0; slot < this.gridSize.columns; slot++) {
+      const rect = this.cellEls.get(cellKey(slot, 0))?.getBoundingClientRect();
+      if (!rect) break;
+      columns.push({
+        start: (rect.left - origin.left) / scale,
+        end: (rect.right - origin.left) / scale,
+      });
+    }
+    for (let row = 0; row < this.gridSize.rows; row++) {
+      const rect = this.cellEls.get(cellKey(0, row))?.getBoundingClientRect();
+      if (!rect) break;
+      rows.push({
+        start: (rect.top - origin.top) / scale,
+        end: (rect.bottom - origin.top) / scale,
+      });
+    }
+    const occupied = new Set<string>();
+    for (const [key, el] of this.cellEls) {
+      for (const child of Array.from(el.children)) {
+        const cls = child.classList;
+        if (
+          (cls.contains("axonite-projects-task-card") && !cls.contains("is-moving")) ||
+          cls.contains("axonite-projects-task-placeholder")
+        ) {
+          occupied.add(key);
+          break;
+        }
+      }
+    }
+    return { columns, rows, occupied };
+  }
+
   private createArrow(): SVGPathElement {
     const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
     path.setAttribute("marker-end", `url(#${this.markerId()})`);
@@ -1578,13 +1628,53 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     const floating = this.floating;
     const elOf = (path: string): HTMLElement | undefined =>
       floating?.get(path) ?? this.cardEls.get(path);
+    // The arrows between cards standing in cells go through the corridors between
+    // them (`routeLinks`); one to a floating copy follows the pointer the plain way.
+    const keyOfCell = new Map([...this.cellEls].map(([key, el]) => [el, key]));
+    const cellOf = (el: HTMLElement): { slot: number; row: number } | null => {
+      const key = el.parentElement ? keyOfCell.get(el.parentElement) : undefined;
+      if (key === undefined) return null;
+      const [slot, row] = key.split(":").map(Number);
+      return { slot, row };
+    };
+    const drawn: { link: TaskLink; from: HTMLElement; to: HTMLElement; d?: string }[] = [];
+    const routed: RouteEdge[] = [];
     for (const link of this.links) {
       const fromEl = elOf(link.from);
       const toEl = elOf(link.to);
       if (!fromEl || !toEl) continue;
+      const entry: (typeof drawn)[number] = { link, from: fromEl, to: toEl };
+      drawn.push(entry);
+      const fromCell = floating?.has(link.from) ? null : cellOf(fromEl);
+      const toCell = floating?.has(link.to) ? null : cellOf(toEl);
       const from = this.cardBox(fromEl);
       const to = this.cardBox(toEl);
-      const d = curvePath(from.right, from.mid, to.left - 1, to.mid, from.half + 6);
+      if (!fromCell || !toCell) {
+        entry.d = curvePath(from.right, from.mid, to.left - 1, to.mid, from.half + 6);
+        continue;
+      }
+      routed.push({
+        id: taskLinkKey(link),
+        from: link.from,
+        to: link.to,
+        fromCell,
+        toCell,
+        x1: from.right,
+        y1: from.mid,
+        x2: to.left - 1,
+        y2: to.mid,
+      });
+    }
+    const routes = routed.length > 0 ? routeLinks(this.routeGrid(), routed) : new Map();
+    for (const { link, from: fromEl, to: toEl, d: plain } of drawn) {
+      const points = routes.get(taskLinkKey(link));
+      let d = plain;
+      if (d === undefined && points) d = roundedPath(points, ROUTE_RADIUS);
+      if (d === undefined) {
+        const from = this.cardBox(fromEl);
+        const to = this.cardBox(toEl);
+        d = curvePath(from.right, from.mid, to.left - 1, to.mid, from.half + 6);
+      }
       const path = this.createArrow();
       path.classList.add("axonite-projects-task-link");
       const pred = byPath.get(link.from);
@@ -1691,6 +1781,38 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
    * its place. A press without travel drops the selection (an empty cell's add button
    * still works); the click after a frame is swallowed. The board scrolls at its edges.
    */
+  /**
+   * The middle button held down drags the board under the pointer, anywhere on it —
+   * cards included; the browser's own autoscroll is kept off.
+   */
+  private beginPan(event: PointerEvent): void {
+    if (event.button !== 1 || this.dragging) return;
+    const scroll = this.scrollEl;
+    if (!scroll) return;
+    event.preventDefault();
+    const start = { x: event.clientX, y: event.clientY };
+    const origin = { left: scroll.scrollLeft, top: scroll.scrollTop };
+    const id = event.pointerId;
+    scroll.setPointerCapture(id);
+    scroll.addClass("is-panning");
+    const move = (e: PointerEvent): void => {
+      if (e.pointerId !== id) return;
+      scroll.scrollLeft = origin.left - (e.clientX - start.x);
+      scroll.scrollTop = origin.top - (e.clientY - start.y);
+    };
+    const end = (e: PointerEvent): void => {
+      if (e.pointerId !== id) return;
+      scroll.removeEventListener("pointermove", move);
+      scroll.removeEventListener("pointerup", end);
+      scroll.removeEventListener("pointercancel", end);
+      scroll.removeClass("is-panning");
+      if (scroll.hasPointerCapture(id)) scroll.releasePointerCapture(id);
+    };
+    scroll.addEventListener("pointermove", move);
+    scroll.addEventListener("pointerup", end);
+    scroll.addEventListener("pointercancel", end);
+  }
+
   private beginMarquee(event: PointerEvent): void {
     if (event.button !== 0 || this.dragging) return;
     if (!this.boardEl || !this.scrollEl) return;
