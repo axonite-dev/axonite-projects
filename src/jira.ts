@@ -487,15 +487,16 @@ async function issueWithWindow(
   const changes = await statusChanges(auth, issue.id, item?.changelog);
   const development = known.development ? (fields?.[known.development] ?? "") : undefined;
   const pullRequests = await pullRequestsOf(auth, issue.id, development);
+  const created = timeOf(fields?.created);
   const window = workWindow(
     changes,
     issue.status,
     categories,
-    timeOf(fields?.created),
+    created,
     timeOf(fields?.resolutiondate),
   );
   const sprint = known.sprint ? currentSprintOf(fields?.[known.sprint]) : undefined;
-  return { ...issue, ...window, pullRequests, sprint };
+  return { ...issue, ...window, created, pullRequests, sprint };
 }
 
 /** A Jira date-time (`2026-11-02T09:00:00.000Z`) as the local day `YYYY-MM-DD`. */

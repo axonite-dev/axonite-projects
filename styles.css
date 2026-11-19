@@ -4035,8 +4035,200 @@
   color: var(--text-muted);
 }
 
-.axonite-projects-tasks-sprints.is-filtered {
+.axonite-projects-tasks-sprints.is-filtered,
+.axonite-projects-tasks-burndown.is-filtered {
   color: var(--text-accent);
+}
+
+/* Burndown экрана задач: вместо доски — остаток SP по дням (факт, акцентом) против
+   плановой прямой до срока стрима (пунктир). Только просмотр. */
+.axonite-projects-burndown {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  min-height: 0;
+  padding: var(--size-4-3) var(--size-4-4) var(--size-4-4);
+  background-color: var(--background-primary);
+}
+
+.axonite-projects-burndown-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--size-4-2) var(--size-4-4);
+}
+
+.axonite-projects-burndown-facts {
+  font-size: var(--font-ui-medium);
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-burndown-legend {
+  display: flex;
+  gap: var(--size-4-4);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.axonite-projects-burndown-key {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-2);
+}
+
+.axonite-projects-burndown-key::before {
+  content: "";
+  width: 18px;
+  border-top: 2px solid var(--interactive-accent);
+}
+
+.axonite-projects-burndown-key.is-ideal::before {
+  border-top: 2px dashed var(--text-muted);
+}
+
+.axonite-projects-burndown-chart {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 240px;
+  overflow: hidden;
+}
+
+.axonite-projects-burndown-svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+
+.axonite-projects-burndown-svg .is-weekend {
+  fill: var(--background-secondary);
+}
+
+.axonite-projects-burndown-svg .is-grid {
+  stroke: var(--background-modifier-border);
+  stroke-width: 1;
+}
+
+.axonite-projects-burndown-svg .is-baseline,
+.axonite-projects-burndown-svg .is-tick {
+  stroke: var(--text-faint);
+  stroke-width: 1;
+}
+
+.axonite-projects-burndown-svg text {
+  fill: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+}
+
+.axonite-projects-burndown-svg .is-value {
+  text-anchor: end;
+}
+
+.axonite-projects-burndown-svg .is-date,
+.axonite-projects-burndown-svg .is-marker-label {
+  text-anchor: middle;
+}
+
+.axonite-projects-burndown-svg line.is-deadline {
+  stroke: var(--color-red);
+  stroke-width: 1.5;
+}
+
+.axonite-projects-burndown-svg text.is-deadline {
+  fill: var(--color-red);
+}
+
+.axonite-projects-burndown-svg line.is-today {
+  stroke: var(--text-faint);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.axonite-projects-burndown-svg .is-ideal {
+  stroke: var(--text-muted);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+}
+
+.axonite-projects-burndown-svg .is-actual-area {
+  fill: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
+}
+
+.axonite-projects-burndown-svg .is-actual {
+  fill: none;
+  stroke: var(--interactive-accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.axonite-projects-burndown-svg .is-actual-dot,
+.axonite-projects-burndown-svg .is-guide-dot {
+  fill: var(--interactive-accent);
+  stroke: var(--background-primary);
+  stroke-width: 1.5;
+}
+
+.axonite-projects-burndown-svg .is-guide {
+  stroke: var(--text-faint);
+  stroke-width: 1;
+}
+
+.axonite-projects-burndown-svg .is-guide,
+.axonite-projects-burndown-svg .is-guide-dot {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.axonite-projects-burndown-svg.is-hovered .is-guide,
+.axonite-projects-burndown-svg.is-hovered .is-guide-dot:not(.is-hidden) {
+  visibility: visible;
+}
+
+.axonite-projects-burndown-svg .is-hit {
+  fill: transparent;
+}
+
+.axonite-projects-burndown-tip {
+  position: absolute;
+  display: none;
+  padding: var(--size-4-1) var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background-color: var(--background-primary);
+  box-shadow: var(--shadow-s);
+  font-size: var(--font-ui-smaller);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.axonite-projects-burndown-tip.is-shown {
+  display: block;
+}
+
+.axonite-projects-burndown-tip-day {
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-burndown-tip-line.is-actual {
+  color: var(--text-accent);
+}
+
+.axonite-projects-burndown-tip-line.is-ideal {
+  color: var(--text-muted);
+}
+
+.axonite-projects-burndown-note,
+.axonite-projects-burndown-empty {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.axonite-projects-burndown-empty {
+  padding: var(--size-4-8) 0;
+  font-size: var(--font-ui-medium);
+  text-align: center;
 }
 
 /* Пока задачу тащат, ячейки сетки обозначены пунктиром. */

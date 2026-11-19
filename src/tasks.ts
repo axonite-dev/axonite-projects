@@ -106,6 +106,8 @@ export interface StreamTask {
   localOnly: boolean;
   /** `created`, `YYYY-MM-DD HH:mm` (or a bare day), for a stable order. */
   created: string;
+  /** `tracker_created`: when the tracker's issue was created, `YYYY-MM-DDTHH:mm:ss` (local). */
+  trackerCreated?: string;
   /** `started`: when work on the task began, `YYYY-MM-DDTHH:mm:ss` (local); the tracker's for a tracked task. */
   started?: string;
   /** `finished`: when work on the task ended, `YYYY-MM-DDTHH:mm:ss` (local); the tracker's for a tracked task. */
@@ -193,6 +195,7 @@ export function parseTaskFrontmatter(
     flags: parseTaskFlags(fm.flags),
     localOnly: asFlag(fm.local_only),
     created,
+    trackerCreated: asTrimmedString(fm.tracker_created) ?? asIsoDate(fm.tracker_created),
     started: asTrimmedString(fm.started) ?? asIsoDate(fm.started),
     finished: asTrimmedString(fm.finished) ?? asIsoDate(fm.finished),
     tracker: asTrimmedString(fm.tracker)?.toLowerCase(),

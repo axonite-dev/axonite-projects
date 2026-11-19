@@ -18,6 +18,7 @@ import { renderIntegrationLogo } from "@/AxoniteProjectsSettingTab";
 import { INTEGRATIONS } from "@/integrations";
 import { TaskFilterButton } from "@/TaskFilterPopup";
 import { autoLayoutPositions } from "@/taskLayout";
+import { renderBurndown } from "@/BurndownChart";
 import { RouteEdge, RouteGrid, RouteHops, routeHops, routeLinks, RouteSpan } from "@/taskRoutes";
 import {
   formatEstimate,
@@ -66,6 +67,8 @@ interface StreamTasksViewState {
   zoom?: number;
   /** The board projected on the sprints (see {@link projectOnSprints}); off when absent. */
   sprints?: boolean;
+  /** The burndown shown in place of the board; off when absent. */
+  burndown?: boolean;
 }
 
 /** The board's scale bounds: far enough out to see a large stream whole. */
@@ -111,6 +114,10 @@ function samePositions(a: Record<string, TaskPosition>, b: Record<string, TaskPo
 
 function readSprints(raw: unknown): boolean {
   return Boolean(raw && typeof raw === "object" && (raw as StreamTasksViewState).sprints === true);
+}
+
+function readBurndown(raw: unknown): boolean {
+  return Boolean(raw && typeof raw === "object" && (raw as StreamTasksViewState).burndown === true);
 }
 
 function readStream(raw: unknown): string {
@@ -351,6 +358,13 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
    * from it, so the board's own positions stay as they were.
    */
   private sprintsMode = false;
+  /**
+   * The burndown is shown in place of the board (see `renderBurndown`): read-only, like
+   * the sprints' projection, with which it does not combine.
+   */
+  private burndownMode = false;
+  /** Stops the burndown's chart from following its size; set while it is drawn. */
+  private disposeBurndown: (() => void) | null = null;
   /** The projection's column groups while {@link sprintsMode} draws them. */
   private sprintGroups: SprintGroup[] | null = null;
   /**
@@ -392,7 +406,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     });
     // Mod+Z / Mod+Shift+Z (Mod+Y) step through the layout's history.
     const step = (back: boolean) => (): boolean => {
-      if (this.inField() || this.sprintsMode) return true;
+      if (this.inField() || this.sprintsMode || this.burndownMode) return true;
       if (back) this.undo();
       else this.redo();
       return false;
@@ -401,7 +415,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.scope.register(["Mod", "Shift"], "z", step(false));
     this.scope.register(["Mod"], "y", step(false));
     this.scope.register(["Mod"], "a", () => {
-      if (this.inField()) return true;
+      if (this.inField() || this.burndownMode) return true;
       this.setSelection(new Set(this.visible.map((task) => task.path)));
       return false;
     });
@@ -444,21 +458,32 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   }
 
   getState(): Record<string, unknown> {
-    return { stream: this.streamPath, zoom: this.zoom, sprints: this.sprintsMode };
+    return {
+      stream: this.streamPath,
+      zoom: this.zoom,
+      sprints: this.sprintsMode,
+      burndown: this.burndownMode,
+    };
   }
 
   async setState(state: unknown, result: ViewStateResult): Promise<void> {
     const stream = readStream(state);
     this.zoom = readZoom(state);
     this.applyZoom();
-    const sprints = readSprints(state);
-    if (stream !== this.streamPath || sprints !== this.sprintsMode) {
+    const burndown = readBurndown(state);
+    const sprints = !burndown && readSprints(state);
+    if (
+      stream !== this.streamPath ||
+      sprints !== this.sprintsMode ||
+      burndown !== this.burndownMode
+    ) {
       if (stream !== this.streamPath) {
         this.undoStack = [];
         this.redoStack = [];
       }
       this.streamPath = stream;
       this.sprintsMode = sprints;
+      this.burndownMode = burndown;
       this.edit = null;
       this.render();
     }
@@ -489,6 +514,8 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.filterButton.close();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.disposeBurndown?.();
+    this.disposeBurndown = null;
   }
 
   refresh(): void {
@@ -569,6 +596,8 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.linksEl = null;
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.disposeBurndown?.();
+    this.disposeBurndown = null;
 
     let found: boolean;
     try {
@@ -594,6 +623,10 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         cls: "axonite-projects-tasks-empty",
         text: "Задачи есть только у стримов верхнего уровня.",
       });
+      return;
+    }
+    if (this.burndownMode) {
+      this.disposeBurndown = renderBurndown(root, this.tasks, this.stream, localDay(new Date()));
       return;
     }
 
@@ -792,6 +825,20 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         : "Разложить по спринтам (только просмотр)",
     );
     sprints.addEventListener("click", () => this.toggleSprints());
+    const burndown = header.createEl("button", {
+      cls: "axonite-projects-tasks-burndown clickable-icon",
+    });
+    burndown.type = "button";
+    setIcon(burndown, "chart-line");
+    if (this.burndownMode) burndown.addClass("is-filtered");
+    setTooltip(
+      burndown,
+      this.burndownMode
+        ? "Burndown · вернуться к доске"
+        : "Burndown: остаток SP по дням против плановой прямой до срока стрима",
+    );
+    burndown.addEventListener("click", () => this.toggleBurndown());
+    if (this.burndownMode) return;
     if (!this.sprintsMode && this.visible.some((task) => task.trackerKey)) {
       const sort = header.createEl("button", {
         cls: "axonite-projects-tasks-sort clickable-icon",
@@ -839,6 +886,17 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   /** Turns the sprints' projection on or off; kept in the leaf's state. */
   private toggleSprints(): void {
     this.sprintsMode = !this.sprintsMode;
+    this.burndownMode = false;
+    this.edit = null;
+    this.setSelection(new Set());
+    this.render();
+    this.app.workspace.requestSaveLayout();
+  }
+
+  /** Turns the burndown on or off (the sprints' projection with it); kept in the leaf's state. */
+  private toggleBurndown(): void {
+    this.burndownMode = !this.burndownMode;
+    this.sprintsMode = false;
     this.edit = null;
     this.setSelection(new Set());
     this.render();

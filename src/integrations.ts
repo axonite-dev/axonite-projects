@@ -183,6 +183,8 @@ export interface TrackerIssue {
   description: string;
   /** Ids of the issues this one is blocked by (Jira's «blocks» links). */
   blockedBy: string[];
+  /** When the issue was created in the tracker (epoch ms). */
+  created?: number;
   /** When work began (epoch ms): the first move out of a «new» status; absent while it has not. */
   started?: number;
   /** When work ended (epoch ms): the last move into a «done» status; absent while it is not done. */
