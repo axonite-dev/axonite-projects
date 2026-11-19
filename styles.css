@@ -4635,3 +4635,16 @@
   width: 13px;
   height: 13px;
 }
+
+/* Авто-раскладка доски задач, отмена и повтор. */
+.axonite-projects-tasks-layout {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+}
+
+.axonite-projects-tasks-layout .clickable-icon:disabled {
+  opacity: 0.35;
+  cursor: default;
+  pointer-events: none;
+}

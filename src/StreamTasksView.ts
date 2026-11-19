@@ -17,6 +17,7 @@ import { tintMenuIcon } from "@/menuIcons";
 import { renderIntegrationLogo } from "@/AxoniteProjectsSettingTab";
 import { INTEGRATIONS } from "@/integrations";
 import { TaskFilterButton } from "@/TaskFilterPopup";
+import { autoLayoutPositions } from "@/taskLayout";
 import { RouteEdge, RouteGrid, RouteHops, routeHops, routeLinks, RouteSpan } from "@/taskRoutes";
 import {
   formatEstimate,
@@ -96,6 +97,16 @@ function sprintDates(start: string | undefined, end: string | undefined): string
   };
   if (start === undefined) return "";
   return end === undefined ? `с ${short(start)}` : `${short(start)} – ${short(end)}`;
+}
+
+/** How many layout changes the undo history keeps. */
+const LAYOUT_HISTORY_MAX = 100;
+
+/** Two stored layouts hold the same positions (key order ignored). */
+function samePositions(a: Record<string, TaskPosition>, b: Record<string, TaskPosition>): boolean {
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((key) => a[key].slot === b[key]?.slot && a[key].row === b[key]?.row);
 }
 
 function readSprints(raw: unknown): boolean {
@@ -342,6 +353,13 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   private sprintsMode = false;
   /** The projection's column groups while {@link sprintsMode} draws them. */
   private sprintGroups: SprintGroup[] | null = null;
+  /**
+   * The board's layout history: snapshots of the stored positions before each change
+   * (a drop, the sort, an unpin, the automatic layout), and the ones undone. In memory,
+   * per screen; dropped when the screen shows another stream.
+   */
+  private undoStack: Array<Record<string, TaskPosition>> = [];
+  private redoStack: Array<Record<string, TaskPosition>> = [];
 
   private readonly filterButton = new TaskFilterButton({
     getFilter: () => this.filterStore.get(),
@@ -372,6 +390,16 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       this.setSelection(new Set());
       return false;
     });
+    // Mod+Z / Mod+Shift+Z (Mod+Y) step through the layout's history.
+    const step = (back: boolean) => (): boolean => {
+      if (this.inField() || this.sprintsMode) return true;
+      if (back) this.undo();
+      else this.redo();
+      return false;
+    };
+    this.scope.register(["Mod"], "z", step(true));
+    this.scope.register(["Mod", "Shift"], "z", step(false));
+    this.scope.register(["Mod"], "y", step(false));
     this.scope.register(["Mod"], "a", () => {
       if (this.inField()) return true;
       this.setSelection(new Set(this.visible.map((task) => task.path)));
@@ -425,6 +453,10 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.applyZoom();
     const sprints = readSprints(state);
     if (stream !== this.streamPath || sprints !== this.sprintsMode) {
+      if (stream !== this.streamPath) {
+        this.undoStack = [];
+        this.redoStack = [];
+      }
       this.streamPath = stream;
       this.sprintsMode = sprints;
       this.edit = null;
@@ -769,6 +801,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       setTooltip(sort, "Упорядочить по ключу трекера");
       sort.addEventListener("click", () => this.sortByKey());
     }
+    if (!this.sprintsMode) this.renderLayoutTools(header);
     this.renderZoom(header);
     this.filterButton.render(header);
 
@@ -778,6 +811,29 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     setIcon(add, "plus");
     setTooltip(add, "Добавить задачу");
     add.addEventListener("click", () => this.openDraft(0, 0));
+  }
+
+  /** The header's automatic layout, undo and redo. */
+  private renderLayoutTools(header: HTMLElement): void {
+    const group = header.createDiv({ cls: "axonite-projects-tasks-layout" });
+    const button = (icon: string, tip: string, enabled: boolean, run: () => void): void => {
+      const el = group.createEl("button", { cls: "clickable-icon" });
+      el.type = "button";
+      setIcon(el, icon);
+      setTooltip(el, tip);
+      el.disabled = !enabled;
+      el.addEventListener("click", run);
+    };
+    button(
+      "wand-sparkles",
+      "Разложить автоматически: по зависимостям, с короткими стрелками и меньшим числом пересечений",
+      this.visible.length > 0,
+      () => this.autoLayout(),
+    );
+    button("undo-2", "Отменить (⌘/Ctrl + Z)", this.undoStack.length > 0, () => this.undo());
+    button("redo-2", "Повторить (⌘/Ctrl + Shift + Z)", this.redoStack.length > 0, () =>
+      this.redo(),
+    );
   }
 
   /** Turns the sprints' projection on or off; kept in the leaf's state. */
@@ -1790,7 +1846,57 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     const placement = this.placement;
     if (!placement) return;
     const next = sortPositionsByKey(this.visible, this.positions, placement);
-    this.slotStore.save(this.streamPath, prunePositions(this.tasks, next));
+    this.savePositions(prunePositions(this.tasks, next));
+    this.render();
+  }
+
+  /**
+   * Lays the visible tasks out anew (see `autoLayoutPositions`): columns by the
+   * dependencies, the order and rows chosen for short, straight arrows with few
+   * crossings. One step of the history, so Mod+Z brings the old layout back.
+   */
+  private autoLayout(): void {
+    if (this.visible.length === 0) return;
+    const next = autoLayoutPositions(this.visible, this.positions, this.placement);
+    if (!this.savePositions(prunePositions(this.tasks, next))) {
+      new Notice("Задачи уже разложены");
+      return;
+    }
+    this.render();
+  }
+
+  /**
+   * Stores the positions as one step of the layout's history: the stored ones before it
+   * go on the undo stack, the redo stack is dropped. `false` when nothing changes.
+   */
+  private savePositions(next: Record<string, TaskPosition>): boolean {
+    const before = this.slotStore.load(this.streamPath);
+    if (samePositions(before, next)) return false;
+    this.undoStack.push(before);
+    if (this.undoStack.length > LAYOUT_HISTORY_MAX) this.undoStack.shift();
+    this.redoStack = [];
+    this.slotStore.save(this.streamPath, next);
+    return true;
+  }
+
+  /** Brings back the layout before the last change. */
+  private undo(): void {
+    const previous = this.undoStack.pop();
+    if (!previous) return;
+    this.redoStack.push(this.slotStore.load(this.streamPath));
+    this.slotStore.save(
+      this.streamPath,
+      prunePositions(this.tasks, new Map(Object.entries(previous))),
+    );
+    this.render();
+  }
+
+  /** Re-applies the change last undone. */
+  private redo(): void {
+    const next = this.redoStack.pop();
+    if (!next) return;
+    this.undoStack.push(this.slotStore.load(this.streamPath));
+    this.slotStore.save(this.streamPath, prunePositions(this.tasks, new Map(Object.entries(next))));
     this.render();
   }
 
@@ -1799,7 +1905,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     const next = new Map(this.positions);
     const { row } = next.get(path) ?? {};
     next.set(path, row === undefined ? {} : { row });
-    this.slotStore.save(this.streamPath, prunePositions(this.tasks, next));
+    this.savePositions(prunePositions(this.tasks, next));
     this.render();
   }
 
@@ -2146,8 +2252,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       finish();
       try {
         if (delta.slot !== 0 || delta.row !== 0) {
-          this.slotStore.save(
-            this.streamPath,
+          this.savePositions(
             dropPositions(this.tasks, this.positions, placement, moves, delta.slot !== 0),
           );
         }
