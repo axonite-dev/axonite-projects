@@ -17,7 +17,7 @@ import { tintMenuIcon } from "@/menuIcons";
 import { renderIntegrationLogo } from "@/AxoniteProjectsSettingTab";
 import { INTEGRATIONS } from "@/integrations";
 import { TaskFilterButton } from "@/TaskFilterPopup";
-import { RouteEdge, RouteGrid, routeLinks, RouteSpan } from "@/taskRoutes";
+import { RouteEdge, RouteGrid, RouteHops, routeHops, routeLinks, RouteSpan } from "@/taskRoutes";
 import {
   formatEstimate,
   isTrackerTask,
@@ -180,19 +180,43 @@ const ARROW_RADIUS = 24;
 const ARROW_STUB = 24;
 /** The radius of a routed arrow's bends: its lanes stand a few pixels apart. */
 const ROUTE_RADIUS = 10;
+/** The half-circle a routed arrow's run hops over a crossing arrow with. */
+const HOP_RADIUS = 4;
 
 /**
  * The polyline `points` as an SVG path with its corners rounded into circular arcs of
  * up to `radius` — each arc takes at most half of either run it joins, so the runs
  * stay straight at both ends.
  */
-function roundedPath(points: readonly [number, number][], radius: number): string {
+function roundedPath(
+  points: readonly [number, number][],
+  radius: number,
+  hops?: RouteHops,
+): string {
   const [x0, y0] = points[0];
   let d = `M${x0},${y0}`;
+  // The hops of the run from point i: half-circles over the arrows it crosses — up
+  // from a horizontal run, right from a vertical one.
+  const hop = (i: number): void => {
+    const spans = hops?.get(i);
+    if (!spans) return;
+    const [ax, ay] = points[i];
+    const [bx, by] = points[i + 1];
+    const across = Math.abs(ay - by) < 0.5;
+    const forward = across ? bx > ax : by > ay;
+    for (const [a, b] of spans) {
+      const [from, to] = forward ? [a, b] : [b, a];
+      const sweep = forward ? 1 : 0;
+      d += across
+        ? ` L${from},${ay} A${(b - a) / 2},${HOP_RADIUS} 0 0 ${sweep} ${to},${ay}`
+        : ` L${ax},${from} A${HOP_RADIUS},${(b - a) / 2} 0 0 ${sweep} ${ax},${to}`;
+    }
+  };
   for (let i = 1; i < points.length - 1; i++) {
     const [px, py] = points[i - 1];
     const [cx, cy] = points[i];
     const [nx, ny] = points[i + 1];
+    hop(i - 1);
     const inLen = Math.hypot(cx - px, cy - py);
     const outLen = Math.hypot(nx - cx, ny - cy);
     const r = Math.min(radius, inLen / 2, outLen / 2);
@@ -207,6 +231,7 @@ function roundedPath(points: readonly [number, number][], radius: number): strin
     const sweep = ix * oy - iy * ox > 0 ? 1 : 0;
     d += ` L${cx - ix * r},${cy - iy * r} A${r},${r} 0 0 ${sweep} ${cx + ox * r},${cy + oy * r}`;
   }
+  hop(points.length - 2);
   const [xn, yn] = points[points.length - 1];
   return `${d} L${xn},${yn}`;
 }
@@ -1666,10 +1691,14 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       });
     }
     const routes = routed.length > 0 ? routeLinks(this.routeGrid(), routed) : new Map();
+    // Clear of the corners, so a hop never runs into a bend.
+    const hops = routeHops(routes, HOP_RADIUS, ROUTE_RADIUS + HOP_RADIUS + 1);
     for (const { link, from: fromEl, to: toEl, d: plain } of drawn) {
       const points = routes.get(taskLinkKey(link));
       let d = plain;
-      if (d === undefined && points) d = roundedPath(points, ROUTE_RADIUS);
+      if (d === undefined && points) {
+        d = roundedPath(points, ROUTE_RADIUS, hops.get(taskLinkKey(link)));
+      }
       if (d === undefined) {
         const from = this.cardBox(fromEl);
         const to = this.cardBox(toEl);

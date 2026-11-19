@@ -86,6 +86,11 @@ interface Segment {
   hi: number;
   /** A straight run at a card's height: it cannot move off the middle. */
   pinned?: boolean;
+  /**
+   * A run from the source's port straight to the target's height: it may join the
+   * target's bundle instead (`t:<to>`), switching the leg's net with it.
+   */
+  alt?: { net: string; leg: Leg };
 }
 
 /** A turn of a route: down a column gap's lane, or along a horizontal corridor's lane. */
@@ -168,7 +173,7 @@ export function routeLinks(
       }
       if (tc === fc + 1) {
         const leg = { corridor: columnGaps[gapA], net: sNet };
-        addSegment(leg.corridor, sNet, "s", edge.y1, edge.y2);
+        addSegment(leg.corridor, sNet, "s", edge.y1, edge.y2, { net: tNet, leg });
         plans.set(edge.id, [leg]);
         continue;
       }
@@ -185,7 +190,7 @@ export function routeLinks(
       if (rowFree(tr, fc + 1, tc - 1) && !pinnedClash(tr, tNet, early, edge.x2)) {
         pin(tr, tNet, "t", early, edge.x2);
         const leg = { corridor: columnGaps[gapA], net: sNet };
-        addSegment(leg.corridor, sNet, "s", edge.y1, edge.y2);
+        addSegment(leg.corridor, sNet, "s", edge.y1, edge.y2, { net: tNet, leg });
         plans.set(edge.id, [leg]);
         continue;
       }
@@ -241,7 +246,10 @@ export function routeLinks(
     const at = run.along.corridor.center + (run.along.corridor.offsets.get(run.along.net) ?? 0);
     addSegment(run.corridor, run.net, run.side, run.y, at);
   }
-  for (const track of columnGaps) assignLanes(track);
+  for (const track of columnGaps) {
+    joinTargetBundles(track);
+    assignLanes(track);
+  }
 
   for (const edge of edges) {
     const legs = plans.get(edge.id);
@@ -278,8 +286,33 @@ function corridor(kind: Corridor["kind"], lo: number, hi: number, pad: number): 
   };
 }
 
-function addSegment(track: Corridor, net: string, side: Side, a: number, b: number): void {
-  track.segments.push({ net, side, lo: Math.min(a, b), hi: Math.max(a, b) });
+function addSegment(
+  track: Corridor,
+  net: string,
+  side: Side,
+  a: number,
+  b: number,
+  alt?: Segment["alt"],
+): void {
+  track.segments.push({ net, side, lo: Math.min(a, b), hi: Math.max(a, b), alt });
+}
+
+/**
+ * A run from port to port joins the bundle into its target when its source has no other
+ * run in the corridor and that target has — so the arrows into one card meet in one
+ * line, while a source's own branches keep their trunk.
+ */
+function joinTargetBundles(track: Corridor): void {
+  const count = new Map<string, number>();
+  for (const seg of track.segments) count.set(seg.net, (count.get(seg.net) ?? 0) + 1);
+  for (const seg of track.segments) {
+    if (!seg.alt || (count.get(seg.net) ?? 0) > 1 || !count.has(seg.alt.net)) continue;
+    count.set(seg.net, 0);
+    count.set(seg.alt.net, (count.get(seg.alt.net) ?? 0) + 1);
+    seg.net = seg.alt.net;
+    seg.side = "t";
+    seg.alt.leg.net = seg.alt.net;
+  }
 }
 
 /**
@@ -397,4 +430,70 @@ function dedupe(points: RoutePoint[]): RoutePoint[] {
       (Math.abs(py - point[1]) < 0.5 && Math.abs(ny - point[1]) < 0.5)
     );
   });
+}
+
+/** Stretches of a run (along its axis) where it hops over a crossing run, in its direction. */
+export type RouteHops = Map<number, [number, number][]>;
+
+/**
+ * Where routed arrows cross: the horizontal run hops over the vertical one — a
+ * half-circle of `radius` drawn by the path — so the lines read one over the other;
+ * when the crossing is within `margin` of the horizontal run's end (a corner, a port)
+ * the vertical run hops instead, and when it is near the vertical's end too there is
+ * no hop. Runs only touching (a trunk's branching) do not cross; hops closer than
+ * their width merge into one. Keyed by the route's id, then by the index of its run
+ * (from point i to i + 1).
+ */
+export function routeHops(
+  routes: Map<string, RoutePoint[]>,
+  radius: number,
+  margin: number,
+): Map<string, RouteHops> {
+  type Run = { id: string; index: number; a: number; b: number; at: number };
+  const horizontal: Run[] = [];
+  const vertical: Run[] = [];
+  for (const [id, points] of routes) {
+    for (let i = 0; i < points.length - 1; i++) {
+      const [x1, y1] = points[i];
+      const [x2, y2] = points[i + 1];
+      if (Math.abs(y1 - y2) < 0.5 && Math.abs(x1 - x2) >= 0.5) {
+        horizontal.push({ id, index: i, a: x1, b: x2, at: y1 });
+      } else if (Math.abs(x1 - x2) < 0.5 && Math.abs(y1 - y2) >= 0.5) {
+        vertical.push({ id, index: i, a: y1, b: y2, at: x1 });
+      }
+    }
+  }
+  const inside = (value: number, run: Run, room: number): boolean =>
+    value > Math.min(run.a, run.b) + room && value < Math.max(run.a, run.b) - room;
+  const centres = new Map<Run, number[]>();
+  const add = (run: Run, value: number): void => {
+    const list = centres.get(run);
+    if (list) list.push(value);
+    else centres.set(run, [value]);
+  };
+  for (const h of horizontal) {
+    for (const v of vertical) {
+      if (v.id === h.id || !inside(v.at, h, 0.5) || !inside(h.at, v, 0.5)) continue;
+      if (inside(v.at, h, margin)) add(h, v.at);
+      else if (inside(h.at, v, margin)) add(v, h.at);
+    }
+  }
+  const out = new Map<string, RouteHops>();
+  for (const [run, values] of centres) {
+    values.sort((p, q) => p - q);
+    const spans: [number, number][] = [];
+    for (const value of values) {
+      const last = spans[spans.length - 1];
+      if (last && value - radius <= last[1] + 1) last[1] = Math.max(last[1], value + radius);
+      else spans.push([value - radius, value + radius]);
+    }
+    if (run.b < run.a) spans.reverse();
+    let hops = out.get(run.id);
+    if (!hops) {
+      hops = new Map();
+      out.set(run.id, hops);
+    }
+    hops.set(run.index, spans);
+  }
+  return out;
 }
