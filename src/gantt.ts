@@ -484,7 +484,11 @@ function walkDependencies(
  * only go to a sibling (a child of the same parent), never out to a top-level stream
  * or into another group.
  */
-export function dependencyAllowed(from: string, to: string, tree: GanttTree): boolean {
+export function dependencyAllowed(
+  from: string,
+  to: string,
+  tree: Pick<GanttTree, "parentOf">,
+): boolean {
   if (from === to) return false;
   const fromParent = tree.parentOf.get(from);
   const toParent = tree.parentOf.get(to);

@@ -37,6 +37,7 @@ import {
   parseStreamFrontmatter,
   Project,
   Stream,
+  StreamDates,
   StreamRef,
   streamRefOf,
 } from "@/model";
@@ -942,6 +943,12 @@ export default class AxoniteProjectsPlugin extends Plugin {
             }
           },
           taskFilter: () => this.taskFilter,
+          setStreamDates: (path, dates, reason) => this.writeStreamDates(path, dates, reason),
+          addStreamLog: async (path, text) => {
+            const file = this.app.vault.getAbstractFileByPath(path);
+            if (!(file instanceof TFile)) throw new LogEntryError("Заметка стрима не найдена.");
+            await this.addLogEntry(file, text);
+          },
         }),
       });
       try {
@@ -2442,33 +2449,43 @@ export default class AxoniteProjectsPlugin extends Plugin {
     dates: { start: number; end: number } | null,
     reason?: string | null,
   ): Promise<boolean> {
-    const file = this.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile)) {
-      new Notice("Axonite Projects: заметка стрима не найдена.");
-      return false;
-    }
     try {
-      const logged = await this.repository.setStreamDates(
-        file,
+      await this.writeStreamDates(
+        path,
         dates ? { start: isoOfDayIndex(dates.start), end: isoOfDayIndex(dates.end) } : null,
         reason,
       );
-      if (logged) {
-        // Keep the watcher's baseline ahead of the write so it does not re-emit
-        // this change as a manual edit — the event is emitted here.
-        this.statusWatcher.syncLogSnapshot(file.path, logged.content);
-        const stream = streamRefOf(
-          file.path,
-          this.app.metadataCache.getFileCache(file)?.frontmatter,
-        );
-        if (stream) this.events.emitLogEntry({ ...logged.change, stream });
-      }
       return true;
     } catch (error) {
+      if (error instanceof EntityCreateError) {
+        new Notice(`Axonite Projects: ${error.message}`);
+        return false;
+      }
       console.error("Axonite Projects: не удалось изменить сроки", error);
       new Notice("Axonite Projects: не удалось изменить сроки. Подробности в консоли.");
       return false;
     }
+  }
+
+  /**
+   * {@link changeStreamDates} for ISO dates, throwing instead of notifying — shared with
+   * the MCP tools. Returns whether the dates changed (a change-log entry was written).
+   */
+  private async writeStreamDates(
+    path: string,
+    dates: StreamDates | null,
+    reason?: string | null,
+  ): Promise<boolean> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) throw new EntityCreateError("Заметка стрима не найдена.");
+    const logged = await this.repository.setStreamDates(file, dates, reason);
+    if (!logged) return false;
+    // Keep the watcher's baseline ahead of the write so it does not re-emit
+    // this change as a manual edit — the event is emitted here.
+    this.statusWatcher.syncLogSnapshot(file.path, logged.content);
+    const stream = streamRefOf(file.path, this.app.metadataCache.getFileCache(file)?.frontmatter);
+    if (stream) this.events.emitLogEntry({ ...logged.change, stream });
+    return true;
   }
 
   /**

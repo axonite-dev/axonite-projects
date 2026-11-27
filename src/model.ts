@@ -1225,9 +1225,13 @@ export function insertEmptyTodoTask(content: string): {
 /**
  * Serializes a stream note from frontmatter plus the initial section skeleton —
  * only {@link STREAM_INITIAL_SECTIONS} (`## Описание`, `## ToDo`), as empty
- * headings in canonical order.
+ * headings in canonical order. The link fields (`parent`, `owner`, `depends_on`,
+ * `performers`) are written as given — full wikilinks, not the parsed linkpaths —
+ * and `description`, when given, fills `## Описание`.
  */
-export function serializeStreamNote(fm: StreamFrontmatter): string {
+export function serializeStreamNote(fm: StreamFrontmatter, description?: string): string {
+  const list = (key: string, values: readonly string[]): string[] =>
+    values.length > 0 ? [`${key}:`, ...values.map((value) => `  - ${JSON.stringify(value)}`)] : [];
   const front = [
     "---",
     `title: ${yamlScalar(fm.title)}`,
@@ -1240,10 +1244,19 @@ export function serializeStreamNote(fm: StreamFrontmatter): string {
     ...(fm.kind ? [`kind: ${yamlScalar(fm.kind)}`] : []),
     ...(fm.streamType ? [`stream_type: ${yamlScalar(fm.streamType)}`] : []),
     ...(fm.parent ? [`parent: ${yamlScalar(fm.parent)}`] : []),
+    ...(fm.start && fm.end ? [`start: ${fm.start}`, `end: ${fm.end}`] : []),
+    ...(fm.owner ? [`owner: ${yamlScalar(fm.owner)}`] : []),
+    ...list("depends_on", fm.dependsOn),
+    ...list("performers", fm.performers),
     "---",
   ];
+  const text = description?.trim() ?? "";
   const body = STREAM_SECTIONS.filter((heading) =>
     STREAM_INITIAL_SECTIONS.includes(heading),
-  ).flatMap((heading) => [`## ${heading}`, ...(STREAM_SECTION_BODIES[heading] ?? [])]);
+  ).flatMap((heading) => [
+    `## ${heading}`,
+    ...(heading === "Описание" && text.length > 0 ? ["", text, ""] : []),
+    ...(STREAM_SECTION_BODIES[heading] ?? []),
+  ]);
   return [...front, ...body, ""].join("\n");
 }

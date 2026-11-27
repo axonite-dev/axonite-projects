@@ -1,7 +1,11 @@
 import { App, EventRef, getFrontMatterInfo, TFile } from "obsidian";
+import { dependencyAllowed } from "@/gantt";
+import { sanitizePathName } from "@/layout";
 import type { McpTool } from "@/mcpServer";
-import type { Project, Stream } from "@/model";
+import { asIsoDate, parseScheduleChangeMessage, Project, Stream, StreamDates } from "@/model";
 import type { ProjectsRepository } from "@/repository";
+import { STREAM_PRIORITIES, STREAM_STATUSES, StreamPriority, StreamStatus } from "@/settings";
+import { parseSubstreamMirror } from "@/substreamLog";
 import { withPlannedSprints } from "@/sprintPlan";
 import { autoLayoutPositions } from "@/taskLayout";
 import {
@@ -34,20 +38,34 @@ export interface McpHost {
   saveTaskPositions(stream: string, positions: Record<string, TaskPosition>): void;
   /** The tasks screens' filter (the automatic layout lays out the visible tasks). */
   taskFilter(): TaskFilter;
+  /**
+   * Writes a stream's `start` / `end` (`null` clears them) the way the Gantt does: a 📅
+   * change-log entry ending with `reason`, copied into the parent's log. Returns whether
+   * the dates changed.
+   */
+  setStreamDates(path: string, dates: StreamDates | null, reason?: string): Promise<boolean>;
+  /** Appends an entry to a stream's change log (copied into the parent's log). */
+  addStreamLog(path: string, text: string): Promise<void>;
 }
 
 /** How to use the server, sent to the agent on `initialize`. */
 export const MCP_INSTRUCTIONS = [
   "Axonite Projects — плагин Obsidian для ведения проектов: проекты → стримы (направления работ) → задачи стрима.",
   "Всё хранится заметками Markdown в волте; идентификатор стрима и задачи — путь заметки в волте (например «Projects/Pay/Streams/2026/11/Оплата/Tasks/API.md»).",
+  "План проекта — Гант стримов: у стрима сроки start / end (YYYY-MM-DD, включительно), статус (backlog → active → paused / blocked → done / canceled), приоритет, depends_on (finish-to-start: стрим начинается после конца тех, кого ждёт). Вложенность — один уровень: подстрим (этап) у стрима верхнего уровня. Связи: стрим не связывают с его подстримом, а подстрим может быть предшественником только подстрима того же стрима.",
+  "Планирование: прочитай проект (list_streams), затем создай стрим и его подстримы одним вызовом create_streams — с parent, сроками и depends_on; правь их update_stream (сроки — с причиной reason, она попадёт в лог). Нарушения связей по датам не запрещены — Гант рисует их красным; держи сроки согласованными.",
   "Декомпозиция стрима: прочитай стрим (get_stream) и его задачи (list_tasks), затем создай черновики одним вызовом create_tasks — со связями depends_on (задача ждёт перечисленные), предварительной оценкой estimate в story points (1, 2, 3, 5, 8, 13) и описанием.",
   "Новые задачи локальные и в Jira не уходят. Флаг draft — задача не проработана; снимай его (update_task, remove_flags) только когда у задачи есть понятное описание, критерии готовности и оценка. Флаг attention — вопрос к человеку: сформулируй его в описании. Флаг blocked — задача заблокирована извне.",
   "Описание — Markdown; используй заголовки ### и мельче (# и ## понижаются автоматически). Удобный шаблон: цель, что сделать, критерии готовности, открытые вопросы.",
   "Задачи из Jira (tracked: true) только читай: менять у них можно только флаги. Задачи есть только у стримов верхнего уровня (can_have_tasks: true).",
+  "Стрим, связанный с эпиком Jira (epic), меняй осторожно: его задачи приходят из Jira. Удалить (delete_stream) можно только пустой набросок.",
 ].join("\n");
 
 /** At most this many tasks are created by one `create_tasks` call. */
 const MAX_BATCH = 60;
+
+/** At most this many streams are created by one `create_streams` call. */
+const MAX_STREAM_BATCH = 40;
 
 /** How long a write waits for Obsidian to index the notes it touched, ms. */
 const INDEX_TIMEOUT = 3000;
@@ -110,6 +128,51 @@ function estimateOf(value: unknown, what: string): number | null | undefined {
     throw new McpToolError(`«${what}» — число story points не меньше 0.`);
   }
   return value;
+}
+
+/** A calendar day `YYYY-MM-DD`; `undefined` when absent. */
+function dayOf(value: unknown, what: string): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  const day = typeof value === "string" ? asIsoDate(value) : undefined;
+  if (
+    typeof value !== "string" ||
+    day === undefined ||
+    day !== value.trim() ||
+    Number.isNaN(Date.parse(`${day}T00:00:00`))
+  ) {
+    throw new McpToolError(`«${what}» — дата YYYY-MM-DD.`);
+  }
+  return day;
+}
+
+/** The dates of `start` / `end`: both or neither, the start not after the end. */
+function datesOf(
+  start: string | undefined,
+  end: string | undefined,
+  what: string,
+): StreamDates | undefined {
+  if (start === undefined && end === undefined) return undefined;
+  if (start === undefined || end === undefined) {
+    throw new McpToolError(`${what}: нужны оба срока, start и end.`);
+  }
+  if (start > end) throw new McpToolError(`${what}: start ${start} позже end ${end}.`);
+  return { start, end };
+}
+
+function statusOf(value: unknown, what: string): StreamStatus | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string" || !(STREAM_STATUSES as readonly string[]).includes(value)) {
+    throw new McpToolError(`«${what}» — один из статусов: ${STREAM_STATUSES.join(", ")}.`);
+  }
+  return value as StreamStatus;
+}
+
+function priorityOf(value: unknown, what: string): StreamPriority | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string" || !(STREAM_PRIORITIES as readonly string[]).includes(value)) {
+    throw new McpToolError(`«${what}» — один из приоритетов: ${STREAM_PRIORITIES.join(", ")}.`);
+  }
+  return value as StreamPriority;
 }
 
 /** `Foo.md` for `Foo`, as an agent may drop the extension of a path. */
@@ -278,6 +341,201 @@ function parseDraft(raw: unknown, index: number): DraftTask {
     flags: args.flags === undefined ? ["draft"] : flagList(args.flags, `${what}.flags`),
     ...(assignee !== undefined ? { assignee } : {}),
     dependsOn: stringList(args.depends_on, `${what}.depends_on`),
+  };
+}
+
+/** One stream of a `create_streams` call, its arguments checked. */
+export interface DraftStream {
+  ref?: string;
+  title: string;
+  parent?: string;
+  dependsOn: string[];
+  status?: StreamStatus;
+  priority?: StreamPriority;
+  dates?: StreamDates;
+  type?: string;
+  owner?: string;
+  performers: string[];
+  description?: string;
+}
+
+/** What a reference of a `create_streams` call names: a draft of the batch or an existing stream. */
+export type StreamTarget = { draft: number } | { existing: string };
+
+/** The resolved batch: each draft's parent and predecessors, and an order to create them in. */
+export interface StreamDraftPlan {
+  parents: (StreamTarget | null)[];
+  links: DraftLinks[];
+  order: number[];
+}
+
+/**
+ * Resolves the drafts' `parent` and `depends_on` — a `ref` of the batch, the path of an
+ * existing stream of the project, the title of an existing stream, else the title of
+ * another draft — checks them against the nesting rules the Gantt keeps (one level; no
+ * link between a stream and its own substream; a substream precedes only substreams of
+ * its own parent — `dependencyAllowed`) and the names (two siblings may not share a
+ * note name), and orders the drafts so that parents and predecessors come first.
+ *
+ * @throws {McpToolError} on an unknown or ambiguous reference, a broken rule, or a cycle.
+ */
+export function planStreamDrafts(
+  drafts: readonly DraftStream[],
+  existing: readonly Stream[],
+): StreamDraftPlan {
+  const refs = new Map<string, number>();
+  drafts.forEach((draft, index) => {
+    if (draft.ref === undefined) return;
+    if (refs.has(draft.ref)) throw new McpToolError(`ref «${draft.ref}» повторяется.`);
+    refs.set(draft.ref, index);
+  });
+  const byPath = new Map(existing.map((stream) => [stream.path, stream]));
+
+  const resolve = (entry: string, index: number, field: string): StreamTarget => {
+    const draft = drafts[index];
+    const ref = refs.get(entry);
+    if (ref !== undefined) {
+      if (ref === index)
+        throw new McpToolError(`«${draft.title}»: ${field} указывает на сам стрим.`);
+      return { draft: ref };
+    }
+    const known = byPath.get(entry) ?? byPath.get(withMd(entry));
+    if (known) return { existing: known.path };
+    const titled = existing.filter((stream) => sameText(stream.title, entry));
+    if (titled.length > 1) {
+      throw new McpToolError(
+        `В проекте несколько стримов «${entry}» — укажи путь: ${titled.map((stream) => stream.path).join(", ")}.`,
+      );
+    }
+    if (titled.length === 1) return { existing: titled[0].path };
+    const sketched = drafts
+      .map((other, at) => (sameText(other.title, entry) ? at : -1))
+      .filter((at) => at >= 0 && at !== index);
+    if (sketched.length === 1) return { draft: sketched[0] };
+    throw new McpToolError(
+      sketched.length > 1
+        ? `«${entry}» в ${field} у «${draft.title}» неоднозначна — задай стримам ref.`
+        : `«${entry}» в ${field} у «${draft.title}»: нет такого ref, пути или стрима проекта.`,
+    );
+  };
+  const keyOf = (target: StreamTarget): string =>
+    "draft" in target ? `#draft:${target.draft}` : target.existing;
+  const titleOf = (target: StreamTarget): string =>
+    "draft" in target
+      ? drafts[target.draft].title
+      : (byPath.get(target.existing)?.title ?? target.existing);
+
+  const parents = drafts.map((draft, index): StreamTarget | null => {
+    if (draft.parent === undefined) return null;
+    const parent = resolve(draft.parent, index, "parent");
+    const nested =
+      "draft" in parent
+        ? drafts[parent.draft].parent !== undefined
+        : byPath.get(parent.existing)?.parentPath != null;
+    if (nested) {
+      throw new McpToolError(
+        `«${titleOf(parent)}» сам подстрим — «${draft.title}» в него не вложить: вложенность в один уровень.`,
+      );
+    }
+    return parent;
+  });
+
+  const parentOf = new Map<string, string>();
+  for (const stream of existing) {
+    if (stream.parentPath) parentOf.set(stream.path, stream.parentPath);
+  }
+  parents.forEach((parent, index) => {
+    if (parent) parentOf.set(`#draft:${index}`, keyOf(parent));
+  });
+
+  const links = drafts.map((draft, index): DraftLinks => {
+    const out: DraftLinks = { drafts: [], existing: [] };
+    for (const entry of draft.dependsOn) {
+      const target = resolve(entry, index, "depends_on");
+      if (!dependencyAllowed(keyOf(target), `#draft:${index}`, { parentOf })) {
+        throw new McpToolError(
+          `«${draft.title}» не может ждать «${titleOf(target)}»: стрим не связывают с его подстримом, а подстрим бывает предшественником только подстримов своего стрима.`,
+        );
+      }
+      if ("draft" in target) {
+        if (!out.drafts.includes(target.draft)) out.drafts.push(target.draft);
+      } else if (!out.existing.includes(target.existing)) {
+        out.existing.push(target.existing);
+      }
+    }
+    return out;
+  });
+
+  // Two siblings may not share a note name (the file system ignores case).
+  const names = new Map<string, number>();
+  drafts.forEach((draft, index) => {
+    const parent = parents[index];
+    const key = `${parent ? keyOf(parent) : ""}\n${sanitizePathName(draft.title).toLocaleLowerCase()}`;
+    const other = names.get(key);
+    if (other !== undefined) {
+      throw new McpToolError(
+        `«${drafts[other].title}» и «${draft.title}» дали бы одно имя заметки — переименуй один.`,
+      );
+    }
+    names.set(key, index);
+  });
+
+  // Kahn's order: a parent and the predecessors before the stream.
+  const waits = drafts.map((_, index) => {
+    const parent = parents[index];
+    const before = new Set(links[index].drafts);
+    if (parent && "draft" in parent) before.add(parent.draft);
+    return before;
+  });
+  const waiting = waits.map((before) => before.size);
+  const order: number[] = [];
+  const ready = waiting.flatMap((count, index) => (count === 0 ? [index] : []));
+  while (ready.length > 0) {
+    const index = ready.shift() as number;
+    order.push(index);
+    waits.forEach((before, other) => {
+      if (before.has(index) && --waiting[other] === 0) ready.push(other);
+    });
+  }
+  if (order.length < drafts.length) {
+    const cycle = drafts.filter((_, index) => !order.includes(index)).map((draft) => draft.title);
+    throw new McpToolError(`Связи образуют цикл: ${cycle.join(", ")}.`);
+  }
+  return { parents, links, order };
+}
+
+function parseStreamDraft(raw: unknown, index: number): DraftStream {
+  const what = `streams[${index}]`;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new McpToolError(`${what} — объект.`);
+  }
+  const args = raw as Record<string, unknown>;
+  const title = optionalString(args, "title")?.trim();
+  if (!title) throw new McpToolError(`У ${what} нет title.`);
+  const ref = optionalString(args, "ref")?.trim() || undefined;
+  const parent = optionalString(args, "parent")?.trim() || undefined;
+  const status = statusOf(args.status, `${what}.status`);
+  const priority = priorityOf(args.priority, `${what}.priority`);
+  const dates = datesOf(
+    dayOf(args.start, `${what}.start`),
+    dayOf(args.end, `${what}.end`),
+    `«${title}»`,
+  );
+  const type = optionalString(args, "type")?.trim() || undefined;
+  const owner = optionalString(args, "owner")?.trim() || undefined;
+  const description = optionalString(args, "description");
+  return {
+    ...(ref !== undefined ? { ref } : {}),
+    title,
+    ...(parent !== undefined ? { parent } : {}),
+    dependsOn: stringList(args.depends_on, `${what}.depends_on`),
+    ...(status !== undefined ? { status } : {}),
+    ...(priority !== undefined ? { priority } : {}),
+    ...(dates !== undefined ? { dates } : {}),
+    ...(type !== undefined ? { type } : {}),
+    ...(owner !== undefined ? { owner } : {}),
+    performers: stringList(args.performers, `${what}.performers`),
+    ...(description !== undefined ? { description } : {}),
   };
 }
 
@@ -462,6 +720,50 @@ export function createMcpTools(host: McpHost): McpTool[] {
   const personName = (project: Project, path: string | null): string | undefined =>
     path === null ? undefined : project.persons.find((person) => person.path === path)?.title;
 
+  /** A stream of `project` by path or exact title. */
+  const findProjectStream = (project: Project, ref: string): Stream => {
+    const byPath = project.streams.find(
+      (stream) => stream.path === ref || stream.path === withMd(ref),
+    );
+    if (byPath) return byPath;
+    const titled = project.streams.filter((stream) => sameText(stream.title, ref));
+    if (titled.length === 1) return titled[0];
+    throw new McpToolError(
+      titled.length > 1
+        ? `Стримов «${ref}» в проекте несколько — укажи путь: ${titled.map((stream) => stream.path).join(", ")}.`
+        : `Стрим «${ref}» не найден в проекте «${project.name}» — список даёт list_streams.`,
+    );
+  };
+
+  /** The key of a stream type of `project`, named by its key or label. */
+  const findStreamType = (project: Project, ref: string): string => {
+    const found = project.streamTypes.find((type) => type.key === ref || sameText(type.label, ref));
+    if (!found) {
+      throw new McpToolError(
+        `Типа стрима «${ref}» нет в проекте «${project.name}». Есть: ${project.streamTypes.map((type) => type.label).join(", ") || "—"}.`,
+      );
+    }
+    return found.key;
+  };
+
+  /** Whether `from` waits for `target`, directly or through other streams. */
+  const waitsFor = (project: Project, from: string, target: string): boolean => {
+    const byPath = new Map(project.streams.map((stream) => [stream.path, stream]));
+    const seen = new Set<string>();
+    const stack = [from];
+    while (stack.length > 0) {
+      const path = stack.pop() as string;
+      if (path === target) return true;
+      if (seen.has(path)) continue;
+      seen.add(path);
+      stack.push(...(byPath.get(path)?.dependsOnPaths ?? []));
+    }
+    return false;
+  };
+
+  const errorText = (error: unknown): string =>
+    error instanceof Error ? error.message : String(error);
+
   const taskJson = (project: Project, task: StreamTask): Record<string, unknown> => ({
     path: task.path,
     title: task.title,
@@ -493,6 +795,17 @@ export function createMcpTools(host: McpHost): McpTool[] {
       ...(stream.start ? { start: stream.start } : {}),
       ...(stream.end ? { end: stream.end } : {}),
       ...(stream.parentPath ? { parent: stream.parentPath } : {}),
+      ...(stream.dependsOnPaths.length > 0 ? { depends_on: stream.dependsOnPaths } : {}),
+      ...(stream.danglingDependsOn.length > 0
+        ? { dangling_depends_on: stream.danglingDependsOn }
+        : {}),
+      ...(stream.streamType
+        ? {
+            type:
+              project.streamTypes.find((type) => type.key === stream.streamType)?.label ??
+              stream.streamType,
+          }
+        : {}),
       ...(stream.trackerParent ? { epic: stream.trackerParent } : {}),
       ...(stream.ownerPath ? { owner: personName(project, stream.ownerPath) } : {}),
       ...(stream.performerPaths.length > 0
@@ -520,7 +833,8 @@ export function createMcpTools(host: McpHost): McpTool[] {
     {
       name: "list_projects",
       title: "Проекты",
-      description: "Проекты волта: название, путь, число стримов и сотрудников.",
+      description:
+        "Проекты волта: название, путь, число стримов и сотрудников, типы стримов (stream_types — для поля type).",
       inputSchema: { type: "object", properties: {} },
       annotations: { readOnlyHint: true },
       run: async () =>
@@ -529,13 +843,14 @@ export function createMcpTools(host: McpHost): McpTool[] {
           path: project.path,
           streams: project.streams.length,
           persons: project.persons.length,
+          stream_types: project.streamTypes.map((type) => ({ key: type.key, label: type.label })),
         })),
     },
     {
       name: "list_streams",
       title: "Стримы проекта",
       description:
-        "Стримы проекта: путь, название, статус, приоритет, сроки (start/end), эпик Jira, ответственный, исполнители, can_have_tasks (задачи есть только у стримов верхнего уровня) и число задач. Закрытые (done / canceled) скрыты, пока не попросишь.",
+        "Стримы проекта: путь, название, статус, приоритет, сроки (start/end), parent (путь стрима, чей это подстрим), depends_on (пути стримов, которых он ждёт), тип, эпик Jira, ответственный, исполнители, can_have_tasks (задачи есть только у стримов верхнего уровня) и число задач. Закрытые (done / canceled) скрыты, пока не попросишь.",
       inputSchema: {
         type: "object",
         properties: {
@@ -699,6 +1014,397 @@ export function createMcpTools(host: McpHost): McpTool[] {
             streams: project?.streams.length ?? 0,
             persons: project?.persons.length ?? 0,
           };
+        }),
+    },
+    {
+      name: "create_streams",
+      title: "Создать стримы",
+      description: [
+        "Создаёт в проекте стримы и подстримы — весь план одним вызовом (например, стрим и его этапы для Ганта).",
+        "У каждого: title; необязательные ref (метка для ссылок внутри вызова), parent (чей это подстрим: ref стрима этого вызова, путь или точное название стрима верхнего уровня), start и end (YYYY-MM-DD, включительно, оба сразу), depends_on (кого ждёт, finish-to-start: ref, путь или название стрима), status (по умолчанию backlog), priority (по умолчанию medium, у подстрима — как у родителя), type (ключ или название типа из list_projects), owner (ответственный) и performers (исполнители) — имена или пути сотрудников проекта, description (Markdown, в раздел «Описание»).",
+        "Вложенность в один уровень. Подстрим ждёт только подстримы своего стрима; стрим не связывают с его подстримом.",
+        "Сначала проверяется весь набор (ссылки, вложенность, циклы, имена заметок), потом всё пишется. Ответ — созданные стримы с путями (и ref).",
+      ].join("\n"),
+      inputSchema: {
+        type: "object",
+        properties: {
+          project: { type: "string", description: "Название или путь проекта." },
+          streams: {
+            type: "array",
+            minItems: 1,
+            maxItems: MAX_STREAM_BATCH,
+            items: {
+              type: "object",
+              properties: {
+                ref: { type: "string" },
+                title: { type: "string" },
+                parent: { type: "string" },
+                start: { type: "string", format: "date" },
+                end: { type: "string", format: "date" },
+                depends_on: { type: "array", items: { type: "string" } },
+                status: { type: "string", enum: [...STREAM_STATUSES] },
+                priority: { type: "string", enum: [...STREAM_PRIORITIES] },
+                type: { type: "string" },
+                owner: { type: "string" },
+                performers: { type: "array", items: { type: "string" } },
+                description: { type: "string" },
+              },
+              required: ["title"],
+            },
+          },
+        },
+        required: ["project", "streams"],
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+      run: (args) =>
+        writing(async (watch) => {
+          const project = findProject(requiredString(args, "project"));
+          if (!Array.isArray(args.streams) || args.streams.length === 0) {
+            throw new McpToolError("Нужен непустой список streams.");
+          }
+          if (args.streams.length > MAX_STREAM_BATCH) {
+            throw new McpToolError(`Не больше ${MAX_STREAM_BATCH} стримов за вызов.`);
+          }
+          const drafts = args.streams.map(parseStreamDraft);
+          const types = drafts.map((draft) =>
+            draft.type === undefined ? undefined : findStreamType(project, draft.type),
+          );
+          const owners = drafts.map((draft) =>
+            draft.owner === undefined ? undefined : findPerson(project, draft.owner),
+          );
+          const performers = drafts.map((draft) =>
+            draft.performers.map((person) => findPerson(project, person)),
+          );
+          const { parents, links, order } = planStreamDrafts(drafts, project.streams);
+          // The notes' places, for what goes under an existing stream or the project itself.
+          drafts.forEach((draft, index) => {
+            const parent = parents[index];
+            if (parent !== null && "draft" in parent) return;
+            const home =
+              parent === null
+                ? undefined
+                : project.streams.find((stream) => stream.path === parent.existing);
+            try {
+              repository.newStreamPath(project, draft.title, home);
+            } catch (error) {
+              throw new McpToolError(`«${draft.title}»: ${errorText(error)}`);
+            }
+          });
+
+          const paths: string[] = [];
+          for (const index of order) {
+            const draft = drafts[index];
+            const parent = parents[index];
+            const parentPath =
+              parent === null
+                ? undefined
+                : "draft" in parent
+                  ? paths[parent.draft]
+                  : parent.existing;
+            try {
+              const home =
+                parentPath === undefined
+                  ? undefined
+                  : findProject(project.path).streams.find((stream) => stream.path === parentPath);
+              if (parentPath !== undefined && !home) {
+                throw new Error("родительский стрим ещё не виден Obsidian — повтори вызов.");
+              }
+              const file = await repository.createStream(project, draft.title, home, {
+                ...(draft.status !== undefined ? { status: draft.status } : {}),
+                ...(draft.priority !== undefined ? { priority: draft.priority } : {}),
+                ...(draft.dates !== undefined ? { dates: draft.dates } : {}),
+                ...(types[index] !== undefined ? { streamType: types[index] } : {}),
+                ...(owners[index] !== undefined ? { ownerPath: owners[index] } : {}),
+                performerPaths: performers[index],
+                dependsOnPaths: [
+                  ...links[index].drafts.map((at) => paths[at]),
+                  ...links[index].existing,
+                ],
+                ...(draft.description !== undefined
+                  ? { description: demoteHeadings(draft.description) }
+                  : {}),
+              });
+              paths[index] = file.path;
+              // The next drafts resolve this one as a parent from the index.
+              await watch.settle([file.path]);
+            } catch (error) {
+              const made = paths.filter((path) => path !== undefined);
+              throw new McpToolError(
+                `«${draft.title}» не создан: ${errorText(error)}` +
+                  (made.length > 0 ? ` Уже создано: ${made.join(", ")}.` : " Ничего не создано."),
+              );
+            }
+          }
+
+          const fresh = findProject(project.path);
+          const byPath = new Map(fresh.streams.map((stream) => [stream.path, stream]));
+          return {
+            project: fresh.name,
+            created: drafts.map((draft, index) => {
+              const stream = byPath.get(paths[index]);
+              return {
+                ...(draft.ref !== undefined ? { ref: draft.ref } : {}),
+                ...(stream
+                  ? streamJson(fresh, stream)
+                  : { path: paths[index], title: draft.title }),
+              };
+            }),
+          };
+        }),
+    },
+    {
+      name: "update_stream",
+      title: "Изменить стрим",
+      description: [
+        "Меняет стрим или подстрим: title (заметка переименуется — ответ даёт новый путь), description (Markdown, заменяет раздел «Описание»), status (смена пишется в лог), priority, start / end (YYYY-MM-DD; можно один — второй останется прежним; оба null — снять сроки; смена пишется в лог с причиной reason), parent (путь или название стрима верхнего уровня; null — вынести в корень), add_depends_on / remove_depends_on (путь или название стрима проекта), owner (имя или путь сотрудника; null — снять), performers (список, заменяет прежний; [] — снять), type (ключ или название; null — снять), log (запись в лог стрима).",
+        "Изменения в логе подстрима повторяются в логе родителя, как в самом плагине.",
+      ].join("\n"),
+      inputSchema: {
+        type: "object",
+        properties: {
+          stream: STREAM_ARG,
+          title: { type: "string" },
+          description: { type: "string" },
+          status: { type: "string", enum: [...STREAM_STATUSES] },
+          priority: { type: "string", enum: [...STREAM_PRIORITIES] },
+          start: { type: ["string", "null"], format: "date" },
+          end: { type: ["string", "null"], format: "date" },
+          reason: {
+            type: "string",
+            description: "Почему сдвинулись сроки — попадёт в запись лога.",
+          },
+          parent: { type: ["string", "null"] },
+          add_depends_on: { type: "array", items: { type: "string" } },
+          remove_depends_on: { type: "array", items: { type: "string" } },
+          owner: { type: ["string", "null"] },
+          performers: { type: "array", items: { type: "string" } },
+          type: { type: ["string", "null"] },
+          log: { type: "string", description: "Текст записи в лог стрима." },
+        },
+        required: ["stream"],
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+      run: (args) =>
+        writing(async (watch) => {
+          const { project, stream } = findStream(requiredString(args, "stream"));
+          const title = optionalString(args, "title")?.trim();
+          if (title !== undefined && title.length === 0) throw new McpToolError("title пуст.");
+          const description = optionalString(args, "description");
+          const status = statusOf(args.status, "status");
+          const priority = priorityOf(args.priority, "priority");
+          const reason = optionalString(args, "reason")?.trim() || undefined;
+          const log = optionalString(args, "log")?.trim() || undefined;
+
+          let dates: StreamDates | null | undefined;
+          if (args.start === null || args.end === null) {
+            if (args.start !== null || args.end !== null) {
+              throw new McpToolError("Чтобы снять сроки, передай start: null и end: null.");
+            }
+            dates = null;
+          } else if (args.start !== undefined || args.end !== undefined) {
+            dates = datesOf(
+              dayOf(args.start, "start") ?? stream.start,
+              dayOf(args.end, "end") ?? stream.end,
+              `«${stream.title}»`,
+            );
+          }
+
+          const parentOf = new Map<string, string>();
+          for (const other of project.streams) {
+            if (other.parentPath) parentOf.set(other.path, other.parentPath);
+          }
+          let parentPath: string | null | undefined;
+          if (args.parent === null) {
+            parentPath = null;
+          } else if (args.parent !== undefined) {
+            if (typeof args.parent !== "string")
+              throw new McpToolError("parent — строка или null.");
+            const parent = findProjectStream(project, args.parent.trim());
+            if (parent.path === stream.path) {
+              throw new McpToolError("Стрим не может быть подстримом самого себя.");
+            }
+            if (parent.parentPath) {
+              throw new McpToolError(
+                `«${parent.title}» сам подстрим — вложенность в один уровень.`,
+              );
+            }
+            const children = project.streams.filter((other) => other.parentPath === stream.path);
+            if (children.length > 0) {
+              throw new McpToolError(
+                `У «${stream.title}» есть подстримы (${children.map((child) => child.title).join(", ")}) — его не вложить: вложенность в один уровень.`,
+              );
+            }
+            parentPath = parent.path;
+          }
+          if (parentPath === null) parentOf.delete(stream.path);
+          else if (parentPath !== undefined) parentOf.set(stream.path, parentPath);
+
+          let dependsOn = [...stream.dependsOnPaths];
+          for (const ref of stringList(args.remove_depends_on, "remove_depends_on")) {
+            const path = findProjectStream(project, ref).path;
+            dependsOn = dependsOn.filter((other) => other !== path);
+          }
+          for (const ref of stringList(args.add_depends_on, "add_depends_on")) {
+            const other = findProjectStream(project, ref);
+            if (dependsOn.includes(other.path)) continue;
+            if (other.path === stream.path)
+              throw new McpToolError("Стрим не может ждать сам себя.");
+            if (!dependencyAllowed(other.path, stream.path, { parentOf })) {
+              throw new McpToolError(
+                `«${stream.title}» не может ждать «${other.title}»: стрим не связывают с его подстримом, а подстрим бывает предшественником только подстримов своего стрима.`,
+              );
+            }
+            if (waitsFor(project, other.path, stream.path)) {
+              throw new McpToolError(
+                `Связь с «${other.title}» дала бы цикл: он уже ждёт «${stream.title}».`,
+              );
+            }
+            dependsOn.push(other.path);
+          }
+
+          const ownerArg = args.owner;
+          if (ownerArg !== undefined && ownerArg !== null && typeof ownerArg !== "string") {
+            throw new McpToolError("owner — строка или null.");
+          }
+          const ownerPath =
+            ownerArg === undefined
+              ? undefined
+              : ownerArg === null || ownerArg.trim().length === 0
+                ? null
+                : findPerson(project, ownerArg);
+          const performerPaths =
+            args.performers === undefined
+              ? undefined
+              : stringList(args.performers, "performers").map((ref) => findPerson(project, ref));
+          const typeArg = args.type;
+          if (typeArg !== undefined && typeArg !== null && typeof typeArg !== "string") {
+            throw new McpToolError("type — строка или null.");
+          }
+          const streamType =
+            typeArg === undefined
+              ? undefined
+              : typeArg === null || typeArg.trim().length === 0
+                ? null
+                : findStreamType(project, typeArg.trim());
+
+          const paths = project.streams.map((other) => other.path);
+          const before = await watch.snapshot(paths);
+          const file = app.vault.getAbstractFileByPath(stream.path);
+          if (!(file instanceof TFile)) throw new McpToolError("Заметка стрима пропала.");
+          const fileAt = (path: string): TFile | null => {
+            const target = app.vault.getAbstractFileByPath(path);
+            return target instanceof TFile ? target : null;
+          };
+
+          if (priority !== undefined && priority !== stream.priority) {
+            await repository.setStreamPriority(file, priority);
+          }
+          if (streamType !== undefined && streamType !== (stream.streamType ?? null)) {
+            await repository.setStreamType(stream.path, streamType);
+          }
+          if (ownerPath !== undefined && ownerPath !== stream.ownerPath) {
+            await repository.setStreamOwner(stream.path, ownerPath);
+          }
+          if (
+            performerPaths !== undefined &&
+            performerPaths.join("\n") !== stream.performerPaths.join("\n")
+          ) {
+            await repository.setStreamPerformers(stream.path, performerPaths);
+          }
+          if (parentPath !== undefined && parentPath !== stream.parentPath) {
+            await repository.setStreamParent(file, parentPath === null ? null : fileAt(parentPath));
+          }
+          if (dependsOn.join("\n") !== stream.dependsOnPaths.join("\n")) {
+            await repository.setStreamDependencies(
+              file,
+              dependsOn.map(fileAt).filter((target): target is TFile => target !== null),
+              stream.danglingDependsOn,
+            );
+          }
+          if (description !== undefined) {
+            await repository.setStreamDescription(stream.path, demoteHeadings(description));
+          }
+          if (dates !== undefined) await host.setStreamDates(stream.path, dates, reason);
+          if (status !== undefined && status !== stream.status) {
+            // The status watcher logs the change, as for an edit in the note.
+            await repository.setStreamStatus(file, status);
+          }
+          if (log !== undefined) await host.addStreamLog(stream.path, log);
+          let path = stream.path;
+          let moved: { from: string; to: string }[] = [];
+          if (title !== undefined && title !== stream.title) {
+            try {
+              ({ path, moved } = await repository.renameStream(project, stream, title));
+            } catch (error) {
+              throw new McpToolError(`Не переименован: ${errorText(error)}`);
+            }
+          }
+          const rebase = (key: string): string =>
+            moved.find((move) => move.from === key)?.to ?? key;
+          await watch.settle(
+            paths.map(rebase),
+            new Map([...before].map(([key, value]) => [rebase(key), value])),
+          );
+
+          const fresh = findProject(project.path);
+          const after = fresh.streams.find((candidate) => candidate.path === path);
+          const note = fileAt(path);
+          return {
+            ...(after ? streamJson(fresh, after) : { path }),
+            ...(note ? { body: streamBody(await app.vault.read(note)) } : {}),
+            ...(note
+              ? {
+                  logs: (await repository.readLogEntries(note))
+                    .slice(-3)
+                    .map((entry) => ({ at: entry.timestamp, text: entry.text })),
+                }
+              : {}),
+          };
+        }),
+    },
+    {
+      name: "delete_stream",
+      title: "Удалить пустой стрим",
+      description:
+        "Удаляет набросок стрима — в бэклоге, без подстримов, без задач, без эпика Jira, а в логе только записи о сроках (📅) и копии из подстримов: заметка (у стрима верхнего уровня — вся папка) уходит в корзину Obsidian, связи других стримов с ним снимаются. Остальное удаляет только человек.",
+      inputSchema: { type: "object", properties: { stream: STREAM_ARG }, required: ["stream"] },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+      run: (args) =>
+        writing(async (watch) => {
+          const home = findStream(requiredString(args, "stream"));
+          const { project, stream } = home;
+          const refuse = (why: string): never => {
+            throw new McpToolError(`«${stream.title}» ${why} — удалить его может только человек.`);
+          };
+          const children = project.streams.filter((other) => other.parentPath === stream.path);
+          if (children.length > 0) {
+            throw new McpToolError(
+              `У «${stream.title}» есть подстримы (${children.map((child) => child.title).join(", ")}) — сначала удали их.`,
+            );
+          }
+          if (stream.status !== "backlog") refuse(`не в бэклоге (${stream.status})`);
+          if (stream.trackerParent) refuse(`связан с эпиком ${stream.trackerParent}`);
+          if (repository.canHaveTasks(stream.path) && streamTasks(home).length > 0) {
+            refuse("с задачами");
+          }
+          const file = app.vault.getAbstractFileByPath(stream.path);
+          if (!(file instanceof TFile)) throw new McpToolError("Заметка стрима пропала.");
+          const written = (await repository.readLogEntries(file)).filter(
+            (entry) =>
+              parseScheduleChangeMessage(entry.text) === null &&
+              parseSubstreamMirror(entry.text) === null,
+          );
+          if (written.length > 0) refuse("с записями в логе");
+
+          const others = project.streams.filter((other) => other.path !== stream.path);
+          const before = await watch.snapshot(others.map((other) => other.path));
+          const unlinked = others.filter((other) => other.dependsOnPaths.includes(stream.path));
+          await repository.deleteStream(project, stream);
+          await watch.settle(
+            others.map((other) => other.path),
+            before,
+          );
+          return { deleted: stream.path, unlinked: unlinked.map((other) => other.path) };
         }),
     },
     {

@@ -157,6 +157,26 @@ export interface NewTaskInput {
   description?: string;
 }
 
+/** The optional fields of a new stream ({@link ProjectsRepository.createStream}). */
+export interface NewStreamInput {
+  /** Default `backlog`. */
+  status?: StreamStatus;
+  /** Default the parent's, else {@link DEFAULT_STREAM_PRIORITY}. */
+  priority?: StreamPriority;
+  /** Planned `start` / `end`, `YYYY-MM-DD`. */
+  dates?: StreamDates;
+  /** A key of the project's stream types; default the type named like the title. */
+  streamType?: string;
+  /** Vault paths of the stream notes it depends on (finish-to-start). */
+  dependsOnPaths?: readonly string[];
+  /** Vault path of the owner's person note. */
+  ownerPath?: string;
+  /** Vault paths of the performers' person notes. */
+  performerPaths?: readonly string[];
+  /** Markdown for `## Описание`. */
+  description?: string;
+}
+
 /**
  * Reads and writes the project → stream hierarchy in the vault. Entities are
  * Markdown notes under the configured root folder; this repository scans them
@@ -1044,41 +1064,36 @@ export class ProjectsRepository {
   }
 
   /**
-   * Creates a stream note under `project` at
-   * `<root>/<project>/Streams/<YYYY>/<MM>/<title>/<title>.md`, where `<YYYY>/<MM>`
-   * come from today's date and are fixed thereafter.
+   * Where {@link createStream} would put a stream titled `title` under `project` (with
+   * `parent`, a substream of it): the note's path and folder. Top-level streams go to
+   * `<root>/<project>/Streams/<YYYY>/<MM>/<title>/<title>.md` with today's `<YYYY>/<MM>`;
+   * a substream to `<parent folder>/Substreams/<title>.md`.
    *
-   * With `parent`, creates a **substream** instead: a flat note at
-   * `<parent folder>/Substreams/<title>.md` (the parent's `<YYYY>/<MM>`), nested via
-   * `parent` frontmatter and inheriting the parent's `kind`, `priority` and `period`.
-   * No dates, status `backlog`. One level only: a parent that is itself a substream
-   * is refused.
-   *
-   * @throws {EntityCreateError} on an unusable title, a collision, or a nested parent.
+   * @throws {EntityCreateError} on an unusable title, a taken path, or a parent that is
+   * itself a substream.
    */
-  async createStream(project: Project, title: string, parent?: Stream): Promise<TFile> {
+  newStreamPath(
+    project: Project,
+    title: string,
+    parent?: Stream,
+    now: Date = new Date(),
+  ): { folder: string; notePath: string } {
     const root = this.requireRoot();
     const folder = this.toFolderName(title);
-    // A stream named after one of the project's types («Разработка») is of that type.
-    const name = title.trim().toLocaleLowerCase();
-    const streamType = project.streamTypes.find(
-      (type) => type.label.trim().toLocaleLowerCase() === name,
-    )?.key;
-
-    const now = new Date();
-    const created = formatDateTime(now);
-
     if (parent) {
       const relative = toRootRelative(root, parent.path);
       const layout = relative === null ? null : classifyEntityPath(relative);
-      const parentFile = this.app.vault.getAbstractFileByPath(parent.path);
-      if (!layout || layout.kind !== "stream" || !(parentFile instanceof TFile)) {
+      if (
+        !layout ||
+        layout.kind !== "stream" ||
+        !(this.app.vault.getAbstractFileByPath(parent.path) instanceof TFile)
+      ) {
         throw new EntityCreateError("Родительский стрим не найден.");
       }
       if (layout.parentFolder !== undefined) {
         throw new EntityCreateError("Подстрим нельзя вложить в подстрим.");
       }
-      const { folder: dir, notePath } = buildSubstreamPath(
+      const paths = buildSubstreamPath(
         root,
         project.folder,
         layout.year,
@@ -1086,48 +1101,91 @@ export class ProjectsRepository {
         layout.streamFolder,
         folder,
       );
-      if (this.app.vault.getAbstractFileByPath(notePath)) {
+      if (this.app.vault.getAbstractFileByPath(paths.notePath)) {
         throw new EntityCreateError(`Подстрим «${folder}» у этого стрима уже существует.`);
       }
-      await this.ensureFolder(dir);
-      const content = serializeStreamNote({
-        title: title.trim(),
-        project: projectWikilink(project.folder, project.name),
-        status: "backlog",
-        priority: parent.priority,
-        created,
-        updated: created,
-        period: parent.period,
-        kind: parent.kind,
-        streamType,
-        parent: this.streamLink(parentFile, notePath),
-        dependsOn: [],
-        performers: [],
-      });
-      return this.app.vault.create(notePath, content);
+      return paths;
     }
-
     const year = now.getFullYear().toString();
     const month = pad2(now.getMonth() + 1);
-
-    const { folder: dir, notePath } = buildStreamPaths(root, project.folder, year, month, folder);
-    if (this.app.vault.getAbstractFileByPath(dir)) {
+    const paths = buildStreamPaths(root, project.folder, year, month, folder);
+    if (this.app.vault.getAbstractFileByPath(paths.folder)) {
       throw new EntityCreateError(`Стрим «${folder}» в этом периоде уже существует.`);
     }
+    return paths;
+  }
+
+  /**
+   * Creates a stream note under `project` at its {@link newStreamPath}, where
+   * `<YYYY>/<MM>` come from today's date and are fixed thereafter.
+   *
+   * With `parent`, creates a **substream** instead: a flat note in the parent's
+   * `Substreams/`, nested via `parent` frontmatter and inheriting the parent's `kind`,
+   * `priority` and `period`. One level only: a parent that is itself a substream is
+   * refused.
+   *
+   * By default no dates, status `backlog`; `fields` sets them and the rest at once, in
+   * the one note written — so a stream created `active` logs no status change.
+   *
+   * @throws {EntityCreateError} on an unusable title, a collision, or a nested parent.
+   */
+  async createStream(
+    project: Project,
+    title: string,
+    parent?: Stream,
+    fields: NewStreamInput = {},
+  ): Promise<TFile> {
+    const now = new Date();
+    const { folder: dir, notePath } = this.newStreamPath(project, title, parent, now);
+    // A stream named after one of the project's types («Разработка») is of that type.
+    const name = title.trim().toLocaleLowerCase();
+    const streamType =
+      fields.streamType ??
+      project.streamTypes.find((type) => type.label.trim().toLocaleLowerCase() === name)?.key;
+    const created = formatDateTime(now);
+    const fileAt = (path: string): TFile | null => {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      return file instanceof TFile ? file : null;
+    };
+    const parentFile = parent ? fileAt(parent.path) : null;
+    const owner = fields.ownerPath ? fileAt(fields.ownerPath) : null;
 
     await this.ensureFolder(dir);
-    const content = serializeStreamNote({
-      title: title.trim(),
-      project: projectWikilink(project.folder, project.name),
-      status: "backlog",
-      priority: DEFAULT_STREAM_PRIORITY,
-      created,
-      updated: created,
-      streamType,
-      dependsOn: [],
-      performers: [],
-    });
+    const content = serializeStreamNote(
+      {
+        title: title.trim(),
+        project: projectWikilink(project.folder, project.name),
+        status: fields.status ?? "backlog",
+        priority: fields.priority ?? parent?.priority ?? DEFAULT_STREAM_PRIORITY,
+        created,
+        updated: created,
+        ...(parent ? { period: parent.period, kind: parent.kind } : {}),
+        streamType,
+        ...(parentFile ? { parent: this.streamLink(parentFile, notePath) } : {}),
+        ...(fields.dates ? { start: fields.dates.start, end: fields.dates.end } : {}),
+        ...(owner ? { owner: this.plainLink(owner, notePath) } : {}),
+        dependsOn: (fields.dependsOnPaths ?? []).flatMap((path) => {
+          const target = fileAt(path);
+          return target ? [this.streamLink(target, notePath)] : [];
+        }),
+        performers: (fields.performerPaths ?? []).flatMap((path) => {
+          const person = fileAt(path);
+          return person ? [this.plainLink(person, notePath)] : [];
+        }),
+      },
+      fields.description,
+    );
     return this.app.vault.create(notePath, content);
+  }
+
+  /**
+   * Replaces the `## Описание` section of the stream note at `path` (made when missing).
+   * No log entry: a description is not progress on the stream.
+   */
+  async setStreamDescription(path: string, description: string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return;
+    await this.app.vault.process(file, (content) => writeDescription(content, description));
   }
 
   /**
@@ -1641,6 +1699,27 @@ export class ProjectsRepository {
     }
     const file = this.app.vault.getAbstractFileByPath(task.path);
     if (file instanceof TFile) await this.app.fileManager.trashFile(file);
+  }
+
+  /**
+   * Moves a stream to the trash — a top-level stream's whole folder (its `Tasks/` and
+   * `Substreams/` with it), a substream's note — after dropping the `depends_on` links
+   * of the project's other streams to it. The caller decides what may be deleted.
+   */
+  async deleteStream(project: Project, stream: Stream): Promise<void> {
+    for (const other of project.streams) {
+      if (other.path === stream.path || !other.dependsOnPaths.includes(stream.path)) continue;
+      const file = this.app.vault.getAbstractFileByPath(other.path);
+      if (!(file instanceof TFile)) continue;
+      const targets = other.dependsOnPaths
+        .filter((path) => path !== stream.path)
+        .map((path) => this.app.vault.getAbstractFileByPath(path))
+        .filter((target): target is TFile => target instanceof TFile);
+      await this.setStreamDependencies(file, targets, other.danglingDependsOn);
+    }
+    const dir = this.topStreamDir(stream.path);
+    const target = this.app.vault.getAbstractFileByPath(dir ?? stream.path);
+    if (target) await this.app.fileManager.trashFile(target);
   }
 
   /**
