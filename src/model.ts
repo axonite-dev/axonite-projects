@@ -649,6 +649,64 @@ export function insertStreamSections(content: string, sections: readonly StreamS
   return result;
 }
 
+/**
+ * The `[heading, end)` line range of section `name` in `lines` — the body runs up to
+ * the next `#` / `##` heading outside a code fence — or `null` when it is absent.
+ */
+function streamSectionRange(
+  lines: readonly string[],
+  name: StreamSection,
+): { heading: number; end: number } | null {
+  const heading = lines.findIndex((line) => sectionHeadingRegex(name).test(line));
+  if (heading === -1) return null;
+  let fenced = false;
+  for (let i = heading + 1; i < lines.length; i++) {
+    if (/^\s*(```|~~~)/.test(lines[i])) fenced = !fenced;
+    else if (!fenced && /^#{1,2}\s/.test(lines[i])) return { heading, end: i };
+  }
+  return { heading, end: lines.length };
+}
+
+/** The trimmed text of section `name` of a stream note; `null` when the note has no such heading. */
+export function readStreamSection(content: string, name: StreamSection): string | null {
+  const lines = content.split("\n");
+  const range = streamSectionRange(lines, name);
+  if (!range) return null;
+  return lines
+    .slice(range.heading + 1, range.end)
+    .join("\n")
+    .trim();
+}
+
+/**
+ * The stream note with section `name` holding `text`: the section is made at its
+ * canonical place when missing ({@link insertStreamSections}) and its body replaced
+ * when present; an empty `text` (or `null`) removes the section, heading and all.
+ */
+export function writeStreamSection(
+  content: string,
+  name: StreamSection,
+  text: string | null,
+): string {
+  const body = text?.trim() ?? "";
+  if (body.length === 0) {
+    const lines = content.split("\n");
+    const range = streamSectionRange(lines, name);
+    if (!range) return content;
+    lines.splice(range.heading, range.end - range.heading);
+    const result = lines.join("\n");
+    return result.endsWith("\n") ? result : `${result}\n`;
+  }
+  const lines = insertStreamSections(content, [name]).split("\n");
+  const range = streamSectionRange(lines, name);
+  if (!range) return content;
+  // A blank line closes the body only when another section follows it.
+  const block = range.end < lines.length ? ["", body, ""] : ["", body];
+  lines.splice(range.heading + 1, range.end - range.heading - 1, ...block);
+  const result = lines.join("\n");
+  return result.endsWith("\n") ? result : `${result}\n`;
+}
+
 /** Matches the `## Логи` change-log heading (the only allowed spelling). */
 const LOG_HEADING = /^##\s+Логи\s*$/;
 

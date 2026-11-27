@@ -2,7 +2,16 @@ import { App, EventRef, getFrontMatterInfo, TFile } from "obsidian";
 import { dependencyAllowed } from "@/gantt";
 import { sanitizePathName } from "@/layout";
 import type { McpTool } from "@/mcpServer";
-import { asIsoDate, parseScheduleChangeMessage, Project, Stream, StreamDates } from "@/model";
+import {
+  asIsoDate,
+  parseScheduleChangeMessage,
+  Project,
+  readStreamSection,
+  Stream,
+  StreamDates,
+  StreamSection,
+  writeStreamSection,
+} from "@/model";
 import type { ProjectsRepository } from "@/repository";
 import { STREAM_PRIORITIES, STREAM_STATUSES, StreamPriority, StreamStatus } from "@/settings";
 import { parseSubstreamMirror } from "@/substreamLog";
@@ -53,7 +62,7 @@ export const MCP_INSTRUCTIONS = [
   "Axonite Projects — плагин Obsidian для ведения проектов: проекты → стримы (направления работ) → задачи стрима.",
   "Всё хранится заметками Markdown в волте; идентификатор стрима и задачи — путь заметки в волте (например «Projects/Pay/Streams/2026/11/Оплата/Tasks/API.md»).",
   "План проекта — Гант стримов: у стрима сроки start / end (YYYY-MM-DD, включительно), статус (backlog → active → paused / blocked → done / canceled), приоритет, depends_on (finish-to-start: стрим начинается после конца тех, кого ждёт). Вложенность — один уровень: подстрим (этап) у стрима верхнего уровня. Связи: стрим не связывают с его подстримом, а подстрим может быть предшественником только подстрима того же стрима.",
-  "Планирование: прочитай проект (list_streams), затем создай стрим и его подстримы одним вызовом create_streams — с parent, сроками и depends_on; правь их update_stream (сроки — с причиной reason, она попадёт в лог). Нарушения связей по датам не запрещены — Гант рисует их красным; держи сроки согласованными.",
+  "Планирование: прочитай проект (list_streams), затем создай стрим и его подстримы одним вызовом create_streams — с parent, сроками и depends_on; правь их update_stream (сроки — с причиной reason, она попадёт в лог). У стрима и подстрима есть цель (goal: зачем, какой результат) и DoD (dod: проверяемый критерий завершения) — задавай их, когда они ясны. Нарушения связей по датам не запрещены — Гант рисует их красным; держи сроки согласованными.",
   "Декомпозиция стрима: прочитай стрим (get_stream) и его задачи (list_tasks), затем создай черновики одним вызовом create_tasks — со связями depends_on (задача ждёт перечисленные), предварительной оценкой estimate в story points (1, 2, 3, 5, 8, 13) и описанием.",
   "Новые задачи локальные и в Jira не уходят. Флаг draft — задача не проработана; снимай его (update_task, remove_flags) только когда у задачи есть понятное описание, критерии готовности и оценка. Флаг attention — вопрос к человеку: сформулируй его в описании. Флаг blocked — задача заблокирована извне.",
   "Описание — Markdown; используй заголовки ### и мельче (# и ## понижаются автоматически). Удобный шаблон: цель, что сделать, критерии готовности, открытые вопросы.",
@@ -90,6 +99,15 @@ function optionalString(args: Record<string, unknown>, key: string): string | un
   const value = args[key];
   if (value === undefined || value === null) return undefined;
   if (typeof value !== "string") throw new McpToolError(`«${key}» — строка.`);
+  return value;
+}
+
+/** A string argument that may be `null` (to clear): `undefined` when absent. */
+function nullableString(args: Record<string, unknown>, key: string): string | null | undefined {
+  const value = args[key];
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== "string") throw new McpToolError(`«${key}» — строка или null.`);
   return value;
 }
 
@@ -207,22 +225,28 @@ export function demoteHeadings(text: string): string {
     .join("\n");
 }
 
-/** A note's body without its frontmatter and without the `## Логи` section. */
+/**
+ * A note's body without its frontmatter and without the `## Логи`, `## Цель` and
+ * `## DoD` sections (the last two are given as fields of their own, {@link streamGoalJson}).
+ */
 export function streamBody(content: string): string {
   const info = getFrontMatterInfo(content);
-  const lines = content.slice(info.contentStart).split("\n");
-  const start = lines.findIndex((line) => /^##\s+Логи\s*$/.test(line));
-  if (start >= 0) {
-    let end = lines.length;
-    for (let i = start + 1; i < lines.length; i++) {
-      if (/^#{1,2}\s/.test(lines[i])) {
-        end = i;
-        break;
-      }
-    }
-    lines.splice(start, end - start);
-  }
-  return lines.join("\n").trim();
+  const sections: StreamSection[] = ["Логи", "Цель", "DoD"];
+  return sections
+    .reduce((body, name) => writeStreamSection(body, name, null), content.slice(info.contentStart))
+    .trim();
+}
+
+/** A stream note's goal, DoD and the rest of its body, as answered to the agent. */
+function streamNoteJson(content: string): { goal?: string; dod?: string; body: string } {
+  return { ...streamGoalJson(content), body: streamBody(content) };
+}
+
+/** A stream note's goal and DoD as answered to the agent: only the sections that have text. */
+export function streamGoalJson(content: string): { goal?: string; dod?: string } {
+  const goal = readStreamSection(content, "Цель");
+  const dod = readStreamSection(content, "DoD");
+  return { ...(goal ? { goal } : {}), ...(dod ? { dod } : {}) };
 }
 
 // --- Batch planning (pure) ---------------------------------------------------------------
@@ -357,6 +381,8 @@ export interface DraftStream {
   owner?: string;
   performers: string[];
   description?: string;
+  goal?: string;
+  dod?: string;
 }
 
 /** What a reference of a `create_streams` call names: a draft of the batch or an existing stream. */
@@ -524,6 +550,8 @@ function parseStreamDraft(raw: unknown, index: number): DraftStream {
   const type = optionalString(args, "type")?.trim() || undefined;
   const owner = optionalString(args, "owner")?.trim() || undefined;
   const description = optionalString(args, "description");
+  const goal = optionalString(args, "goal")?.trim() || undefined;
+  const dod = optionalString(args, "dod")?.trim() || undefined;
   return {
     ...(ref !== undefined ? { ref } : {}),
     title,
@@ -536,6 +564,8 @@ function parseStreamDraft(raw: unknown, index: number): DraftStream {
     ...(owner !== undefined ? { owner } : {}),
     performers: stringList(args.performers, `${what}.performers`),
     ...(description !== undefined ? { description } : {}),
+    ...(goal !== undefined ? { goal } : {}),
+    ...(dod !== undefined ? { dod } : {}),
   };
 }
 
@@ -900,7 +930,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
         return {
           ...streamJson(home.project, home.stream),
           project: home.project.name,
-          body: streamBody(content),
+          ...streamNoteJson(content),
           logs: logs.map((entry) => ({ at: entry.timestamp, text: entry.text })),
           substreams: home.project.streams
             .filter((stream) => stream.parentPath === home.stream.path)
@@ -1021,7 +1051,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
       title: "Создать стримы",
       description: [
         "Создаёт в проекте стримы и подстримы — весь план одним вызовом (например, стрим и его этапы для Ганта).",
-        "У каждого: title; необязательные ref (метка для ссылок внутри вызова), parent (чей это подстрим: ref стрима этого вызова, путь или точное название стрима верхнего уровня), start и end (YYYY-MM-DD, включительно, оба сразу), depends_on (кого ждёт, finish-to-start: ref, путь или название стрима), status (по умолчанию backlog), priority (по умолчанию medium, у подстрима — как у родителя), type (ключ или название типа из list_projects), owner (ответственный) и performers (исполнители) — имена или пути сотрудников проекта, description (Markdown, в раздел «Описание»).",
+        "У каждого: title; необязательные ref (метка для ссылок внутри вызова), parent (чей это подстрим: ref стрима этого вызова, путь или точное название стрима верхнего уровня), start и end (YYYY-MM-DD, включительно, оба сразу), depends_on (кого ждёт, finish-to-start: ref, путь или название стрима), status (по умолчанию backlog), priority (по умолчанию medium, у подстрима — как у родителя), type (ключ или название типа из list_projects), owner (ответственный) и performers (исполнители) — имена или пути сотрудников проекта, description (Markdown, в раздел «Описание»), goal (цель: зачем стрим, какой результат — раздел «Цель») и dod (критерий завершения, по которому стрим закрывают — раздел «DoD»).",
         "Вложенность в один уровень. Подстрим ждёт только подстримы своего стрима; стрим не связывают с его подстримом.",
         "Сначала проверяется весь набор (ссылки, вложенность, циклы, имена заметок), потом всё пишется. Ответ — созданные стримы с путями (и ref).",
       ].join("\n"),
@@ -1048,6 +1078,8 @@ export function createMcpTools(host: McpHost): McpTool[] {
                 owner: { type: "string" },
                 performers: { type: "array", items: { type: "string" } },
                 description: { type: "string" },
+                goal: { type: "string" },
+                dod: { type: "string" },
               },
               required: ["title"],
             },
@@ -1123,6 +1155,8 @@ export function createMcpTools(host: McpHost): McpTool[] {
                 ...(draft.description !== undefined
                   ? { description: demoteHeadings(draft.description) }
                   : {}),
+                ...(draft.goal !== undefined ? { goal: demoteHeadings(draft.goal) } : {}),
+                ...(draft.dod !== undefined ? { dod: demoteHeadings(draft.dod) } : {}),
               });
               paths[index] = file.path;
               // The next drafts resolve this one as a parent from the index.
@@ -1156,7 +1190,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
       name: "update_stream",
       title: "Изменить стрим",
       description: [
-        "Меняет стрим или подстрим: title (заметка переименуется — ответ даёт новый путь), description (Markdown, заменяет раздел «Описание»), status (смена пишется в лог), priority, start / end (YYYY-MM-DD; можно один — второй останется прежним; оба null — снять сроки; смена пишется в лог с причиной reason), parent (путь или название стрима верхнего уровня; null — вынести в корень), add_depends_on / remove_depends_on (путь или название стрима проекта), owner (имя или путь сотрудника; null — снять), performers (список, заменяет прежний; [] — снять), type (ключ или название; null — снять), log (запись в лог стрима).",
+        "Меняет стрим или подстрим: title (заметка переименуется — ответ даёт новый путь), description (Markdown, заменяет раздел «Описание»), goal и dod (Markdown, заменяют разделы «Цель» и «DoD»; null или пустая строка — убрать раздел), status (смена пишется в лог), priority, start / end (YYYY-MM-DD; можно один — второй останется прежним; оба null — снять сроки; смена пишется в лог с причиной reason), parent (путь или название стрима верхнего уровня; null — вынести в корень), add_depends_on / remove_depends_on (путь или название стрима проекта), owner (имя или путь сотрудника; null — снять), performers (список, заменяет прежний; [] — снять), type (ключ или название; null — снять), log (запись в лог стрима).",
         "Изменения в логе подстрима повторяются в логе родителя, как в самом плагине.",
       ].join("\n"),
       inputSchema: {
@@ -1165,6 +1199,8 @@ export function createMcpTools(host: McpHost): McpTool[] {
           stream: STREAM_ARG,
           title: { type: "string" },
           description: { type: "string" },
+          goal: { type: ["string", "null"] },
+          dod: { type: ["string", "null"] },
           status: { type: "string", enum: [...STREAM_STATUSES] },
           priority: { type: "string", enum: [...STREAM_PRIORITIES] },
           start: { type: ["string", "null"], format: "date" },
@@ -1190,6 +1226,8 @@ export function createMcpTools(host: McpHost): McpTool[] {
           const title = optionalString(args, "title")?.trim();
           if (title !== undefined && title.length === 0) throw new McpToolError("title пуст.");
           const description = optionalString(args, "description");
+          const goal = nullableString(args, "goal");
+          const dod = nullableString(args, "dod");
           const status = statusOf(args.status, "status");
           const priority = priorityOf(args.priority, "priority");
           const reason = optionalString(args, "reason")?.trim() || undefined;
@@ -1324,6 +1362,12 @@ export function createMcpTools(host: McpHost): McpTool[] {
           if (description !== undefined) {
             await repository.setStreamDescription(stream.path, demoteHeadings(description));
           }
+          if (goal !== undefined || dod !== undefined) {
+            await repository.setStreamGoal(stream.path, {
+              ...(goal !== undefined ? { goal: goal === null ? null : demoteHeadings(goal) } : {}),
+              ...(dod !== undefined ? { dod: dod === null ? null : demoteHeadings(dod) } : {}),
+            });
+          }
           if (dates !== undefined) await host.setStreamDates(stream.path, dates, reason);
           if (status !== undefined && status !== stream.status) {
             // The status watcher logs the change, as for an edit in the note.
@@ -1351,7 +1395,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
           const note = fileAt(path);
           return {
             ...(after ? streamJson(fresh, after) : { path }),
-            ...(note ? { body: streamBody(await app.vault.read(note)) } : {}),
+            ...(note ? streamNoteJson(await app.vault.read(note)) : {}),
             ...(note
               ? {
                   logs: (await repository.readLogEntries(note))

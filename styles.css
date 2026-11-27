@@ -354,6 +354,13 @@
   width: 100%;
 }
 
+/* «Цель и DoD» prompt: full-width multi-line fields. */
+.axonite-projects-goal-field .setting-item-control textarea {
+  width: 100%;
+  min-height: 5em;
+  resize: vertical;
+}
+
 /* — Kinds manager popup: a floating list of [swatch · name] rows with Add/Delete. */
 .axonite-projects-kinds-popup {
   position: fixed;

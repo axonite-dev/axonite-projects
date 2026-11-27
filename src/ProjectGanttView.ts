@@ -69,6 +69,7 @@ import { projectGanttIcon } from "@/ganttIcon";
 import { projectIconId } from "@/projectIcon";
 import { openProjectReportTab, PROJECT_REPORT_ICON } from "@/ProjectReportView";
 import { openStreamTasksTab, STREAM_TASKS_ICON } from "@/StreamTasksView";
+import { openStreamGoalModal } from "@/StreamGoalModal";
 import { tintMenuIcon } from "@/menuIcons";
 import {
   EntityCreateError,
@@ -4838,6 +4839,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         .setTitle("Переименовать")
         .setIcon("pencil")
         .onClick(() => this.beginRename(row)),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("Цель и DoD")
+        .setIcon("target")
+        .onClick(() => void openStreamGoalModal(this.app, this.repository, row.path, row.title)),
     );
     menu.addSeparator();
     menu.addItem((item) => {

@@ -38,6 +38,7 @@ import {
   Project,
   ProjectsTree,
   projectWikilink,
+  readStreamSection,
   removeLogEntryAt,
   replaceLogEntryAt,
   scheduleChangeMessage,
@@ -46,6 +47,7 @@ import {
   Stream,
   StreamDates,
   streamWikilink,
+  writeStreamSection,
 } from "@/model";
 import {
   cadenceSprintsDue,
@@ -175,6 +177,16 @@ export interface NewStreamInput {
   performerPaths?: readonly string[];
   /** Markdown for `## Описание`. */
   description?: string;
+  /** Markdown for `## Цель`. */
+  goal?: string;
+  /** Markdown for `## DoD`. */
+  dod?: string;
+}
+
+/** A stream's goal and definition of done — `null` where the note has no such section. */
+export interface StreamGoal {
+  goal: string | null;
+  dod: string | null;
 }
 
 /**
@@ -1175,7 +1187,36 @@ export class ProjectsRepository {
       },
       fields.description,
     );
-    return this.app.vault.create(notePath, content);
+    const withGoal = writeStreamSection(
+      writeStreamSection(content, "Цель", fields.goal ?? null),
+      "DoD",
+      fields.dod ?? null,
+    );
+    return this.app.vault.create(notePath, withGoal);
+  }
+
+  /** The `## Цель` and `## DoD` sections of the stream note at `path`. */
+  async readStreamGoal(path: string): Promise<StreamGoal> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return { goal: null, dod: null };
+    const content = await this.app.vault.cachedRead(file);
+    return { goal: readStreamSection(content, "Цель"), dod: readStreamSection(content, "DoD") };
+  }
+
+  /**
+   * Writes the stream's goal / DoD sections given in `sections` (`undefined` leaves
+   * one as it is; empty text or `null` removes the section), in one write. No log
+   * entry and no `updated` bump: like the description, it is not progress on the stream.
+   */
+  async setStreamGoal(path: string, sections: Partial<StreamGoal>): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return;
+    await this.app.vault.process(file, (content) => {
+      let next = content;
+      if (sections.goal !== undefined) next = writeStreamSection(next, "Цель", sections.goal);
+      if (sections.dod !== undefined) next = writeStreamSection(next, "DoD", sections.dod);
+      return next;
+    });
   }
 
   /**
