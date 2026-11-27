@@ -5655,3 +5655,104 @@
   width: 16px;
   height: 16px;
 }
+
+/* --- MCP server settings (Задача 24) --- */
+
+/* The state mark after the group's heading: a green dot running, a red one off, a
+   spinner on the way; a change fades out, swaps the mark and fades back in. */
+.axonite-projects-mcp-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-inline-start: var(--size-4-2);
+  vertical-align: middle;
+  color: var(--text-muted);
+  transition: opacity 150ms ease;
+}
+
+.axonite-projects-mcp-mark.is-leaving {
+  opacity: 0;
+}
+
+.axonite-projects-mcp-mark.is-on::before,
+.axonite-projects-mcp-mark.is-off::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--color-red);
+}
+
+.axonite-projects-mcp-mark.is-on::before {
+  background-color: var(--color-green);
+}
+
+.axonite-projects-mcp-mark .svg-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.axonite-projects-mcp-mark.is-busy .svg-icon {
+  animation: axonite-projects-spin 0.8s linear infinite;
+}
+
+.axonite-projects-mcp-error {
+  color: var(--text-error);
+}
+
+/* The port in the status line: dotted-underlined, a click edits it in place. */
+.axonite-projects-mcp-port {
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+
+.axonite-projects-mcp-port:hover {
+  color: var(--text-normal);
+}
+
+.axonite-projects-mcp-port.is-disabled {
+  cursor: default;
+  text-decoration: none;
+}
+
+/* Being edited (the number itself is editable, so the line does not move): a frame
+   drawn inside the box, where no ancestor's overflow can clip it. */
+.axonite-projects-mcp-port.is-editing {
+  border-radius: 2px;
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--interactive-accent);
+  color: var(--text-normal);
+  text-decoration: none;
+  cursor: text;
+}
+
+.axonite-projects-mcp-port.is-editing.is-invalid {
+  box-shadow: inset 0 0 0 1px var(--text-error);
+}
+
+/* «Подключение»: an agent's state before its button — the tick is the integrations'
+   (`axonite-projects-integration-ready`), a warning triangle, a spinner while its tool runs. */
+.axonite-projects-mcp-agent-mark {
+  display: inline-flex;
+  align-items: center;
+}
+
+.axonite-projects-mcp-agent-mark .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
+.axonite-projects-mcp-agent-mark.is-warning {
+  color: var(--color-orange);
+}
+
+.axonite-projects-mcp-agent-mark.is-busy {
+  color: var(--text-muted);
+}
+
+.axonite-projects-mcp-agent-mark.is-busy .svg-icon {
+  animation: axonite-projects-spin 0.8s linear infinite;
+}

@@ -1,12 +1,27 @@
-import { App, debounce, Editor, MarkdownView, Menu, Notice, Plugin, TFile } from "obsidian";
+import {
+  App,
+  debounce,
+  Editor,
+  MarkdownView,
+  Menu,
+  Notice,
+  Platform,
+  Plugin,
+  TFile,
+} from "obsidian";
 import { asObject, mapLimit } from "@/apiJson";
 import { formatDateTime } from "@/datetime";
 import {
   AxoniteProjectsSettings,
+  DEFAULT_MCP_PORT,
   DEFAULT_SETTINGS,
+  isValidMcpPort,
+  McpSettings,
   StreamPriority,
   StreamStatus,
 } from "@/settings";
+import { McpHttpServer, MCP_PATH } from "@/mcpServer";
+import { createMcpTools, MCP_INSTRUCTIONS } from "@/mcpTools";
 import { AxoniteProjectsSettingTab } from "@/AxoniteProjectsSettingTab";
 import {
   EntityCreateError,
@@ -182,6 +197,16 @@ function mergeIntegrationSettings(raw: unknown): AxoniteProjectsSettings["integr
   return merged;
 }
 
+/** The stored MCP settings over the defaults: off, on the default port. */
+function sanitizeMcpSettings(raw: unknown): McpSettings {
+  const stored = asObject(raw) ?? {};
+  const port = typeof stored.port === "number" ? stored.port : DEFAULT_MCP_PORT;
+  return {
+    enabled: stored.enabled === true,
+    port: isValidMcpPort(port) ? port : DEFAULT_MCP_PORT,
+  };
+}
+
 /** Coerces the raw `dutyCache` blob, dropping entries that are not cache entries. */
 function sanitizeDutyCache(raw: unknown): Record<string, DutyCacheEntry> {
   if (typeof raw !== "object" || raw === null) return {};
@@ -208,6 +233,18 @@ function sanitizeOpenProjectTabs(raw: unknown): string[] {
   }
   return [...seen];
 }
+
+/** Where the MCP server stands: a resting phase, or one on the way to it. */
+export interface McpState {
+  phase: "off" | "starting" | "running" | "stopping" | "restarting" | "error";
+  /** The port it listens on, or is being started on. */
+  port?: number;
+  /** Why it is not running, for `error`. */
+  error?: string;
+}
+
+/** The least time a start / stop / restart is shown for, ms. */
+const MCP_MIN_TRANSITION_MS = 400;
 
 /** Ribbon tooltip and header of the projects menu. */
 const PROJECTS_MENU_TITLE = "Проекты";
@@ -280,6 +317,14 @@ export default class AxoniteProjectsPlugin extends Plugin {
   private readonly pendingTrackerPulls = new Set<string>();
   /** Set in `onunload`: the tab teardown it triggers must not erase the saved list. */
   private unloading = false;
+  /** The running MCP server (Задача 24), or `null`. */
+  private mcpServer: McpHttpServer | null = null;
+  /** Serializes the MCP server's restarts. */
+  private mcpQueue: Promise<void> = Promise.resolve();
+  /** Where the MCP server stands, for the settings tab (see {@link restartMcp}). */
+  mcpState: McpState = { phase: "off" };
+  /** Who wants to hear of {@link mcpState} changes (the open settings tab). */
+  private readonly mcpListeners = new Set<() => void>();
   /** Coalesces the rapid saves of live filtering into one `data.json` write. */
   private readonly persistStreamViews = debounce(() => void this.savePersisted(), 500, true);
 
@@ -301,6 +346,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
     );
 
     this.addSettingTab(new AxoniteProjectsSettingTab(this.app, this));
+    void this.restartMcp();
 
     this.addCommand({
       id: "scan-projects",
@@ -721,6 +767,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
 
   async onunload(): Promise<void> {
     this.unloading = true;
+    void this.stopMcp();
     this.closeProjectsMenu?.();
     this.statusWatcher?.dispose();
   }
@@ -731,6 +778,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       const data = raw as unknown as PersistedData;
       this.settings = { ...DEFAULT_SETTINGS, ...data.settings };
       this.settings.integrations = mergeIntegrationSettings(data.settings?.integrations);
+      this.settings.mcp = sanitizeMcpSettings(data.settings?.mcp);
       this.streamViews = sanitizeStoredStreamViews(data.streamViews);
       // Периоды отчётов какое-то время жили в `streamViews` под ключами `axp-report:` —
       // теперь у них своя карта, а осевшие записи выбрасываем (перезапись ниже).
@@ -761,6 +809,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       // it migrates to the nested shape on the next save.
       this.settings = { ...DEFAULT_SETTINGS, ...(raw ?? {}) };
       this.settings.integrations = defaultIntegrationSettings();
+      this.settings.mcp = sanitizeMcpSettings(undefined);
       this.streamViews = {};
       this.reportPeriods = {};
       this.ganttViews = {};
@@ -832,6 +881,114 @@ export default class AxoniteProjectsPlugin extends Plugin {
         this.persistStreamViews();
       },
     };
+  }
+
+  // --- MCP server (Задача 24) ----------------------------------------------------------
+
+  /**
+   * (Re)starts the MCP server after a settings change: stops the running one, then
+   * listens again when it is on and the app is the desktop one.
+   * Runs one at a time. The state goes through `starting` / `stopping` / `restarting`
+   * to `running`, `off` or `error` ({@link mcpState}, {@link onMcpStateChange}); a
+   * transition is held for at least {@link MCP_MIN_TRANSITION_MS}, so the settings
+   * tab's indicator does not just flicker.
+   */
+  restartMcp(): Promise<void> {
+    const run = this.mcpQueue.then(async () => {
+      const began = Date.now();
+      const hold = async (): Promise<void> => {
+        const left = MCP_MIN_TRANSITION_MS - (Date.now() - began);
+        if (left > 0 && !this.unloading) await sleep(left);
+      };
+      const { enabled, port } = this.settings.mcp;
+      const want = enabled && !this.unloading;
+      const was = this.mcpServer;
+      if (was === null && !want) {
+        this.setMcpState({ phase: "off" });
+        return;
+      }
+      this.setMcpState({
+        phase: was === null ? "starting" : want ? "restarting" : "stopping",
+        port,
+      });
+      this.mcpServer = null;
+      await was?.stop();
+      if (!want) {
+        await hold();
+        this.setMcpState({ phase: "off" });
+        return;
+      }
+      const fail = async (error: string): Promise<void> => {
+        await hold();
+        this.setMcpState({ phase: "error", port, error });
+      };
+      if (!Platform.isDesktopApp) {
+        return fail("MCP-сервер работает только в десктопном Obsidian.");
+      }
+      const server = new McpHttpServer({
+        port,
+        name: "axonite-projects",
+        title: "Axonite Projects",
+        version: this.manifest.version,
+        instructions: MCP_INSTRUCTIONS,
+        tools: createMcpTools({
+          app: this.app,
+          repository: this.repository,
+          taskPositions: (stream) => this.taskSlotStore.load(stream),
+          saveTaskPositions: (stream, positions) => {
+            this.taskSlotStore.save(stream, positions);
+            for (const leaf of this.app.workspace.getLeavesOfType(STREAM_TASKS_VIEW_TYPE)) {
+              if (leaf.view instanceof StreamTasksView) leaf.view.refresh();
+            }
+          },
+          taskFilter: () => this.taskFilter,
+        }),
+      });
+      try {
+        await server.start();
+      } catch (error) {
+        const code = (error as { code?: string }).code;
+        return fail(
+          code === "EADDRINUSE"
+            ? `Порт ${port} занят — выберите другой.`
+            : `Сервер не запустился: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      this.mcpServer = server;
+      await hold();
+      this.setMcpState({ phase: "running", port });
+    });
+    this.mcpQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async stopMcp(): Promise<void> {
+    const server = this.mcpServer;
+    this.mcpServer = null;
+    this.setMcpState({ phase: "off" });
+    await server?.stop();
+  }
+
+  /** `true` while the MCP server is starting, stopping or restarting. */
+  get mcpBusy(): boolean {
+    const { phase } = this.mcpState;
+    return phase === "starting" || phase === "stopping" || phase === "restarting";
+  }
+
+  /** Calls `listener` on every change of {@link mcpState}; returns the unsubscribe. */
+  onMcpStateChange(listener: () => void): () => void {
+    this.mcpListeners.add(listener);
+    return () => this.mcpListeners.delete(listener);
+  }
+
+  private setMcpState(state: McpState): void {
+    this.mcpState = state;
+    for (const listener of [...this.mcpListeners]) listener();
+  }
+
+  /** The address the MCP server listens on (on `port`, else the set one). */
+  mcpUrl(port: number = this.settings.mcp.port): string {
+    return `http://127.0.0.1:${port}${MCP_PATH}`;
   }
 
   /** Backs the Gantt pages' {@link GanttStateStore} with the `data.json` map. */

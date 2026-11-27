@@ -147,6 +147,16 @@ export class LogEntryError extends Error {
   }
 }
 
+/** The optional fields of a new local task ({@link ProjectsRepository.createTask}). */
+export interface NewTaskInput {
+  estimate?: number;
+  /** Vault path of the assignee's person note. */
+  assigneePath?: string;
+  /** Vault paths of the task notes it waits for. */
+  dependsOnPaths?: readonly string[];
+  description?: string;
+}
+
 /**
  * Reads and writes the project → stream hierarchy in the vault. Entities are
  * Markdown notes under the configured root folder; this repository scans them
@@ -1361,7 +1371,9 @@ export class ProjectsRepository {
   /**
    * Creates a local task note in the `Tasks/` folder of the top-level stream at
    * `streamPath`, named after `title` (a taken name gets « 2», « 3», …), status `todo`,
-   * with `flags` (a quick sketch is a `draft`).
+   * with `flags` (a quick sketch is a `draft`) and, when given, its estimate, assignee
+   * (a person note's path), the tasks it waits for (task note paths) and description —
+   * written at once, in one note.
    *
    * @throws {EntityCreateError} for a substream or an unusable title.
    */
@@ -1369,6 +1381,7 @@ export class ProjectsRepository {
     streamPath: string,
     title: string,
     flags: readonly TaskFlag[] = ["draft"],
+    fields: NewTaskInput = {},
   ): Promise<TFile> {
     const dir = this.topStreamDir(streamPath);
     const stream = this.app.vault.getAbstractFileByPath(streamPath);
@@ -1378,11 +1391,24 @@ export class ProjectsRepository {
     const name = this.toFolderName(title);
     const notePath = this.freeTaskPath(dir, name);
     await this.ensureFolder(buildTaskPath(dir, name).folder);
+    const link = (path: string): string | null => {
+      const target = this.app.vault.getAbstractFileByPath(path);
+      return target instanceof TFile ? this.plainLink(target, notePath) : null;
+    };
+    const assignee = fields.assigneePath ? link(fields.assigneePath) : null;
     const content = serializeTaskNote(
       title.trim(),
       this.streamLink(stream, notePath),
       formatDateTime(new Date()),
       flags,
+      {
+        ...(fields.estimate !== undefined ? { estimate: fields.estimate } : {}),
+        ...(assignee !== null ? { assignee } : {}),
+        dependsOn: (fields.dependsOnPaths ?? [])
+          .map(link)
+          .filter((value): value is string => value !== null),
+        ...(fields.description !== undefined ? { description: fields.description } : {}),
+      },
     );
     return this.app.vault.create(notePath, content);
   }

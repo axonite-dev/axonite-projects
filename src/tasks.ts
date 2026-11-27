@@ -275,25 +275,45 @@ export function pullRequestLabel(url: string): string {
   return `${parsed.host}${parsed.pathname}`.replace(/\/$/, "");
 }
 
-/** Serializes a new local task note: flat frontmatter and an empty description heading. */
+/** The optional fields a new local task note may start with (links already as `[[…]]`). */
+export interface NewTaskFields {
+  estimate?: number;
+  /** `[[…]]` link to the assignee's person note. */
+  assignee?: string;
+  /** `[[…]]` links to the tasks it waits for. */
+  dependsOn?: readonly string[];
+  /** The `## Описание` section's text. */
+  description?: string;
+}
+
+/** Serializes a new local task note: flat frontmatter and the description heading. */
 export function serializeTaskNote(
   title: string,
   streamLink: string,
   created: string,
   flags: readonly TaskFlag[],
+  fields: NewTaskFields = {},
 ): string {
+  const dependsOn = fields.dependsOn ?? [];
+  const description = fields.description?.trim() ?? "";
   return [
     "---",
     "type: task",
     `stream: ${JSON.stringify(streamLink)}`,
     `title: ${JSON.stringify(title)}`,
     "status: todo",
+    ...(fields.estimate !== undefined ? [`estimate: ${fields.estimate}`] : []),
+    ...(fields.assignee !== undefined ? [`assignee: ${JSON.stringify(fields.assignee)}`] : []),
+    ...(dependsOn.length > 0
+      ? ["depends_on:", ...dependsOn.map((link) => `  - ${JSON.stringify(link)}`)]
+      : []),
     ...(flags.length > 0 ? ["flags:", ...flags.map((flag) => `  - ${flag}`)] : []),
     `created: ${created}`,
     "---",
     "",
     "## Описание",
     "",
+    ...(description.length > 0 ? [description, ""] : []),
   ].join("\n");
 }
 

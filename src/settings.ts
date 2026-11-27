@@ -272,6 +272,22 @@ export interface AxoniteProjectsSettings {
   burndownStat: "median" | "mean";
   /** Over how many last ended sprints it is taken (one of `FORECAST_SPRINT_WINDOWS`; 0 = all). */
   burndownWindow: number;
+  /** The MCP server for agents (Задача 24). */
+  mcp: McpSettings;
+}
+
+/** The MCP server's settings: whether it runs and on which local port. */
+export interface McpSettings {
+  enabled: boolean;
+  port: number;
+}
+
+/** The MCP server's port unless changed. */
+export const DEFAULT_MCP_PORT = 27150;
+
+/** `true` for a port the server may take (not a privileged one). */
+export function isValidMcpPort(port: number): boolean {
+  return Number.isInteger(port) && port >= 1024 && port <= 65535;
 }
 
 export const DEFAULT_SETTINGS: AxoniteProjectsSettings = {
@@ -281,4 +297,5 @@ export const DEFAULT_SETTINGS: AxoniteProjectsSettings = {
   velocityWindow: 5,
   burndownStat: "median",
   burndownWindow: 2,
+  mcp: { enabled: false, port: DEFAULT_MCP_PORT },
 };
