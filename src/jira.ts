@@ -1,5 +1,5 @@
 import { htmlToMarkdown } from "obsidian";
-import { asArray, asObject, asText, getJson } from "@/apiJson";
+import { asArray, asObject, asText, getJson, mapLimit, postJson } from "@/apiJson";
 import type {
   BoardSprint,
   IntegrationAuth,
@@ -46,6 +46,14 @@ function headers(auth: IntegrationAuth): Record<string, string> {
     ? `Basic ${base64(`${email}:${auth.apiKey}`)}`
     : `Bearer ${auth.apiKey}`;
   return { Authorization: authorization, Accept: "application/json" };
+}
+
+/**
+ * {@link headers} for a POST: Jira's XSRF check refuses one that looks like a browser's
+ * form, so the token check is waived and the agent is not a browser's.
+ */
+function xsrfFree(auth: IntegrationAuth): Record<string, string> {
+  return { ...headers(auth), "X-Atlassian-Token": "no-check", "User-Agent": "axonite-projects" };
 }
 
 /** Pages of the Agile API's paged lists (`values`, `isLast`), up to a sane cap. */
@@ -252,6 +260,12 @@ const ISSUE_REF = /^([A-Z][A-Z0-9_]*-\d+|\d+)$/i;
 /** How many issues one page of the search returns. */
 const ISSUE_PAGE = 100;
 
+/** How many issues' own requests (history, pull requests) run at once. */
+const ISSUE_CONCURRENCY = 6;
+
+/** How many issues one request of the bulk changelog takes (Jira's cap is 1000). */
+const CHANGELOG_BULK_ISSUES = 1000;
+
 /** The fields of a site the pull needs, by id. */
 interface SiteFields {
   /** The story points fields. */
@@ -316,8 +330,9 @@ function statusCategories(auth: IntegrationAuth): Promise<Map<string, TrackerSta
   return categories;
 }
 
-/** A Jira timestamp (`2024-01-15T10:23:45.123+0300`) as epoch ms; `undefined` for anything else. */
+/** A Jira timestamp (`2024-01-15T10:23:45.123+0300`, or epoch ms) as epoch ms; `undefined` for anything else. */
 function timeOf(value: unknown): number | undefined {
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
   const text = asText(value)?.replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
   const ms = text ? Date.parse(text) : NaN;
   return Number.isFinite(ms) ? ms : undefined;
@@ -348,21 +363,75 @@ function statusChangesOf(histories: readonly unknown[]): StatusChange[] {
   return changes;
 }
 
+/** Whether the search's `changelog` of an issue holds only part of its history. */
+function changelogCut(changelog: unknown): boolean {
+  const log = asObject(changelog);
+  const histories = asArray(log?.histories);
+  return typeof log?.total === "number" && histories.length < log.total;
+}
+
+/**
+ * The status histories of the issues `ids` in a few requests
+ * (`POST /rest/api/3/changelog/bulkfetch`, status changes only), by issue id — an issue
+ * with no status change has an empty list. `null` when the site has no such API (a
+ * server) or it failed: the histories are then read issue by issue.
+ */
+async function bulkStatusHistories(
+  auth: IntegrationAuth,
+  ids: readonly string[],
+): Promise<Map<string, unknown[]> | null> {
+  const result = new Map<string, unknown[]>(ids.map((id) => [id, []]));
+  try {
+    for (let from = 0; from < ids.length; from += CHANGELOG_BULK_ISSUES) {
+      const chunk = ids.slice(from, from + CHANGELOG_BULK_ISSUES);
+      let token: string | undefined;
+      for (let page = 0; page < 100; page++) {
+        const body = asObject(
+          await postJson(
+            "Jira",
+            `${siteBase(auth)}/rest/api/3/changelog/bulkfetch`,
+            xsrfFree(auth),
+            {
+              issueIdsOrKeys: chunk,
+              fieldIds: ["status"],
+              maxResults: 1000,
+              ...(token ? { nextPageToken: token } : {}),
+            },
+          ),
+        );
+        for (const raw of asArray(body?.issueChangeLogs)) {
+          const log = asObject(raw);
+          const id = asText(log?.issueId);
+          if (id) result.get(id)?.push(...asArray(log?.changeHistories));
+        }
+        token = asText(body?.nextPageToken);
+        if (!token) break;
+      }
+    }
+    return result;
+  } catch (error) {
+    console.warn("Axonite Projects: история статусов Jira пачкой не прочиталась", error);
+    return null;
+  }
+}
+
 /**
  * Every status change of the issue `id`, in the order made: the search's changelog when
- * it holds the whole history, else the issue's changelog read page by page.
+ * it holds the whole history, else the bulk read's, else the issue's changelog read page
+ * by page.
  */
 async function statusChanges(
   auth: IntegrationAuth,
   id: string,
   changelog: unknown,
+  bulk: ReadonlyMap<string, unknown[]> | null,
 ): Promise<StatusChange[]> {
-  const log = asObject(changelog);
-  const histories = asArray(log?.histories);
-  const total = typeof log?.total === "number" ? log.total : histories.length;
   let changes: StatusChange[];
-  if (histories.length >= total) {
-    changes = statusChangesOf(histories);
+  const bulkHistories = bulk?.get(id);
+  if (!changelogCut(changelog)) {
+    changes = statusChangesOf(asArray(asObject(changelog)?.histories));
+  } else if (bulkHistories) {
+    changes = statusChangesOf(bulkHistories);
   } else {
     const all = await pagedValues(
       `${siteBase(auth)}/rest/api/3/issue/${encodeURIComponent(id)}/changelog`,
@@ -479,14 +548,18 @@ async function issueWithWindow(
   base: string,
   known: SiteFields,
   categories: ReadonlyMap<string, TrackerStatusCategory>,
+  bulk: ReadonlyMap<string, unknown[]> | null,
+  knownPullRequests: ReadonlyMap<string, string> | undefined,
 ): Promise<TrackerIssue | null> {
   const issue = issueOf(raw, base, known.points);
   if (!issue) return null;
   const item = asObject(raw);
   const fields = asObject(item?.fields);
-  const changes = await statusChanges(auth, issue.id, item?.changelog);
   const development = known.development ? (fields?.[known.development] ?? "") : undefined;
-  const pullRequests = await pullRequestsOf(auth, issue.id, development);
+  const [changes, { urls: pullRequests, stamp: pullRequestsStamp }] = await Promise.all([
+    statusChanges(auth, issue.id, item?.changelog, bulk),
+    pullRequestsOf(auth, issue.id, development, knownPullRequests?.get(issue.id)),
+  ]);
   const created = timeOf(fields?.created);
   const window = workWindow(
     changes,
@@ -496,7 +569,7 @@ async function issueWithWindow(
     timeOf(fields?.resolutiondate),
   );
   const sprint = known.sprint ? currentSprintOf(fields?.[known.sprint]) : undefined;
-  return { ...issue, ...window, created, pullRequests, sprint };
+  return { ...issue, ...window, created, pullRequests, pullRequestsStamp, sprint };
 }
 
 /** A Jira date-time (`2026-11-02T09:00:00.000Z`) as the local day `YYYY-MM-DD`. */
@@ -542,16 +615,26 @@ interface PullRequestSummary {
   count: number;
   /** The tools (`GitHub`, `bitbucket`, …) — the `applicationType` of the details' request. */
   types: string[];
+  /**
+   * What the summary says of the pull requests as a whole (count, state, last update) —
+   * equal stamps mean the same pull requests; none when the summary has no update time.
+   */
+  stamp?: string;
 }
 
 /** The `pullrequest` part of a development summary (`{ overall: { count }, byInstanceType }`). */
 function pullRequestSummaryOf(summary: unknown): PullRequestSummary | null {
   const pr = asObject(asObject(summary)?.pullrequest);
   if (!pr) return null;
-  const count = asObject(pr.overall)?.count;
+  const overall = asObject(pr.overall);
+  const count = typeof overall?.count === "number" ? overall.count : 0;
+  const updated = asText(overall?.lastUpdated);
   return {
-    count: typeof count === "number" ? count : 0,
+    count,
     types: Object.keys(asObject(pr.byInstanceType) ?? {}),
+    stamp: updated
+      ? [count, updated, asText(overall?.state) ?? "", asText(overall?.stateCount) ?? ""].join("|")
+      : undefined,
   };
 }
 
@@ -579,13 +662,17 @@ const PULL_REQUEST_TYPES = ["GitHub", "githube", "bitbucket", "stash", "gitlab"]
  * The links to the issue's pull requests from the development panel's API
  * (`/rest/dev-status/latest/issue/…`): the summary — the «Development» field's when the
  * search returned it, else `…/summary` — then `…/detail` per tool it counts PRs in.
- * `undefined` when they could not be read, so the note keeps what it has.
+ * When the summary's stamp equals `knownStamp` — the one the note's pull requests were
+ * read at — the details are not asked again. `urls` is `undefined` when they were not
+ * read (unchanged or unreadable), so the note keeps what it has; `stamp` is the
+ * summary's when `urls` were read.
  */
 async function pullRequestsOf(
   auth: IntegrationAuth,
   issueId: string,
   developmentValue: unknown,
-): Promise<string[] | undefined> {
+  knownStamp: string | undefined,
+): Promise<{ urls?: string[]; stamp?: string }> {
   const base = siteBase(auth);
   try {
     let summary = developmentValue === undefined ? null : developmentFieldSummary(developmentValue);
@@ -599,27 +686,33 @@ async function pullRequestsOf(
       );
       summary = pullRequestSummaryOf(asObject(body?.summary)) ?? { count: 0, types: [] };
     }
-    if (summary.count === 0) return [];
-    const urls: string[] = [];
-    for (const type of summary.types.length > 0 ? summary.types : PULL_REQUEST_TYPES) {
-      const body = asObject(
-        await getJson(
+    if (summary.count === 0) return { urls: [] };
+    if (summary.stamp !== undefined && summary.stamp === knownStamp) {
+      return {};
+    }
+    const types = summary.types.length > 0 ? summary.types : PULL_REQUEST_TYPES;
+    const bodies = await Promise.all(
+      types.map((type) =>
+        getJson(
           "Jira",
           `${base}/rest/dev-status/latest/issue/detail?issueId=${encodeURIComponent(issueId)}` +
             `&applicationType=${encodeURIComponent(type)}&dataType=pullrequest`,
           headers(auth),
         ).catch(() => undefined),
-      );
-      for (const detail of asArray(body?.detail)) {
+      ),
+    );
+    const urls: string[] = [];
+    for (const body of bodies) {
+      for (const detail of asArray(asObject(body)?.detail)) {
         for (const raw of asArray(asObject(detail)?.pullRequests)) {
           const url = asText(asObject(raw)?.url);
           if (url && !urls.includes(url)) urls.push(url);
         }
       }
     }
-    return urls;
+    return { urls, stamp: summary.stamp };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
@@ -683,12 +776,15 @@ export const jiraTasks: TasksProvider = {
    * The epic's child issues (`GET /rest/api/3/search/jql`, `parent = <key>`, every page)
    * with their status, assignee, story points, «blocks» links, the description
    * rendered to HTML, read back as Markdown, and the work window read from the
-   * status history (`expand=changelog`).
+   * status history (`expand=changelog`; the histories it cuts short through the bulk
+   * changelog). The issues' own requests run `ISSUE_CONCURRENCY` at once; the pull
+   * requests of an issue whose summary stamp equals `knownPullRequests`' are not read.
    */
   async fetchTasks(
     auth: IntegrationAuth,
     key: string,
     changedWithinMinutes?: number,
+    knownPullRequests?: ReadonlyMap<string, string>,
   ): Promise<TrackerIssue[]> {
     const ref = key.trim();
     if (!ISSUE_REF.test(ref)) throw new Error(`Jira: «${ref}» — не ключ задачи`);
@@ -711,7 +807,7 @@ export const jiraTasks: TasksProvider = {
       jql += ` AND updated >= "-${Math.max(1, Math.ceil(changedWithinMinutes))}m"`;
     }
     jql += " ORDER BY created ASC";
-    const issues: TrackerIssue[] = [];
+    const raws: unknown[] = [];
     let token: string | undefined;
     for (let page = 0; page < 50; page++) {
       const url =
@@ -719,13 +815,21 @@ export const jiraTasks: TasksProvider = {
         `&fields=${encodeURIComponent(fields)}&expand=${encodeURIComponent("renderedFields,changelog")}&maxResults=${ISSUE_PAGE}` +
         (token ? `&nextPageToken=${encodeURIComponent(token)}` : "");
       const body = asObject(await getJson("Jira", url, headers(auth)));
-      for (const raw of asArray(body?.issues)) {
-        const issue = await issueWithWindow(auth, raw, base, known, categories);
-        if (issue) issues.push(issue);
-      }
+      raws.push(...asArray(body?.issues));
       token = asText(body?.nextPageToken);
       if (!token || body?.isLast === true) break;
     }
+    // The histories the search cut short, read in a few requests instead of one each.
+    const cut = raws.flatMap((raw) => {
+      const item = asObject(raw);
+      const id = asText(item?.id);
+      return id && changelogCut(item?.changelog) ? [id] : [];
+    });
+    const bulk = cut.length > 0 ? await bulkStatusHistories(auth, cut) : null;
+    const read = await mapLimit(raws, ISSUE_CONCURRENCY, (raw) =>
+      issueWithWindow(auth, raw, base, known, categories, bulk, knownPullRequests),
+    );
+    const issues = read.filter((issue): issue is TrackerIssue => issue !== null);
     return issues;
   },
 

@@ -2158,7 +2158,6 @@
   cursor: copy;
 }
 
-
 /*
  * Заголовок группы (режим «По критичности»): одна ячейка на обе колонки грида секции,
  * ростом в строку (`align-self: start` — иначе он растянулся бы на всю секцию).
@@ -5203,6 +5202,10 @@
   color: var(--text-muted);
 }
 
+.axonite-projects-plan-stream-facts > span {
+  white-space: nowrap;
+}
+
 .axonite-projects-plan-stream-who {
   font-size: var(--font-ui-smaller);
   color: var(--text-faint);
@@ -5263,10 +5266,16 @@
 }
 
 .axonite-projects-plan-group-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: var(--font-semibold);
 }
 
 .axonite-projects-plan-group-amount {
+  flex: 0 0 auto;
+  white-space: nowrap;
   margin-left: auto;
   font-size: var(--font-ui-small);
   color: var(--text-muted);
@@ -5293,6 +5302,7 @@
 
 .axonite-projects-plan-task-status {
   display: inline-flex;
+  flex: 0 0 auto;
 }
 
 .axonite-projects-plan-task-status .svg-icon {
@@ -5301,6 +5311,8 @@
 }
 
 .axonite-projects-plan-task-key {
+  flex: 0 0 auto;
+  white-space: nowrap;
   color: var(--text-muted);
   font-family: var(--font-monospace);
   font-size: var(--font-ui-smaller);
@@ -5325,6 +5337,7 @@
 
 .axonite-projects-plan-tag {
   flex: 0 0 auto;
+  white-space: nowrap;
   padding: 0 var(--size-4-1);
   border-radius: var(--radius-s);
   background: var(--background-modifier-hover);
@@ -5339,6 +5352,7 @@
 
 .axonite-projects-plan-task-warn {
   display: inline-flex;
+  flex: 0 0 auto;
   color: var(--color-orange);
 }
 
@@ -5443,6 +5457,8 @@
 }
 
 .axonite-projects-plan-person-amount {
+  flex: 0 0 auto;
+  white-space: nowrap;
   margin-left: auto;
   font-size: var(--font-ui-small);
   font-variant-numeric: tabular-nums;
@@ -5455,4 +5471,187 @@
 
 .axonite-projects-capacity-plan {
   margin-left: auto;
+}
+
+/* ---------- Граф задач стрима (TaskGraph) ---------- */
+
+.axonite-projects-graph {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.axonite-projects-graph-board {
+  position: relative;
+}
+
+.axonite-projects-graph-links {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.axonite-projects-graph-links marker path {
+  fill: context-stroke;
+}
+
+.axonite-projects-graph-link {
+  fill: none;
+  stroke: var(--text-faint);
+  stroke-width: 1.5px;
+  stroke-linecap: round;
+}
+
+.axonite-projects-graph-link.is-done {
+  stroke-dasharray: 3 3;
+}
+
+.axonite-projects-graph-link.is-marked {
+  stroke: var(--color-orange);
+}
+
+.axonite-projects-graph-link.is-violated {
+  stroke: var(--color-red);
+}
+
+.axonite-projects-graph-link.is-highlighted {
+  stroke: var(--interactive-accent);
+  stroke-width: 2px;
+}
+
+.axonite-projects-graph-card {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 8px 4px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-left: 3px solid var(--axonite-task-status-color, var(--text-faint));
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+}
+
+.axonite-projects-graph-card.is-conflict {
+  border-left-color: var(--color-red);
+}
+
+.axonite-projects-graph-card-top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.axonite-projects-graph-card-status {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.axonite-projects-graph-card-status .svg-icon,
+.axonite-projects-graph-card-marks .svg-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.axonite-projects-graph-card-key {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.axonite-projects-graph-card-marks {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  min-width: 0;
+}
+
+.axonite-projects-graph-card-estimate {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-graph-card-estimate.is-missing {
+  color: var(--text-faint);
+  font-weight: normal;
+}
+
+.axonite-projects-graph-card-title {
+  font-size: var(--font-ui-small);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.axonite-projects-graph-card-assignee {
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- Связи в планировании спринта ---------- */
+
+.axonite-projects-plan-graphs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-3);
+  padding: var(--size-4-3);
+  min-height: 200px;
+}
+
+.axonite-projects-plan-hint.is-legend {
+  padding: 0;
+  font-size: var(--font-ui-small);
+}
+
+.axonite-projects-plan-graph {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  padding: var(--size-2-2) var(--size-4-2);
+}
+
+.axonite-projects-plan-graph .axonite-projects-plan-stream-title {
+  flex: 0 1 auto;
+}
+
+.axonite-projects-graph-card.is-taken {
+  border-color: var(--interactive-accent);
+  border-left-color: var(--axonite-task-status-color, var(--interactive-accent));
+  box-shadow: 0 0 0 1px var(--interactive-accent);
+  cursor: grab;
+}
+
+.axonite-projects-graph-card.is-outside {
+  opacity: 0.55;
+  cursor: grab;
+}
+
+.axonite-projects-graph-card.is-outside:hover {
+  opacity: 1;
+}
+
+.axonite-projects-graph-card.is-dragging {
+  opacity: 0.3;
+}
+
+.axonite-projects-graph-card .axonite-projects-plan-tag {
+  max-width: 70px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.axonite-projects-plan-graph-action {
+  padding: 0;
+  width: 16px;
+  height: 16px;
 }

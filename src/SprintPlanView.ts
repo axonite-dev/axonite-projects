@@ -45,13 +45,14 @@ import {
 } from "@/sprintPlan";
 import { formatSpan, workdaysPhrase } from "@/SprintCapacityModal";
 import { openStreamTasksTab } from "@/StreamTasksView";
+import { renderTaskGraph, taskGraphMarks } from "@/TaskGraph";
 
 /** View type of the sprint plan screen — also the `data-type` its leaf carries. */
 export const SPRINT_PLAN_VIEW_TYPE = "axonite-sprint-plan";
 export const SPRINT_PLAN_ICON = "clipboard-list";
 
-/** How the sprint's composition is grouped. */
-type Grouping = "streams" | "persons";
+/** How the sprint's composition is grouped: lists by stream or person, or each stream's graph. */
+type Grouping = "streams" | "persons" | "graph";
 
 interface SprintPlanViewState {
   sprint: string;
@@ -64,7 +65,8 @@ function readSprint(state: unknown): string {
 }
 
 function readGrouping(state: unknown): Grouping {
-  return (state as { by?: unknown } | null)?.by === "persons" ? "persons" : "streams";
+  const by = (state as { by?: unknown } | null)?.by;
+  return by === "persons" || by === "graph" ? by : "streams";
 }
 
 /** Everything one render draws. */
@@ -356,12 +358,14 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
         cls: "axonite-projects-plan-empty",
         text: "В проекте нет стримов с задачами.",
       });
+    } else if (this.grouping === "graph") {
+      this.renderGraphs(body, loaded);
     } else {
       const columns = body.createDiv({ cls: "axonite-projects-plan-columns" });
       this.renderStreams(columns.createDiv({ cls: "axonite-projects-plan-needs" }), loaded);
       this.renderComposition(columns.createDiv({ cls: "axonite-projects-plan-sprint" }), loaded);
     }
-    if (this.grouping === "streams") this.renderPeople(root, loaded);
+    if (this.grouping !== "persons") this.renderPeople(root, loaded);
     body.scrollTop = scroll;
     this.focusDraft();
   }
@@ -455,6 +459,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     };
     option("streams", "По стримам");
     option("persons", "По людям");
+    option("graph", "Связи");
   }
 
   /** A bar of `value` against `limit` (none — a bar of its own scale); red past the limit. */
@@ -665,43 +670,9 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     });
     row.addEventListener("dragend", () => row.removeClass("is-dragging"));
     row.addEventListener("dblclick", () => this.openNote(task.path));
-    row.addEventListener("contextmenu", (event) => {
-      const menu = new Menu();
-      menu.addItem((menuItem) =>
-        menuItem
-          .setTitle("Открыть заметку")
-          .setIcon("file-text")
-          .onClick(() => this.openNote(task.path)),
-      );
-      if (task.trackerUrl) {
-        menu.addItem((menuItem) =>
-          menuItem
-            .setTitle("Открыть в Jira")
-            .setIcon("external-link")
-            .onClick(() => window.open(task.trackerUrl, "_blank")),
-        );
-      }
-      menu.addItem((menuItem) =>
-        inSprint
-          ? menuItem
-              .setTitle("Убрать из спринта")
-              .setIcon("x")
-              .onClick(() => void this.takeOut(item, loaded.sprint))
-          : menuItem
-              .setTitle(`Взять в ${loaded.sprint.title}`)
-              .setIcon("arrow-right")
-              .onClick(() => void this.takeIn(item, loaded.sprint)),
-      );
-      if (item.place.local) {
-        menu.addItem((menuItem) =>
-          menuItem
-            .setTitle(task.trackerSprint ? "Вернуть спринт из Jira" : "Сбросить план")
-            .setIcon("rotate-ccw")
-            .onClick(() => void this.plugin.repository.setTaskPlanSprint(task.path, null)),
-        );
-      }
-      menu.showAtMouseEvent(event);
-    });
+    row.addEventListener("contextmenu", (event) =>
+      this.openTaskMenu(event, item, loaded, inSprint),
+    );
 
     const status = row.createSpan({ cls: "axonite-projects-plan-task-status" });
     setIcon(status, TASK_STATUS_ICONS[task.status]);
@@ -725,6 +696,11 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
         `В Jira: ${task.trackerSprint?.name ?? "—"}. План в трекер не отправляется.`,
       );
     }
+    if (item.waitsFor.length > 0) {
+      const warn = row.createSpan({ cls: "axonite-projects-plan-task-warn" });
+      setIcon(warn, "hourglass");
+      setTooltip(warn, this.waitsText(item));
+    }
     if (item.offPerformer) {
       const warn = row.createSpan({ cls: "axonite-projects-plan-task-warn" });
       setIcon(warn, "triangle-alert");
@@ -733,6 +709,46 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     this.estimateCell(row, item);
     this.assigneeCell(row, item, loaded);
     return row;
+  }
+
+  /** A task's context menu: its note, its Jira page, in / out of the sprint, the plan's reset. */
+  private openTaskMenu(event: MouseEvent, item: PlanTask, loaded: Loaded, inSprint: boolean): void {
+    const { task } = item;
+    const menu = new Menu();
+    menu.addItem((menuItem) =>
+      menuItem
+        .setTitle("Открыть заметку")
+        .setIcon("file-text")
+        .onClick(() => this.openNote(task.path)),
+    );
+    if (task.trackerUrl) {
+      menu.addItem((menuItem) =>
+        menuItem
+          .setTitle("Открыть в Jira")
+          .setIcon("external-link")
+          .onClick(() => window.open(task.trackerUrl, "_blank")),
+      );
+    }
+    menu.addItem((menuItem) =>
+      inSprint
+        ? menuItem
+            .setTitle("Убрать из спринта")
+            .setIcon("x")
+            .onClick(() => void this.takeOut(item, loaded.sprint))
+        : menuItem
+            .setTitle(`Взять в ${loaded.sprint.title}`)
+            .setIcon("arrow-right")
+            .onClick(() => void this.takeIn(item, loaded.sprint)),
+    );
+    if (item.place.local) {
+      menu.addItem((menuItem) =>
+        menuItem
+          .setTitle(task.trackerSprint ? "Вернуть спринт из Jira" : "Сбросить план")
+          .setIcon("rotate-ccw")
+          .onClick(() => void this.plugin.repository.setTaskPlanSprint(task.path, null)),
+      );
+    }
+    menu.showAtMouseEvent(event);
   }
 
   private estimateCell(row: HTMLElement, item: PlanTask): void {
@@ -854,6 +870,128 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       );
     }
     menu.showAtMouseEvent(event);
+  }
+
+  // --- Graphs: each stream's tasks with their links ------------------------------------
+
+  /**
+   * Each stream's open tasks and the sprint's ones as a graph (`renderTaskGraph`), laid
+   * out as on the stream's tasks screen: the sprint's tasks stand out, the rest are
+   * faded; «+» / «×» on a card takes it in or out, a card drags onto a person.
+   */
+  private renderGraphs(parent: HTMLElement, loaded: Loaded): void {
+    const list = parent.createDiv({ cls: "axonite-projects-plan-graphs" });
+    const legend = list.createDiv({ cls: "axonite-projects-plan-hint is-legend" });
+    legend.setText(
+      `Выделены задачи ${loaded.sprint.title}; бледные — открытые задачи вне спринта. «+» берёт задачу в спринт, ⏳ — ждёт задачу вне спринта.`,
+    );
+    this.dropZone(list, (item) => this.takeIn(item, loaded.sprint));
+    for (const line of loaded.plan.streams) {
+      const items = [...line.tasks, ...line.backlog];
+      if (items.length === 0) continue;
+      this.renderStreamGraph(list, line, items, loaded);
+    }
+  }
+
+  private renderStreamGraph(
+    parent: HTMLElement,
+    line: PlanStream,
+    items: PlanTask[],
+    loaded: Loaded,
+  ): void {
+    const { stream, need } = line;
+    const section = parent.createDiv({ cls: "axonite-projects-plan-graph" });
+    const head = section.createDiv({ cls: "axonite-projects-plan-group-head" });
+    const title = head.createSpan({
+      cls: "axonite-projects-plan-group-title axonite-projects-plan-stream-title",
+      text: stream.title,
+    });
+    setTooltip(title, "Открыть задачи стрима");
+    title.addEventListener("click", () => void openStreamTasksTab(this.app.workspace, stream.path));
+    const amount = head.createSpan({
+      cls: "axonite-projects-plan-group-amount",
+      text: `${tasksWord(line.tasks.length)} в спринте · ${sp(line.taken)}${need.need !== undefined ? ` / нужно ${sp(need.need)}` : ""} SP${stream.end ? ` · срок ${shortDate(stream.end)}` : ""}`,
+    });
+    amount.toggleClass("is-short", need.need !== undefined && line.taken + 0.5 < need.need);
+
+    const inSprint = new Set(line.tasks.map((item) => item.task.path));
+    const byPath = new Map(items.map((item) => [item.task.path, item]));
+    const waiting = new Set(
+      line.tasks.flatMap((item) => item.waitsFor.map((pred) => `${pred.path}\n${item.task.path}`)),
+    );
+    renderTaskGraph(
+      section,
+      items.map((item) => item.task),
+      {
+        positions: new Map(Object.entries(this.plugin.taskPositions(stream.path))),
+        personName: (path) => this.personName(loaded, path),
+        markLink: (link) => waiting.has(`${link.from}\n${link.to}`),
+        decorate: (card, task) => {
+          const item = byPath.get(task.path);
+          if (!item) return;
+          this.decorateGraphCard(card, item, inSprint.has(task.path), loaded);
+        },
+      },
+    );
+  }
+
+  private decorateGraphCard(
+    card: HTMLElement,
+    item: PlanTask,
+    inSprint: boolean,
+    loaded: Loaded,
+  ): void {
+    const { task } = item;
+    card.addClass(inSprint ? "is-taken" : "is-outside");
+    card.draggable = true;
+    card.addEventListener("dragstart", (event) => {
+      event.dataTransfer?.setData(DRAG_TYPE, task.path);
+      if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+      card.addClass("is-dragging");
+    });
+    card.addEventListener("dragend", () => card.removeClass("is-dragging"));
+    card.addEventListener("dblclick", () => this.openNote(task.path));
+    card.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      this.openTaskMenu(event, item, loaded, inSprint);
+    });
+    const marks = taskGraphMarks(card);
+    if (item.waitsFor.length > 0) {
+      const warn = marks.createSpan({ cls: "axonite-projects-plan-task-warn" });
+      setIcon(warn, "hourglass");
+      setTooltip(warn, this.waitsText(item));
+    }
+    if (item.place.diverges) {
+      const mark = marks.createSpan({
+        cls: "axonite-projects-plan-tag is-diverged",
+        text: "≠ Jira",
+      });
+      setTooltip(
+        mark,
+        `В Jira: ${task.trackerSprint?.name ?? "—"}. План в трекер не отправляется.`,
+      );
+    }
+    if (!inSprint && item.place.name) {
+      const tag = marks.createSpan({ cls: "axonite-projects-plan-tag", text: item.place.name });
+      setTooltip(tag, item.place.local ? "Запланирована в этот спринт" : "Спринт в Jira");
+    }
+    const action = marks.createSpan({ cls: "clickable-icon axonite-projects-plan-graph-action" });
+    setIcon(action, inSprint ? "x" : "plus");
+    setTooltip(action, inSprint ? "Убрать из спринта" : `Взять в ${loaded.sprint.title}`);
+    action.addEventListener("click", (event) => {
+      event.stopPropagation();
+      void (inSprint ? this.takeOut(item, loaded.sprint) : this.takeIn(item, loaded.sprint));
+    });
+  }
+
+  /** «Ждёт задачи вне спринта: …» for a task's {@link PlanTask.waitsFor}. */
+  private waitsText(item: PlanTask): string {
+    return [
+      "Ждёт задачи вне спринта:",
+      ...item.waitsFor.map(
+        (pred) => `${pred.trackerKey ? `${pred.trackerKey} ` : ""}${pred.title}`,
+      ),
+    ].join("\n");
   }
 
   // --- Sketching a task ----------------------------------------------------------------

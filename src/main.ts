@@ -1,4 +1,5 @@
 import { App, debounce, Editor, MarkdownView, Menu, Notice, Plugin, TFile } from "obsidian";
+import { asObject, mapLimit } from "@/apiJson";
 import { formatDateTime } from "@/datetime";
 import {
   AxoniteProjectsSettings,
@@ -163,6 +164,11 @@ interface PersistedData {
   taskFilter?: TaskFilter;
   /** The shared fields of each linked task at its last pull (`trackerTasks.ts`), by `tracker:id`. */
   trackerBases?: Record<string, TrackerBase>;
+  /**
+   * The tracker's summary stamp of each linked task's pull requests as last read, by
+   * `tracker:id` — an unchanged stamp spares reading them again.
+   */
+  trackerPrStamps?: Record<string, string>;
 }
 
 /** Each integration's stored settings over its defaults, so a new integration starts unset. */
@@ -205,6 +211,12 @@ function sanitizeOpenProjectTabs(raw: unknown): string[] {
 
 /** Ribbon tooltip and header of the projects menu. */
 const PROJECTS_MENU_TITLE = "Проекты";
+
+/** How often the streams' tasks are pulled from Jira in the background, minutes. */
+const TRACKER_TASKS_SYNC_MINUTES = 15;
+
+/** How many epics a pull of the streams' tasks reads from Jira at once. */
+const STREAM_PULL_CONCURRENCY = 3;
 
 export default class AxoniteProjectsPlugin extends Plugin {
   settings: AxoniteProjectsSettings = { ...DEFAULT_SETTINGS };
@@ -251,6 +263,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
   private taskFilter: TaskFilter = cloneTaskFilter(DEFAULT_TASK_FILTER);
   /** The shared fields of the linked tasks at their last pull (see `trackerTasks.ts`). */
   private trackerBases: Record<string, TrackerBase> = {};
+  /** The pull requests' stamps of the linked tasks at their last read (see `PersistedData`). */
+  private trackerPrStamps: Record<string, string> = {};
   /** Serializes the pulls of the streams' tasks from Jira. */
   private trackerTasksQueue: Promise<void> = Promise.resolve();
   /**
@@ -260,9 +274,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
   readonly trackerTasksState = new Map<string, { at: Date; error?: string }>();
   /** Streams whose pull is queued or running — their tasks screens show a spinner. */
   readonly trackerTasksRunning = new Set<string>();
-  /** When each stream's last good pull started (ms): the cursor of the next, incremental one. */
-  private readonly trackerCursors = new Map<string, number>();
-  /** Emails searched for in Jira this session without exactly one match — not asked again hourly. */
+  /** Emails searched for in Jira this session without exactly one match — not asked again on each pull. */
   private readonly jiraEmailMisses = new Set<string>();
   /** Streams just linked to an epic: pulled once their note's new frontmatter is indexed. */
   private readonly pendingTrackerPulls = new Set<string>();
@@ -401,8 +413,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
     this.app.workspace.onLayoutReady(() => void this.syncVelocity());
     this.registerInterval(window.setInterval(() => void this.syncVelocity(), 60 * 60 * 1000));
 
-    // Tasks of the streams linked to a Jira epic: a full pull at start-up, an
-    // incremental one hourly, and a stream's own right after it is linked.
+    // Tasks of the streams linked to a Jira epic: a full pull at start-up, every
+    // `TRACKER_TASKS_SYNC_MINUTES`, and a stream's own right after it is linked.
     this.addCommand({
       id: "sync-stream-tasks",
       name: "Обновить задачи стримов из Jira",
@@ -414,7 +426,9 @@ export default class AxoniteProjectsPlugin extends Plugin {
       callback: () => void this.matchPersonsWithJira(true),
     });
     this.app.workspace.onLayoutReady(() => void this.syncStreamTasks());
-    this.registerInterval(window.setInterval(() => void this.syncStreamTasks(), 60 * 60 * 1000));
+    this.registerInterval(
+      window.setInterval(() => void this.syncStreamTasks(), TRACKER_TASKS_SYNC_MINUTES * 60 * 1000),
+    );
     this.registerEvent(
       this.app.metadataCache.on("changed", (file, _data, cache) => {
         if (!this.pendingTrackerPulls.has(file.path)) return;
@@ -730,6 +744,11 @@ export default class AxoniteProjectsPlugin extends Plugin {
       this.taskSlots = sanitizeTaskSlots(data.taskSlots);
       this.taskFilter = sanitizeTaskFilter(data.taskFilter);
       this.trackerBases = sanitizeTrackerBases(data.trackerBases);
+      this.trackerPrStamps = Object.fromEntries(
+        Object.entries(asObject(data.trackerPrStamps) ?? {}).filter(
+          (entry): entry is [string, string] => typeof entry[1] === "string",
+        ),
+      );
       // Sanitizing drops fields the current schema no longer has (`sortBy`/`sortDir`
       // of the removed date column, say). Rewrite the file when that actually changed
       // something, so stale keys go away instead of lingering until the next toolbar
@@ -765,6 +784,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       taskSlots: this.taskSlots,
       taskFilter: this.taskFilter,
       trackerBases: this.trackerBases,
+      trackerPrStamps: this.trackerPrStamps,
     };
     await this.saveData(data);
   }
@@ -795,6 +815,11 @@ export default class AxoniteProjectsPlugin extends Plugin {
         this.persistStreamViews();
       },
     };
+  }
+
+  /** The positions stored for a stream's tasks on its tasks screen (task path → position). */
+  taskPositions(stream: string): Record<string, TaskPosition> {
+    return this.taskSlotStore.load(stream);
   }
 
   /** Backs the tasks screens' {@link TaskSlotStore} with the `data.json` map. */
@@ -1498,7 +1523,6 @@ export default class AxoniteProjectsPlugin extends Plugin {
         .setIcon("unlink")
         .onClick(async () => {
           await this.repository.setStreamTrackerParent(streamPath, TRACKER_JIRA, null);
-          this.trackerCursors.delete(streamPath);
           this.trackerTasksState.delete(streamPath);
         }),
     );
@@ -1518,7 +1542,6 @@ export default class AxoniteProjectsPlugin extends Plugin {
       void (async () => {
         const file = this.app.vault.getAbstractFileByPath(streamPath);
         const fm = file instanceof TFile ? this.app.metadataCache.getFileCache(file) : null;
-        this.trackerCursors.delete(streamPath);
         this.trackerTasksState.delete(streamPath);
         if (fm?.frontmatter?.tracker_parent === epic.key) {
           await this.syncStreamTasks(false, streamPath);
@@ -1546,12 +1569,11 @@ export default class AxoniteProjectsPlugin extends Plugin {
    * `tracker_id`) get the tracker's fields — see `planTaskPull` for which. The
    * assignees are found among the project's persons by `jira_account` (after a lazy
    * search by email, a name match, or a person made from Jira — `resolveJiraAssignees`).
-   * A background run after the first one reads only what changed since the stream's
-   * last pull; a run asked for (`notify`, `onlyStream`) reads the whole epic. A
-   * stream's failure is kept in {@link trackerTasksState}; nothing is deleted.
+   * Every run reads the whole epic — cheap, since unchanged pull requests are not read
+   * again — so pull requests added in Jira, which leave an issue's `updated` as it was,
+   * are not missed. A stream's failure is kept in {@link trackerTasksState}; nothing is deleted.
    */
   syncStreamTasks(notify = false, onlyStream?: string): Promise<void> {
-    const full = notify || onlyStream !== undefined;
     if (onlyStream !== undefined) {
       this.trackerTasksRunning.add(onlyStream);
       this.refreshViews();
@@ -1595,19 +1617,22 @@ export default class AxoniteProjectsPlugin extends Plugin {
             );
             continue;
           }
-          const pulled: { stream: Stream; issues: TrackerIssue[]; startedAt: number }[] = [];
-          for (const stream of linked) {
-            const startedAt = Date.now();
-            const cursor = full ? undefined : this.trackerCursors.get(stream.path);
-            // A margin over the time since the last pull: clocks and indexing lag.
-            const within = cursor === undefined ? undefined : (startedAt - cursor) / 60000 + 15;
+          // A few epics at once: each one's requests are mostly waiting for Jira.
+          const fetched = await mapLimit(linked, STREAM_PULL_CONCURRENCY, async (stream) => {
             try {
-              const issues = await provider.fetchTasks(auth, stream.trackerParent ?? "", within);
-              pulled.push({ stream, issues, startedAt });
+              const issues = await provider.fetchTasks(
+                auth,
+                stream.trackerParent ?? "",
+                undefined,
+                this.knownPullRequests(project, stream),
+              );
+              return { stream, issues };
             } catch (error) {
               fail(stream, error);
+              return null;
             }
-          }
+          });
+          const pulled = fetched.filter((item) => item !== null);
           if (pulled.length === 0) continue;
           let assignees: Map<string, string>;
           try {
@@ -1621,10 +1646,9 @@ export default class AxoniteProjectsPlugin extends Plugin {
             pulled.forEach((item) => fail(item.stream, error));
             continue;
           }
-          for (const { stream, issues, startedAt } of pulled) {
+          for (const { stream, issues } of pulled) {
             try {
               written += await this.applyStreamPull(project, stream, issues, assignees);
-              this.trackerCursors.set(stream.path, startedAt);
               this.trackerTasksState.set(stream.path, { at: new Date() });
             } catch (error) {
               fail(stream, error);
@@ -1653,6 +1677,21 @@ export default class AxoniteProjectsPlugin extends Plugin {
       }
     });
     return this.trackerTasksQueue;
+  }
+
+  /**
+   * Tracker id → the stamp of the pull requests the stream's task notes hold, for the
+   * tasks that still exist — so a pull asks Jira only for the ones that changed.
+   */
+  private knownPullRequests(project: Project, stream: Stream): Map<string, string> {
+    const known = new Map<string, string>();
+    const personPaths = new Set(project.persons.map((person) => person.path));
+    for (const task of this.repository.listStreamTasks(stream.path, personPaths)) {
+      if (!isTrackerTask(task)) continue;
+      const stamp = this.trackerPrStamps[baseKey(TRACKER_JIRA, task.trackerId as string)];
+      if (stamp !== undefined) known.set(task.trackerId as string, stamp);
+    }
+    return known;
   }
 
   /**
@@ -1877,6 +1916,9 @@ export default class AxoniteProjectsPlugin extends Plugin {
         }
       }
       this.trackerBases[baseKey(TRACKER_JIRA, issue.id)] = plan.base;
+      if (issue.pullRequestsStamp !== undefined) {
+        this.trackerPrStamps[baseKey(TRACKER_JIRA, issue.id)] = issue.pullRequestsStamp;
+      }
       if (touched) written++;
     }
     return written;

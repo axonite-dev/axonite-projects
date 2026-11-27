@@ -20,11 +20,28 @@ import type { Sprint } from "@/teams";
  * the stream is short when it needs more than they can take.
  */
 
-/** `true` when the tracker's sprint `sprint` is the one the sprint note `note` stands for. */
+/** The day after `iso` (`YYYY-MM-DD`). */
+function dayAfter(iso: string): string {
+  const date = new Date(`${iso}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString().slice(0, 10);
+}
+
+const sprintName = (name: string): string => name.trim().replace(/\s+/g, " ").toLowerCase();
+
+/**
+ * `true` when the tracker's sprint `sprint` is the one the sprint note `note` stands
+ * for: by `jira_sprint` when the note names one; else by name (a cadence's note of a
+ * future sprint, which in Jira has no dates yet), else by dates — the tracker's end
+ * may run into the next sprint's first day, as the velocity sync cuts it back.
+ */
 export function trackerSprintIs(sprint: TaskSprint | undefined, note: Sprint): boolean {
   if (!sprint) return false;
   if (note.jiraSprint) return sprint.id === note.jiraSprint;
-  return sprint.start !== undefined && sprint.start === note.start && sprint.end === note.end;
+  if (sprint.name && sprintName(sprint.name) === sprintName(note.title)) return true;
+  if (sprint.start === undefined || sprint.start !== note.start) return false;
+  if (sprint.end === note.end) return true;
+  return sprint.end !== undefined && note.end !== undefined && sprint.end === dayAfter(note.end);
 }
 
 /** Where a task stands: the sprint note (if any), the sprint's name, and how it got there. */
@@ -173,6 +190,11 @@ export interface PlanTask {
   place: TaskPlace;
   /** Assigned to somebody outside the stream's `performers`. */
   offPerformer: boolean;
+  /**
+   * For a task in the sprint: its open predecessors standing outside it — the sprint
+   * takes a task whose wait is not taken with it. Empty elsewhere.
+   */
+  waitsFor: StreamTask[];
 }
 
 /** A stream's line of the plan. */
@@ -262,9 +284,23 @@ export function buildSprintPlan(
         task.assigneePath !== null &&
         stream.performerPaths.length > 0 &&
         !stream.performerPaths.includes(task.assigneePath);
-      const item: PlanTask = { task, stream, place: placeOf(task, sprints), offPerformer };
+      const item: PlanTask = {
+        task,
+        stream,
+        place: placeOf(task, sprints),
+        offPerformer,
+        waitsFor: [],
+      };
       if (item.place.path === sprint.path) inSprint.push(item);
       else if (isOpenTask(task)) backlog.push(item);
+    }
+    const outside = new Map(backlog.map((item) => [item.task.path, item.task]));
+    for (const item of inSprint) {
+      if (!isOpenTask(item.task)) continue;
+      item.waitsFor = item.task.dependsOnPaths.flatMap((path) => {
+        const pred = outside.get(path);
+        return pred ? [pred] : [];
+      });
     }
     const waiting = (item: PlanTask): number =>
       item.place.name === undefined || (item.place.end !== undefined && item.place.end < today)

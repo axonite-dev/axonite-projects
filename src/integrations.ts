@@ -189,8 +189,13 @@ export interface TrackerIssue {
   started?: number;
   /** When work ended (epoch ms): the last move into a «done» status; absent while it is not done. */
   finished?: number;
-  /** Links to the issue's pull requests; absent when they could not be read. */
+  /** Links to the issue's pull requests; absent when they were not read (unchanged or unreadable). */
   pullRequests?: string[];
+  /**
+   * What the tracker's summary said of the pull requests when `pullRequests` were read —
+   * given back as `knownPullRequests` next time, it spares reading them again unchanged.
+   */
+  pullRequestsStamp?: string;
   /**
    * The issue's sprint — the open one it is in, else the last closed one; `null` when it
    * is in none, absent when the tracker has no sprints field.
@@ -204,12 +209,14 @@ export interface TasksProvider {
   searchContainers(auth: IntegrationAuth, query: string): Promise<TrackerContainer[]>;
   /**
    * The issues of the container `key`; with `changedWithinMinutes`, only those changed
-   * within that many minutes (an incremental pull).
+   * within that many minutes (an incremental pull). `knownPullRequests` — issue id →
+   * the `pullRequestsStamp` the local notes' pull requests were read at.
    */
   fetchTasks(
     auth: IntegrationAuth,
     key: string,
     changedWithinMinutes?: number,
+    knownPullRequests?: ReadonlyMap<string, string>,
   ): Promise<TrackerIssue[]>;
   /** Every status of the tracker's project `projectKey` (over all its issue types). */
   projectStatuses(auth: IntegrationAuth, projectKey: string): Promise<TrackerStatus[]>;
