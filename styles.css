@@ -4043,8 +4043,162 @@
 }
 
 .axonite-projects-tasks-sprints.is-filtered,
-.axonite-projects-tasks-burndown.is-filtered {
+.axonite-projects-tasks-burndown.is-filtered,
+.axonite-projects-tasks-eagle.is-filtered {
   color: var(--text-accent);
+}
+
+/* Обзор (eagle eye) экрана задач: проекция по спринтам без деталей — задача квадрат
+   цвета своего статуса, связи стрелками, за ними полосы спринтов с шапками. Всё
+   вписано в экран одним масштабом (код меряет блок и рисует заново), без прокрутки. */
+.axonite-projects-overview {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background-color: var(--background-primary);
+}
+
+.axonite-projects-overview-canvas {
+  position: relative;
+  margin-right: auto;
+  margin-left: auto;
+}
+
+.axonite-projects-overview-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+}
+
+.axonite-projects-overview-band.is-odd {
+  background: var(--background-secondary-alt);
+}
+
+.axonite-projects-overview-band.is-current {
+  background: color-mix(in srgb, var(--interactive-accent) 10%, var(--background-primary));
+}
+
+.axonite-projects-overview-head {
+  box-sizing: border-box;
+  height: var(--axonite-overview-head);
+  padding: var(--size-4-1) var(--size-4-2);
+  border-bottom: 1px solid var(--background-modifier-border);
+  font-size: var(--font-ui-smaller);
+  line-height: var(--line-height-tight);
+  white-space: nowrap;
+}
+
+.axonite-projects-overview-head > div {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.axonite-projects-overview-head-name {
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-overview-head-dates {
+  color: var(--text-muted);
+}
+
+.axonite-projects-overview-band.is-current .axonite-projects-overview-head {
+  border-bottom-color: var(--interactive-accent);
+}
+
+.axonite-projects-overview-band.is-current .axonite-projects-overview-head-name {
+  color: var(--text-accent);
+}
+
+.axonite-projects-overview-band.is-past .axonite-projects-overview-head-name,
+.axonite-projects-overview-band.is-future .axonite-projects-overview-head-name {
+  color: var(--text-muted);
+}
+
+.axonite-projects-overview-field {
+  position: absolute;
+  top: var(--axonite-overview-head);
+  right: 0;
+  bottom: 0;
+  left: 0;
+}
+
+.axonite-projects-overview-links {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.axonite-projects-overview-links marker path {
+  fill: context-stroke;
+}
+
+.axonite-projects-overview-link {
+  fill: none;
+  stroke: var(--text-faint);
+  stroke-width: 1.25px;
+  stroke-linecap: round;
+}
+
+.axonite-projects-overview-link.is-done {
+  stroke-dasharray: 3 3;
+}
+
+.axonite-projects-overview-link.is-violated {
+  stroke: var(--color-red);
+}
+
+.axonite-projects-overview-link.is-highlighted {
+  stroke: var(--interactive-accent);
+  stroke-width: 2px;
+}
+
+/* Квадрат — карточка задачи без данных, в двух оттенках цвета статуса: рамка и полоса
+   слева насыщенные, заливка светлая (как у ручки карточки); те же рамки флагов,
+   затухание закрытых и подсветка связанных. */
+.axonite-projects-overview-task {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  border: 1px solid var(--axonite-task-status-color);
+  border-left: var(--axonite-overview-stripe, 3px) solid var(--axonite-task-status-color);
+  border-radius: 18%;
+  background-color: color-mix(
+    in srgb,
+    var(--axonite-task-status-color) 15%,
+    var(--background-primary)
+  );
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  cursor: pointer;
+}
+
+.axonite-projects-overview-task.is-attention {
+  border-color: var(--color-orange);
+  border-left-color: var(--axonite-task-status-color);
+}
+
+.axonite-projects-overview-task.is-blocked {
+  border-color: var(--color-red);
+  border-left-color: var(--axonite-task-status-color);
+}
+
+.axonite-projects-overview-task:is(.is-status-done, .is-status-canceled) {
+  opacity: 0.7;
+}
+
+.axonite-projects-overview-task:hover,
+.axonite-projects-overview-task.is-related {
+  border-color: var(--interactive-accent);
+  border-left-color: var(--axonite-task-status-color);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+.axonite-projects-overview-task.is-related {
+  background-color: color-mix(in srgb, var(--interactive-accent) 8%, var(--background-primary));
 }
 
 /* Burndown экрана задач: вместо доски — остаток SP по дням (факт, акцентом) против

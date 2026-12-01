@@ -21,6 +21,7 @@ import { autoLayoutPositions } from "@/taskLayout";
 import { ForecastBasisStore, renderBurndown } from "@/BurndownChart";
 import { burndownSprints } from "@/burndown";
 import { withPlannedSprints } from "@/sprintPlan";
+import { renderTaskOverview, sprintDates } from "@/TaskOverview";
 import { roundedPath, RouteEdge, RouteGrid, routeHops, routeLinks, RouteSpan } from "@/taskRoutes";
 import {
   formatEstimate,
@@ -81,6 +82,8 @@ interface StreamTasksViewState {
   sprints?: boolean;
   /** The burndown shown in place of the board; off when absent. */
   burndown?: boolean;
+  /** The eagle eye shown in place of the board (see {@link renderTaskOverview}); off when absent. */
+  eagle?: boolean;
   /** The burndown's ruler, SP per sprint; none when absent. */
   ruler?: number;
 }
@@ -106,16 +109,6 @@ function localDay(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-/** A sprint's dates for its head: «3.11 – 16.11»; empty without a start. */
-function sprintDates(start: string | undefined, end: string | undefined): string {
-  const short = (day: string): string => {
-    const [, month, date] = day.split("-");
-    return `${Number(date)}.${month}`;
-  };
-  if (start === undefined) return "";
-  return end === undefined ? `с ${short(start)}` : `${short(start)} – ${short(end)}`;
-}
-
 /** How many layout changes the undo history keeps. */
 const LAYOUT_HISTORY_MAX = 100;
 
@@ -137,6 +130,10 @@ function readRuler(raw: unknown): number | undefined {
 
 function readBurndown(raw: unknown): boolean {
   return Boolean(raw && typeof raw === "object" && (raw as StreamTasksViewState).burndown === true);
+}
+
+function readEagle(raw: unknown): boolean {
+  return Boolean(raw && typeof raw === "object" && (raw as StreamTasksViewState).eagle === true);
 }
 
 function readStream(raw: unknown): string {
@@ -330,7 +327,12 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
    * the sprints' projection, with which it does not combine.
    */
   private burndownMode = false;
-  /** Stops the burndown's chart from following its size; set while it is drawn. */
+  /**
+   * The eagle eye is shown in place of the board (see `renderTaskOverview`): the sprints'
+   * projection as coloured squares fitted to the screen. Read-only; excludes the other two.
+   */
+  private eagleMode = false;
+  /** Stops the burndown's chart (or the eagle eye) from following its size; set while it is drawn. */
   private disposeBurndown: (() => void) | null = null;
   /** The burndown's ruler (SP per sprint), kept in the leaf's state; dropped with another stream. */
   private ruler: number | undefined;
@@ -376,7 +378,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     });
     // Mod+Z / Mod+Shift+Z (Mod+Y) step through the layout's history.
     const step = (back: boolean) => (): boolean => {
-      if (this.inField() || this.sprintsMode || this.burndownMode) return true;
+      if (this.inField() || this.sprintsMode || this.burndownMode || this.eagleMode) return true;
       if (back) this.undo();
       else this.redo();
       return false;
@@ -385,7 +387,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.scope.register(["Mod", "Shift"], "z", step(false));
     this.scope.register(["Mod"], "y", step(false));
     this.scope.register(["Mod"], "a", () => {
-      if (this.inField() || this.burndownMode) return true;
+      if (this.inField() || this.burndownMode || this.eagleMode) return true;
       this.setSelection(new Set(this.visible.map((task) => task.path)));
       return false;
     });
@@ -433,6 +435,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       zoom: this.zoom,
       sprints: this.sprintsMode,
       burndown: this.burndownMode,
+      eagle: this.eagleMode,
       ...(this.ruler !== undefined ? { ruler: this.ruler } : {}),
     };
   }
@@ -443,11 +446,13 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.applyZoom();
     const burndown = readBurndown(state);
     this.ruler = readRuler(state);
-    const sprints = !burndown && readSprints(state);
+    const eagle = !burndown && readEagle(state);
+    const sprints = !burndown && !eagle && readSprints(state);
     if (
       stream !== this.streamPath ||
       sprints !== this.sprintsMode ||
-      burndown !== this.burndownMode
+      burndown !== this.burndownMode ||
+      eagle !== this.eagleMode
     ) {
       if (stream !== this.streamPath) {
         this.undoStack = [];
@@ -456,6 +461,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       this.streamPath = stream;
       this.sprintsMode = sprints;
       this.burndownMode = burndown;
+      this.eagleMode = eagle;
       this.edit = null;
       this.render();
     }
@@ -617,6 +623,16 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
             this.app.workspace.requestSaveLayout();
           },
         },
+      );
+      return;
+    }
+    if (this.eagleMode) {
+      const positions = new Map(Object.entries(this.slotStore.load(this.streamPath)));
+      this.disposeBurndown = renderTaskOverview(
+        root,
+        this.visible,
+        projectOnSprints(this.visible, placeTasks(this.visible, positions)),
+        { today: localDay(new Date()), open: (task) => this.openNote(task.path) },
       );
       return;
     }
@@ -829,7 +845,24 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         : "Burndown: остаток SP по дням против плановой прямой до срока стрима",
     );
     burndown.addEventListener("click", () => this.toggleBurndown());
+    const eagle = header.createEl("button", {
+      cls: "axonite-projects-tasks-eagle clickable-icon",
+    });
+    eagle.type = "button";
+    setIcon(eagle, "telescope");
+    if (this.eagleMode) eagle.addClass("is-filtered");
+    setTooltip(
+      eagle,
+      this.eagleMode
+        ? "Обзор · вернуться к доске"
+        : "Обзор: все задачи по спринтам цветными квадратами на одном экране",
+    );
+    eagle.addEventListener("click", () => this.toggleEagle());
     if (this.burndownMode) return;
+    if (this.eagleMode) {
+      this.filterButton.render(header);
+      return;
+    }
     if (!this.sprintsMode && this.visible.some((task) => task.trackerKey)) {
       const sort = header.createEl("button", {
         cls: "axonite-projects-tasks-sort clickable-icon",
@@ -878,6 +911,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   private toggleSprints(): void {
     this.sprintsMode = !this.sprintsMode;
     this.burndownMode = false;
+    this.eagleMode = false;
     this.edit = null;
     this.setSelection(new Set());
     this.render();
@@ -888,6 +922,18 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   private toggleBurndown(): void {
     this.burndownMode = !this.burndownMode;
     this.sprintsMode = false;
+    this.eagleMode = false;
+    this.edit = null;
+    this.setSelection(new Set());
+    this.render();
+    this.app.workspace.requestSaveLayout();
+  }
+
+  /** Turns the eagle eye on or off (the other views with it); kept in the leaf's state. */
+  private toggleEagle(): void {
+    this.eagleMode = !this.eagleMode;
+    this.sprintsMode = false;
+    this.burndownMode = false;
     this.edit = null;
     this.setSelection(new Set());
     this.render();
