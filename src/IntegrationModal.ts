@@ -235,6 +235,10 @@ export class IntegrationModal extends Modal {
 
   onClose(): void {
     this.contentEl.empty();
+    // A code host just set up: the tasks' reviews are read now, not at the next pull.
+    if (INTEGRATIONS[this.id].reviews && this.plugin.integrationAuth(this.id)) {
+      void this.plugin.syncStreamTasks();
+    }
     this.onDone?.();
   }
 
@@ -255,8 +259,8 @@ export class IntegrationModal extends Modal {
   /** Asks the service for what the integration provides, so a wrong key shows here. */
   private async check(): Promise<void> {
     const auth = this.plugin.integrationAuth(this.id);
-    const { duties, velocity } = INTEGRATIONS[this.id];
-    if (!auth || (!duties && !velocity)) return;
+    const { duties, velocity, reviews } = INTEGRATIONS[this.id];
+    if (!auth || (!duties && !velocity && !reviews)) return;
     this.checkButton?.setDisabled(true);
     this.setStatus("Проверяю…", false);
     try {
@@ -267,6 +271,9 @@ export class IntegrationModal extends Modal {
         const boards = await velocity.listBoards(auth);
         const scrum = boards.filter((board) => board.type === "scrum").length;
         this.setStatus(`Подключено. Досок: ${boards.length}, из них scrum: ${scrum}.`, false);
+      } else if (reviews) {
+        const login = await reviews.whoAmI(auth);
+        this.setStatus(`Подключено как ${login}.`, false);
       }
     } catch (error) {
       this.setStatus(error instanceof Error ? error.message : String(error), true);

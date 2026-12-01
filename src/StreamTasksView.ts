@@ -52,7 +52,11 @@ import {
   TaskFilter,
   TaskPosition,
   leadingPullRequest,
+  leadingReview,
   PullRequest,
+  PULL_REQUEST_REVIEW_COLORS,
+  PULL_REQUEST_REVIEW_ICONS,
+  pullRequestReviewText,
   pullRequestLabel,
   PULL_REQUEST_STATUS_COLORS,
   PULL_REQUEST_STATUS_ICONS,
@@ -1021,10 +1025,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     if (state.error) {
       sync.addClass("is-error");
       setIcon(sync, "triangle-alert");
-      setTooltip(
-        sync,
-        `Не удалось обновить из Jira (${time}): ${state.error}\nНажмите, чтобы повторить`,
-      );
+      setTooltip(sync, `Не удалось обновить (${time}): ${state.error}\nНажмите, чтобы повторить`);
     } else {
       setIcon(sync, "refresh-cw");
       setTooltip(sync, time ? `Обновлено из Jira в ${time} · обновить` : "Обновить из Jira");
@@ -1269,8 +1270,10 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
 
   /**
    * The pull requests' mark, in the colour of the leading one's state
-   * ({@link leadingPullRequest}): a click opens the menu of them — each with its state's
-   * icon, `repo #N` and the title cut short — and an item opens its page.
+   * ({@link leadingPullRequest}), followed by whose move the review is
+   * ({@link leadingReview}: an icon in its colour, the threads waiting for the author):
+   * a click opens the menu of them — each with its state's icon, `repo #N`, its review
+   * and the title cut short — and an item opens its page.
    */
   private renderPullRequests(top: HTMLElement, task: StreamTask): void {
     const prs = task.pullRequests;
@@ -1282,12 +1285,26 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     if (leading?.status) icon.style.color = PULL_REQUEST_STATUS_COLORS[leading.status];
     if (prs.length > 1)
       button.createSpan({ cls: "axonite-projects-task-prs-count", text: `${prs.length}` });
+    const review = leadingReview(prs);
+    if (review) {
+      const mark = button.createSpan({
+        cls: `axonite-projects-task-review is-${review.state}`,
+      });
+      mark.style.color = PULL_REQUEST_REVIEW_COLORS[review.state];
+      setIcon(
+        mark.createSpan({ cls: "axonite-projects-task-review-icon" }),
+        PULL_REQUEST_REVIEW_ICONS[review.state],
+      );
+      if (review.open) mark.createSpan({ text: `${review.open}` });
+    }
+    const now = Date.now();
     setTooltip(
       button,
       prs
         .map((pr) => {
           const state = pr.status ? ` — ${PULL_REQUEST_STATUS_LABELS[pr.status]}` : "";
-          return `${pullRequestLabel(pr.url)}${state}`;
+          const said = pr.review ? `\n    ${pullRequestReviewText(pr.review, now)}` : "";
+          return `${pullRequestLabel(pr.url)}${state}${said}`;
         })
         .join("\n"),
     );
@@ -1297,8 +1314,9 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       for (const pr of prs) {
         menu.addItem((item) => {
           const label = pullRequestLabel(pr.url);
+          const said = pr.review ? ` · ${pullRequestReviewText(pr.review, now)}` : "";
           item
-            .setTitle(pr.title ? `${label} · ${shortTitle(pr.title)}` : label)
+            .setTitle(`${label}${said}${pr.title ? ` · ${shortTitle(pr.title)}` : ""}`)
             .setIcon(pullRequestIcon(pr))
             .onClick(() => window.open(pr.url));
           if (pr.status) tintMenuIcon(item, PULL_REQUEST_STATUS_COLORS[pr.status]);

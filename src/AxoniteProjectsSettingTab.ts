@@ -288,12 +288,13 @@ export class AxoniteProjectsSettingTab extends PluginSettingTab {
   }
 
   /**
-   * «Интеграции»: every external service the plugin can talk to, with its logo and
-   * what it provides — the configured ones first (a green tick), then the rest, each
-   * group by title; the gear opens the service's screen (`IntegrationModal`).
+   * «Интеграции», one group like the MCP agents': every external service the plugin
+   * can talk to, with its logo and what it provides — the configured ones first (a
+   * green tick), then the rest, each part by title; the gear opens the service's
+   * screen (`IntegrationModal`).
    */
   private displayIntegrations(containerEl: HTMLElement): void {
-    new Setting(containerEl).setName("Интеграции").setHeading();
+    const add = settingGroup(containerEl, "Интеграции");
 
     const byTitle = (a: IntegrationDef, b: IntegrationDef): number =>
       a.title.localeCompare(b.title);
@@ -301,42 +302,33 @@ export class AxoniteProjectsSettingTab extends PluginSettingTab {
     const ready = defs.filter((def) => this.plugin.integrationAuth(def.id) !== null).sort(byTitle);
     const rest = defs.filter((def) => !ready.includes(def)).sort(byTitle);
 
-    this.displayIntegrationGroup(containerEl, "Настроены", ready, true);
-    this.displayIntegrationGroup(containerEl, "Не настроены", rest, false);
-  }
-
-  private displayIntegrationGroup(
-    containerEl: HTMLElement,
-    label: string,
-    defs: IntegrationDef[],
-    ready: boolean,
-  ): void {
-    if (defs.length === 0) return;
-    containerEl.createDiv({ cls: "axonite-projects-integration-group", text: label });
-
-    for (const def of defs) {
-      const setting = new Setting(containerEl).setClass("axonite-projects-integration");
-      setting.nameEl.append(renderIntegrationLogo(def.logo), def.title);
-      const desc = setting.descEl.createDiv({ cls: "axonite-projects-integration-capabilities" });
-      for (const capability of capabilitiesOf(def)) {
-        desc.createSpan({
-          cls: "axonite-projects-integration-capability",
-          text: CAPABILITY_LABELS[capability],
+    for (const def of [...ready, ...rest]) {
+      add((setting) => {
+        setting.setClass("axonite-projects-integration");
+        setting.nameEl.append(renderIntegrationLogo(def.logo), def.title);
+        const desc = setting.descEl.createDiv({
+          cls: "axonite-projects-integration-capabilities",
         });
-      }
-      if (ready) {
-        const tick = setting.controlEl.createSpan({ cls: "axonite-projects-integration-ready" });
-        setIcon(tick, "check");
-        setTooltip(tick, "Настроена");
-      }
-      setting.addExtraButton((button) =>
-        button
-          .setIcon("settings")
-          .setTooltip("Настроить")
-          .onClick(() =>
-            new IntegrationModal(this.app, this.plugin, def.id, () => this.display()).open(),
-          ),
-      );
+        for (const capability of capabilitiesOf(def)) {
+          desc.createSpan({
+            cls: "axonite-projects-integration-capability",
+            text: CAPABILITY_LABELS[capability],
+          });
+        }
+        if (ready.includes(def)) {
+          const tick = setting.controlEl.createSpan({ cls: "axonite-projects-integration-ready" });
+          setIcon(tick, "check");
+          setTooltip(tick, "Настроена");
+        }
+        setting.addExtraButton((button) =>
+          button
+            .setIcon("settings")
+            .setTooltip("Настроить")
+            .onClick(() =>
+              new IntegrationModal(this.app, this.plugin, def.id, () => this.display()).open(),
+            ),
+        );
+      });
     }
   }
 }

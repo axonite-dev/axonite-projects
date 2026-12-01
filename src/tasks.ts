@@ -2,6 +2,9 @@ import { asIsoDate, asNumber, linkpathOf, parseDependsOn, RawFrontmatter } from 
 import {
   PullRequest,
   PULL_REQUEST_STATUSES,
+  PullRequestReview,
+  PullRequestReviewState,
+  pullRequestReviewOf,
   PullRequestStatus,
   pullRequestStatusOf,
 } from "@/pullRequests";
@@ -252,7 +255,64 @@ function parseTaskSprint(fm: RawFrontmatter): TaskSprint | undefined {
 }
 
 export { PULL_REQUEST_STATUSES, pullRequestStatusOf };
-export type { PullRequest, PullRequestStatus };
+export type { PullRequest, PullRequestReview, PullRequestReviewState, PullRequestStatus };
+
+/** Whose move a review state is, as the card's mark tells it. */
+export const PULL_REQUEST_REVIEW_LABELS: Record<PullRequestReviewState, string> = {
+  pending: "Ждёт ревью",
+  changes: "Замечания — ход автора",
+  answered: "Автор ответил — ход ревьюера",
+  approved: "Одобрен",
+};
+
+export const PULL_REQUEST_REVIEW_ICONS: Record<PullRequestReviewState, string> = {
+  pending: "eye",
+  changes: "message-square-warning",
+  answered: "message-square-reply",
+  approved: "check",
+};
+
+/** The author's move in orange, the reviewers' in blue, an approval in the done colour. */
+export const PULL_REQUEST_REVIEW_COLORS: Record<PullRequestReviewState, string> = {
+  pending: "var(--text-muted)",
+  changes: "var(--color-orange)",
+  answered: "var(--color-blue)",
+  approved: TASK_STATUS_COLORS.done,
+};
+
+/**
+ * A pull request's review in words: whose move, the threads waiting and how long it
+ * has been so (`now` for the age).
+ */
+export function pullRequestReviewText(review: PullRequestReview, now = Date.now()): string {
+  let text = PULL_REQUEST_REVIEW_LABELS[review.state];
+  if (review.open) text += `, тредов без ответа: ${review.open}`;
+  const since = review.since ? Date.parse(review.since) : NaN;
+  if (Number.isFinite(since)) text += ` · ${ageText(now - since)}`;
+  return text;
+}
+
+/** A span of time as «5 мин», «3 ч», «2 д». */
+function ageText(ms: number): string {
+  const minutes = Math.max(0, Math.round(ms / 60_000));
+  if (minutes < 60) return `${minutes} мин`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} ч`;
+  return `${Math.round(hours / 24)} д`;
+}
+
+/**
+ * The review the card's mark shows: of the open pull requests' reviews, the one asking
+ * for a move first — the author's, then the reviewers' after an answer, a waiting one,
+ * an approval.
+ */
+export function leadingReview(prs: readonly PullRequest[]): PullRequestReview | undefined {
+  const order: PullRequestReviewState[] = ["changes", "answered", "pending", "approved"];
+  return prs
+    .filter((pr) => pr.status !== "merged" && pr.status !== "declined")
+    .flatMap((pr) => pr.review ?? [])
+    .sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state))[0];
+}
 
 export const PULL_REQUEST_STATUS_LABELS: Record<PullRequestStatus, string> = {
   draft: "Черновик",
@@ -298,18 +358,49 @@ export function parsePullRequests(value: unknown): PullRequest[] {
     if (title) pr.title = title;
     const status = pullRequestStatusOf(fields.status);
     if (status) pr.status = status;
+    const review = pullRequestReviewOf(fields.review);
+    if (review) {
+      pr.review = { state: review };
+      const since = asTrimmedString(fields.review_since);
+      if (since) pr.review.since = since;
+      const open = Number(fields.review_open);
+      if (Number.isInteger(open) && open > 0) pr.review.open = open;
+    }
     result.push(pr);
   }
   return result;
 }
 
-/** Pull requests as `pull_requests` is written: objects with only the fields known. */
-export function serializePullRequests(prs: readonly PullRequest[]): Record<string, string>[] {
+/**
+ * Pull requests as `pull_requests` is written: objects with only the fields known — the
+ * review as `review`, `review_since` and `review_open`.
+ */
+export function serializePullRequests(
+  prs: readonly PullRequest[],
+): Record<string, string | number>[] {
   return prs.map((pr) => ({
     url: pr.url,
     ...(pr.title ? { title: pr.title } : {}),
     ...(pr.status ? { status: pr.status } : {}),
+    ...(pr.review ? { review: pr.review.state } : {}),
+    ...(pr.review?.since ? { review_since: pr.review.since } : {}),
+    ...(pr.review?.open ? { review_open: pr.review.open } : {}),
   }));
+}
+
+/**
+ * The tracker's fresh `prs` with the reviews `before` held for them: a review belongs
+ * to the code host's sync, so the tracker's pull keeps it — while the PR stays open.
+ */
+export function keepReviews(
+  prs: readonly PullRequest[],
+  before: readonly PullRequest[],
+): PullRequest[] {
+  return prs.map((pr) => {
+    const review = before.find((each) => each.url === pr.url)?.review;
+    const open = pr.status !== "merged" && pr.status !== "declined";
+    return review && open ? { ...pr, review } : pr;
+  });
 }
 
 /**

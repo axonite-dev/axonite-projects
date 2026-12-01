@@ -88,6 +88,10 @@ import {
   cloneTaskFilter,
   DEFAULT_TASK_FILTER,
   isTrackerTask,
+  keepReviews,
+  PullRequest,
+  pullRequestLabel,
+  PullRequestReview,
   remapTaskSlots,
   sanitizeTaskFilter,
   sanitizeTaskSlots,
@@ -1824,6 +1828,16 @@ export default class AxoniteProjectsPlugin extends Plugin {
         }
       }
       if (onlyStream !== undefined) this.trackerTasksRunning.delete(onlyStream);
+      const reviewErrors = await this.syncPullRequestReviews(projects, onlyStream);
+      for (const [streamPath, message] of reviewErrors) {
+        // Shown by the tasks screen's sync button, like the tracker's own failure.
+        const previous = this.trackerTasksState.get(streamPath);
+        this.trackerTasksState.set(streamPath, {
+          at: new Date(),
+          error: previous?.error ? `${previous.error}\n${message}` : message,
+        });
+        failed.push(message);
+      }
       if (streams > 0) await this.savePersisted();
       this.refreshViews();
       if (!notify) return;
@@ -1842,6 +1856,87 @@ export default class AxoniteProjectsPlugin extends Plugin {
       }
     });
     return this.trackerTasksQueue;
+  }
+
+  /**
+   * The reviews of the open pull requests of every task (of `onlyStream`'s alone, when
+   * given), read from the code hosts' integrations offering `reviews` that are set up,
+   * and written into the task notes' `pull_requests`; a closed PR's review is dropped
+   * without asking. Runs at the end of each tasks' pull. The first error of each stream
+   * whose pull requests could not be read, by the stream's path.
+   */
+  private async syncPullRequestReviews(
+    projects: readonly Project[],
+    onlyStream?: string,
+  ): Promise<Map<string, string>> {
+    const hosts = INTEGRATION_IDS.flatMap((id) => {
+      const provider = INTEGRATIONS[id].reviews;
+      const auth = provider ? this.integrationAuth(id) : null;
+      return provider && auth ? [{ provider, auth }] : [];
+    });
+    const streamErrors = new Map<string, string>();
+    if (hosts.length === 0) return streamErrors;
+    // Task path → its pull requests, open ones to ask about.
+    const tasks: { path: string; stream: string; prs: PullRequest[] }[] = [];
+    for (const project of projects) {
+      const personPaths = new Set(project.persons.map((person) => person.path));
+      for (const stream of project.streams) {
+        if (onlyStream !== undefined && stream.path !== onlyStream) continue;
+        if (!this.repository.canHaveTasks(stream.path)) continue;
+        for (const task of this.repository.listStreamTasks(stream.path, personPaths)) {
+          if (task.pullRequests.length > 0) {
+            tasks.push({ path: task.path, stream: stream.path, prs: task.pullRequests });
+          }
+        }
+      }
+    }
+    const closed = (pr: PullRequest): boolean => pr.status === "merged" || pr.status === "declined";
+    const reviews = new Map<string, PullRequestReview | null>();
+    // Link → why it could not be read (the host's failure as a whole, or this PR's).
+    const errors = new Map<string, string>();
+    for (const { provider, auth } of hosts) {
+      const urls = [
+        ...new Set(
+          tasks.flatMap(({ prs }) =>
+            prs.filter((pr) => !closed(pr) && provider.owns(pr.url)).map((pr) => pr.url),
+          ),
+        ),
+      ];
+      if (urls.length === 0) continue;
+      try {
+        const fetched = await provider.fetchReviews(auth, urls);
+        for (const [url, review] of fetched.reviews) reviews.set(url, review);
+        for (const [url, message] of fetched.errors) errors.set(url, message);
+      } catch (caught) {
+        console.error("Axonite Projects: ревью PR", caught);
+        const message = caught instanceof Error ? caught.message : String(caught);
+        for (const url of urls) errors.set(url, message);
+      }
+    }
+    for (const { stream, prs } of tasks) {
+      const failed = prs.find((pr) => errors.has(pr.url));
+      if (failed && !streamErrors.has(stream)) {
+        const message = `Ревью ${pullRequestLabel(failed.url)}: ${errors.get(failed.url)}`;
+        console.warn(`Axonite Projects: ${message}`);
+        streamErrors.set(stream, message);
+      }
+    }
+    let written = 0;
+    for (const { path, prs } of tasks) {
+      const update = new Map<string, PullRequestReview | null>();
+      for (const pr of prs) {
+        if (closed(pr) && pr.review) update.set(pr.url, null);
+        else if (reviews.has(pr.url)) update.set(pr.url, reviews.get(pr.url) ?? null);
+      }
+      if (update.size === 0) continue;
+      try {
+        if (await this.repository.setPullRequestReviews(path, update)) written++;
+      } catch (caught) {
+        console.error(`Axonite Projects: ревью PR задачи ${path}`, caught);
+      }
+    }
+    if (written > 0) this.refreshViews();
+    return streamErrors;
   }
 
   /**
@@ -2022,7 +2117,10 @@ export default class AxoniteProjectsPlugin extends Plugin {
       }
       // The pull requests are the tracker's, as the status — kept when they could not be read.
       const prs = issue.pullRequests;
-      const prsWritten = prs === undefined ? undefined : serializePullRequests(prs);
+      const prsWritten =
+        prs === undefined
+          ? undefined
+          : serializePullRequests(keepReviews(prs, existing?.pullRequests ?? []));
       if (
         prsWritten !== undefined &&
         JSON.stringify(prsWritten) !==

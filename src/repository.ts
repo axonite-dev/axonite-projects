@@ -82,8 +82,11 @@ import {
 import type { DutySource } from "@/duty";
 import {
   localWorkWindow,
+  parsePullRequests,
   parseTaskFrontmatter,
   PLAN_SPRINT_NONE,
+  PullRequestReview,
+  serializePullRequests,
   serializeTaskNote,
   StreamTask,
   TaskFlag,
@@ -1686,6 +1689,41 @@ export class ProjectsRepository {
       for (const [key, value] of Object.entries(set)) fm[key] = value;
       for (const key of remove) delete fm[key];
     });
+  }
+
+  /**
+   * Writes the reviews of the task's pull requests: each of `reviews` (link → review,
+   * `null` to drop it) into the `pull_requests` entry of that link, merged into the
+   * note's current list — the rest of each entry, and the entries not named, untouched.
+   * Nothing is written when nothing changes.
+   */
+  async setPullRequestReviews(
+    path: string,
+    reviews: ReadonlyMap<string, PullRequestReview | null>,
+  ): Promise<boolean> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return false;
+    const current = parsePullRequests(
+      this.app.metadataCache.getFileCache(file)?.frontmatter?.pull_requests,
+    );
+    const differs = current.some(
+      (pr) =>
+        reviews.has(pr.url) &&
+        JSON.stringify(pr.review ?? null) !== JSON.stringify(reviews.get(pr.url) ?? null),
+    );
+    if (!differs) return false;
+    await this.updateTask(path, (fm) => {
+      const prs = parsePullRequests(fm.pull_requests).map((pr) => {
+        if (!reviews.has(pr.url)) return pr;
+        const review = reviews.get(pr.url);
+        const next = { ...pr };
+        if (review) next.review = review;
+        else delete next.review;
+        return next;
+      });
+      if (prs.length > 0) fm.pull_requests = serializePullRequests(prs);
+    });
+    return true;
   }
 
   /** Replaces the `## Описание` section of the task note at `path` (made when missing). */

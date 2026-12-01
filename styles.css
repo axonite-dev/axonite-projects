@@ -3141,15 +3141,7 @@
   line-height: 1.8;
 }
 
-/* Настройки: подпись группы («Настроены» / «Не настроены»), логотип перед названием,
-   зелёная галочка перед шестерёнкой у настроенных. */
-.axonite-projects-integration-group {
-  padding-top: var(--size-4-3);
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
-  font-weight: var(--font-semibold);
-}
-
+/* Настройки: логотип перед названием, зелёная галочка перед шестерёнкой у настроенных. */
 .axonite-projects-integration .setting-item-name {
   display: flex;
   align-items: center;
@@ -4549,6 +4541,24 @@
 }
 
 .axonite-projects-task-prs-icon svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* Whose move the review is, after the pull requests' mark: an icon, the threads waiting. */
+.axonite-projects-task-review {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  margin-left: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.axonite-projects-task-review-icon {
+  display: inline-flex;
+}
+
+.axonite-projects-task-review-icon svg {
   width: 12px;
   height: 12px;
 }
