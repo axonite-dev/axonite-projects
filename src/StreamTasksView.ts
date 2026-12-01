@@ -1203,12 +1203,11 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.renderStatusChip(meta, task);
     this.renderEstimateChip(meta, task);
     this.renderAssigneeChip(meta, task);
-    // Both ends of a broken link are marked: the task that waits and the one it waits for.
+    // Only the broken link's arrow is red; both ends carry a ⚠ explaining it.
     const conflicts = this.placement?.conflicts ?? [];
     const waits = conflicts.filter((link) => link.to === task.path);
     const awaited = conflicts.filter((link) => link.from === task.path);
     if (waits.length > 0 || awaited.length > 0) {
-      card.addClass("is-conflict");
       const warn = meta.createSpan({ cls: "axonite-projects-task-conflict" });
       setIcon(warn, "triangle-alert");
       setTooltip(
@@ -2274,17 +2273,8 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         ? new Set(conflictsAt(this.visible, this.positions, slots).map(taskLinkKey))
         : null;
       // The arrows follow: the moved tasks' to their floating copies, the rest to the
-      // cards in their cells; the cards at both ends of a link the drop would break turn
-      // red, as after it.
+      // cards in their cells; a link the drop would break turns red, as after it.
       this.layoutLinks();
-      const keys = this.dragConflictKeys ?? this.conflictKeys;
-      const marked = new Set(
-        placement.links
-          .filter((link) => keys.has(taskLinkKey(link)))
-          .flatMap((link) => [link.from, link.to]),
-      );
-      for (const [path, el] of this.cardEls) el.toggleClass("is-conflict", marked.has(path));
-      for (const [path, { el }] of ghosts) el.toggleClass("is-conflict", marked.has(path));
     };
 
     const pump = (): void => {

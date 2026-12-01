@@ -214,9 +214,6 @@ export function renderTaskGraph(
     if (assignee) {
       card.createDiv({ cls: "axonite-projects-graph-card-assignee", text: assignee });
     }
-    if (conflicts.size > 0 && placement.conflicts.some((l) => l.to === task.path)) {
-      card.addClass("is-conflict");
-    }
     card.addEventListener("pointerenter", () => highlight(task.path, true));
     card.addEventListener("pointerleave", () => highlight(task.path, false));
     options.decorate?.(card, task);

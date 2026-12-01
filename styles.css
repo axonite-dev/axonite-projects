@@ -4972,14 +4972,6 @@
   display: none;
 }
 
-/* Задача на любом конце нарушенной связи (ждущая не правее того, чего ждёт, и та,
-   которую ждут): всё, что окрашено цветом статуса — полоса слева, рамка, полоса
-   перетаскивания, — краснеет. Цвет статуса задан на карточке инлайн, поэтому
-   переопределение — с `!important`. Сам статус читается по чипу. */
-.axonite-projects-task-card.is-conflict {
-  --axonite-task-status-color: var(--color-red) !important;
-}
-
 .axonite-projects-task-conflict {
   display: inline-flex;
   color: var(--color-red);
@@ -5551,10 +5543,6 @@
   background: var(--background-primary);
   font-size: var(--font-ui-smaller);
   overflow: hidden;
-}
-
-.axonite-projects-graph-card.is-conflict {
-  border-left-color: var(--color-red);
 }
 
 .axonite-projects-graph-card-top {
