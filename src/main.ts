@@ -91,6 +91,7 @@ import {
   remapTaskSlots,
   sanitizeTaskFilter,
   sanitizeTaskSlots,
+  serializePullRequests,
   TaskFilter,
   TaskPosition,
 } from "@/tasks";
@@ -2021,8 +2022,13 @@ export default class AxoniteProjectsPlugin extends Plugin {
       }
       // The pull requests are the tracker's, as the status — kept when they could not be read.
       const prs = issue.pullRequests;
-      if (prs !== undefined && prs.join("\n") !== (existing?.pullRequests ?? []).join("\n")) {
-        if (prs.length > 0) set.pull_requests = prs;
+      const prsWritten = prs === undefined ? undefined : serializePullRequests(prs);
+      if (
+        prsWritten !== undefined &&
+        JSON.stringify(prsWritten) !==
+          JSON.stringify(serializePullRequests(existing?.pullRequests ?? []))
+      ) {
+        if (prsWritten.length > 0) set.pull_requests = prsWritten;
         else remove.push("pull_requests");
       }
       // The sprint is the tracker's, as the status — kept when the site has no sprints field.

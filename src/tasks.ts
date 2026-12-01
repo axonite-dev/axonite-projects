@@ -1,4 +1,10 @@
 import { asIsoDate, asNumber, linkpathOf, parseDependsOn, RawFrontmatter } from "@/model";
+import {
+  PullRequest,
+  PULL_REQUEST_STATUSES,
+  PullRequestStatus,
+  pullRequestStatusOf,
+} from "@/pullRequests";
 import { STREAM_STATUS_COLORS, STREAM_STATUS_ICONS, StreamStatus } from "@/settings";
 
 /**
@@ -124,8 +130,11 @@ export interface StreamTask {
   trackerStatus?: string;
   /** `tracker_unmapped`: the tracker's status is missing from its project's status map. */
   trackerUnmapped?: boolean;
-  /** `pull_requests`: links to the task's pull requests (the tracker's for a tracked task). */
-  pullRequests: string[];
+  /**
+   * `pull_requests`: the task's pull requests — links, or objects with `url`, `title`,
+   * `status` (the tracker's for a tracked task).
+   */
+  pullRequests: PullRequest[];
   /**
    * `tracker_sprint` (the name), `tracker_sprint_id`, `tracker_sprint_start` /
    * `tracker_sprint_end` (`YYYY-MM-DD`): the tracker's sprint the task is in.
@@ -242,15 +251,83 @@ function parseTaskSprint(fm: RawFrontmatter): TaskSprint | undefined {
   };
 }
 
-/** `pull_requests` as a list of web links (a scalar is one); anything else and repeats dropped. */
-export function parsePullRequests(value: unknown): string[] {
+export { PULL_REQUEST_STATUSES, pullRequestStatusOf };
+export type { PullRequest, PullRequestStatus };
+
+export const PULL_REQUEST_STATUS_LABELS: Record<PullRequestStatus, string> = {
+  draft: "Черновик",
+  open: "Открыт",
+  merged: "Влит",
+  declined: "Закрыт",
+};
+
+export const PULL_REQUEST_STATUS_ICONS: Record<PullRequestStatus, string> = {
+  draft: "git-pull-request-draft",
+  open: "git-pull-request",
+  merged: "git-merge",
+  declined: "git-pull-request-closed",
+};
+
+/** The task statuses' colours: a draft as a new task, an open PR as one on review. */
+export const PULL_REQUEST_STATUS_COLORS: Record<PullRequestStatus, string> = {
+  draft: TASK_STATUS_COLORS.todo,
+  open: TASK_STATUS_COLORS.review,
+  merged: TASK_STATUS_COLORS.done,
+  declined: TASK_STATUS_COLORS.canceled,
+};
+
+/** How long a pull request's title may be in the menu before it is cut with an ellipsis. */
+export const PULL_REQUEST_TITLE_MAX = 40;
+
+/**
+ * `pull_requests` as a list of pull requests: each item a web link, or an object with
+ * `url`, `title` and `status` (a scalar is one item); anything else and repeats dropped.
+ */
+export function parsePullRequests(value: unknown): PullRequest[] {
   const items = Array.isArray(value) ? value : [value];
-  const result: string[] = [];
+  const result: PullRequest[] = [];
   for (const item of items) {
-    const url = asTrimmedString(item);
-    if (url && /^https?:\/\//i.test(url) && !result.includes(url)) result.push(url);
+    const fields: Record<string, unknown> =
+      item !== null && typeof item === "object" && !Array.isArray(item)
+        ? (item as Record<string, unknown>)
+        : { url: item };
+    const url = asTrimmedString(fields.url);
+    if (!url || !/^https?:\/\//i.test(url) || result.some((pr) => pr.url === url)) continue;
+    const pr: PullRequest = { url };
+    const title = asTrimmedString(fields.title);
+    if (title) pr.title = title;
+    const status = pullRequestStatusOf(fields.status);
+    if (status) pr.status = status;
+    result.push(pr);
   }
   return result;
+}
+
+/** Pull requests as `pull_requests` is written: objects with only the fields known. */
+export function serializePullRequests(prs: readonly PullRequest[]): Record<string, string>[] {
+  return prs.map((pr) => ({
+    url: pr.url,
+    ...(pr.title ? { title: pr.title } : {}),
+    ...(pr.status ? { status: pr.status } : {}),
+  }));
+}
+
+/**
+ * The pull request whose state stands for the task's on the card: an open one first,
+ * then a draft, a merged one, a declined one, one of unknown state.
+ */
+export function leadingPullRequest(prs: readonly PullRequest[]): PullRequest | undefined {
+  const rank = (pr: PullRequest): number =>
+    pr.status === undefined
+      ? PULL_REQUEST_STATUSES.length
+      : ["open", "draft", "merged", "declined"].indexOf(pr.status);
+  return [...prs].sort((a, b) => rank(a) - rank(b))[0];
+}
+
+/** A title cut to `max` characters, the cut marked with an ellipsis. */
+export function shortTitle(title: string, max = PULL_REQUEST_TITLE_MAX): string {
+  const text = title.replace(/\s+/g, " ").trim();
+  return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
 }
 
 /**

@@ -15,6 +15,7 @@ import type {
   VelocityProvider,
   VelocitySprint,
 } from "@/integrations";
+import { PullRequest, pullRequestStatusOf } from "@/pullRequests";
 
 /**
  * Jira's velocity: a board's closed sprints with their committed and completed
@@ -558,7 +559,7 @@ async function issueWithWindow(
   const development = known.development ? (fields?.[known.development] ?? "") : undefined;
   const [changes, { urls: pullRequests, stamp: pullRequestsStamp }] = await Promise.all([
     statusChanges(auth, issue.id, item?.changelog, bulk),
-    pullRequestsOf(auth, issue.id, development, knownPullRequests?.get(issue.id)),
+    pullRequestsOf(auth, issue.id, issue.key, development, knownPullRequests?.get(issue.id)),
   ]);
   const created = timeOf(fields?.created);
   const window = workWindow(
@@ -633,9 +634,38 @@ function pullRequestSummaryOf(summary: unknown): PullRequestSummary | null {
     count,
     types: Object.keys(asObject(pr.byInstanceType) ?? {}),
     stamp: updated
-      ? [count, updated, asText(overall?.state) ?? "", asText(overall?.stateCount) ?? ""].join("|")
+      ? [
+          PR_STAMP_VERSION,
+          count,
+          updated,
+          asText(overall?.state) ?? "",
+          asText(overall?.stateCount) ?? "",
+        ].join("|")
       : undefined,
   };
+}
+
+/**
+ * Bumped whenever the pull requests read from the same summary change meaning (v2: only
+ * those naming the issue in their title or branch; v3: with their titles and states), so
+ * every note's list is read anew once.
+ */
+const PR_STAMP_VERSION = "v3";
+
+/**
+ * Whether a pull request is the issue's own: its title or source branch names the key.
+ * Jira links a PR to every key it finds in the description too, so a PR of another issue
+ * that merely mentions this one lands in its development panel. A PR with neither title
+ * nor branch is kept — nothing to judge by.
+ */
+function pullRequestOwnedBy(raw: unknown, issueKey: string): boolean {
+  const pr = asObject(raw);
+  const name = asText(pr?.name);
+  const branch = asText(asObject(pr?.source)?.branch);
+  if (name === undefined && branch === undefined) return true;
+  const key = issueKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const mention = new RegExp(`(?<![A-Za-z0-9])${key}(?![0-9])`, "i");
+  return mention.test(name ?? "") || mention.test(branch ?? "");
 }
 
 /**
@@ -665,14 +695,16 @@ const PULL_REQUEST_TYPES = ["GitHub", "githube", "bitbucket", "stash", "gitlab"]
  * When the summary's stamp equals `knownStamp` — the one the note's pull requests were
  * read at — the details are not asked again. `urls` is `undefined` when they were not
  * read (unchanged or unreadable), so the note keeps what it has; `stamp` is the
- * summary's when `urls` were read.
+ * summary's when `urls` were read. Only the issue's own PRs are kept
+ * ({@link pullRequestOwnedBy}), not those of other issues mentioning it.
  */
 async function pullRequestsOf(
   auth: IntegrationAuth,
   issueId: string,
+  issueKey: string,
   developmentValue: unknown,
   knownStamp: string | undefined,
-): Promise<{ urls?: string[]; stamp?: string }> {
+): Promise<{ urls?: PullRequest[]; stamp?: string }> {
   const base = siteBase(auth);
   try {
     let summary = developmentValue === undefined ? null : developmentFieldSummary(developmentValue);
@@ -701,12 +733,17 @@ async function pullRequestsOf(
         ).catch(() => undefined),
       ),
     );
-    const urls: string[] = [];
+    const urls: PullRequest[] = [];
     for (const body of bodies) {
       for (const detail of asArray(asObject(body)?.detail)) {
         for (const raw of asArray(asObject(detail)?.pullRequests)) {
-          const url = asText(asObject(raw)?.url);
-          if (url && !urls.includes(url)) urls.push(url);
+          if (!pullRequestOwnedBy(raw, issueKey)) continue;
+          const pr = asObject(raw);
+          const url = asText(pr?.url);
+          if (!url || urls.some((known) => known.url === url)) continue;
+          const title = asText(pr?.name)?.trim();
+          const status = pullRequestStatusOf(pr?.status);
+          urls.push({ url, ...(title ? { title } : {}), ...(status ? { status } : {}) });
         }
       }
     }

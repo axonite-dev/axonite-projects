@@ -3,6 +3,7 @@ import { jiraSprints, jiraTasks, jiraVelocity } from "@/jira";
 import type { LinkServiceGlyph } from "@/linkServices";
 import { opsgenieDuties } from "@/opsgenie";
 import { rootlyDuties } from "@/rootly";
+import type { PullRequest } from "@/pullRequests";
 
 /**
  * Integrations — external services the plugin talks to, each an adapter offering one
@@ -189,8 +190,8 @@ export interface TrackerIssue {
   started?: number;
   /** When work ended (epoch ms): the last move into a «done» status; absent while it is not done. */
   finished?: number;
-  /** Links to the issue's pull requests; absent when they were not read (unchanged or unreadable). */
-  pullRequests?: string[];
+  /** The issue's pull requests; absent when they were not read (unchanged or unreadable). */
+  pullRequests?: PullRequest[];
   /**
    * What the tracker's summary said of the pull requests when `pullRequests` were read —
    * given back as `knownPullRequests` next time, it spares reading them again unchanged.

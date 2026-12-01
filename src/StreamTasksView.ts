@@ -51,7 +51,13 @@ import {
   TaskPlacement,
   TaskFilter,
   TaskPosition,
+  leadingPullRequest,
+  PullRequest,
   pullRequestLabel,
+  PULL_REQUEST_STATUS_COLORS,
+  PULL_REQUEST_STATUS_ICONS,
+  PULL_REQUEST_STATUS_LABELS,
+  shortTitle,
   projectOnSprints,
   SprintGroup,
 } from "@/tasks";
@@ -1261,25 +1267,42 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     card.addEventListener("pointerleave", () => this.highlightLinks(task.path, false));
   }
 
-  /** The pull requests' mark: a click opens the menu of them, an item opens its page. */
+  /**
+   * The pull requests' mark, in the colour of the leading one's state
+   * ({@link leadingPullRequest}): a click opens the menu of them — each with its state's
+   * icon, `repo #N` and the title cut short — and an item opens its page.
+   */
   private renderPullRequests(top: HTMLElement, task: StreamTask): void {
     const prs = task.pullRequests;
     const button = top.createEl("button", { cls: "axonite-projects-task-prs clickable-icon" });
     button.type = "button";
-    setIcon(button.createSpan({ cls: "axonite-projects-task-prs-icon" }), "git-pull-request");
+    const leading = leadingPullRequest(prs);
+    const icon = button.createSpan({ cls: "axonite-projects-task-prs-icon" });
+    setIcon(icon, pullRequestIcon(leading));
+    if (leading?.status) icon.style.color = PULL_REQUEST_STATUS_COLORS[leading.status];
     if (prs.length > 1)
       button.createSpan({ cls: "axonite-projects-task-prs-count", text: `${prs.length}` });
-    setTooltip(button, prs.length === 1 ? "Pull request" : `Pull requests: ${prs.length}`);
+    setTooltip(
+      button,
+      prs
+        .map((pr) => {
+          const state = pr.status ? ` — ${PULL_REQUEST_STATUS_LABELS[pr.status]}` : "";
+          return `${pullRequestLabel(pr.url)}${state}`;
+        })
+        .join("\n"),
+    );
     button.addEventListener("click", (event) => {
       const menu = new Menu();
       menu.setUseNativeMenu(false);
-      for (const url of prs) {
-        menu.addItem((item) =>
+      for (const pr of prs) {
+        menu.addItem((item) => {
+          const label = pullRequestLabel(pr.url);
           item
-            .setTitle(pullRequestLabel(url))
-            .setIcon("git-pull-request")
-            .onClick(() => window.open(url)),
-        );
+            .setTitle(pr.title ? `${label} · ${shortTitle(pr.title)}` : label)
+            .setIcon(pullRequestIcon(pr))
+            .onClick(() => window.open(pr.url));
+          if (pr.status) tintMenuIcon(item, PULL_REQUEST_STATUS_COLORS[pr.status]);
+        });
       }
       menu.showAtMouseEvent(event);
     });
@@ -2515,4 +2538,9 @@ export async function openStreamTasksTab(workspace: Workspace, streamPath: strin
     state: { stream: streamPath } satisfies StreamTasksViewState,
   });
   await workspace.revealLeaf(leaf);
+}
+
+/** A pull request's icon: its state's, the plain one while the state is unknown. */
+function pullRequestIcon(pr: PullRequest | undefined): string {
+  return pr?.status ? PULL_REQUEST_STATUS_ICONS[pr.status] : "git-pull-request";
 }
