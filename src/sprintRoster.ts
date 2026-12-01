@@ -1,4 +1,4 @@
-import { asShare } from "@/model";
+import { asNumber, asShare } from "@/model";
 import type { Person } from "@/persons";
 
 /**
@@ -8,9 +8,9 @@ import type { Person } from "@/persons";
  * ```markdown
  * ## Участники
  *
- * | Сотрудник        | Доля | Роль  | Комментарий       |
- * | ---------------- | ---- | ----- | ----------------- |
- * | [[Тимур Иванов]] | 50%  | гость | на время миграции |
+ * | Сотрудник        | Доля | SP | Роль  | Комментарий       |
+ * | ---------------- | ---- | -- | ----- | ----------------- |
+ * | [[Тимур Иванов]] | 50%  | 4  | гость | на время миграции |
  * ```
  *
  * While the heading is absent, the sprint's participants are the team's members (a
@@ -21,8 +21,9 @@ import type { Person } from "@/persons";
  *
  * The table is hand-editable, so reading it is lenient: the columns are found by their
  * header text, not their order, and unknown ones are kept; the share reads `50%`,
- * `0.5`, `0,5` or blank (the person's `capacity`); a row that cannot be read is reported
- * and written back untouched.
+ * `0.5`, `0,5` or blank (the person's `capacity`); the optional «SP» column is what the
+ * person takes in this sprint, overriding their norm (blank — the norm, see
+ * `personPoints`); a row that cannot be read is reported and written back untouched.
  */
 
 export const ROSTER_HEADING = "Участники";
@@ -33,6 +34,7 @@ export const GUEST_ROLE = "гость";
 const COLUMN_NAMES: Record<RosterColumn, readonly string[]> = {
   person: ["сотрудник", "участник", "person", "member"],
   share: ["доля", "капасити", "capacity", "share"],
+  points: ["sp", "story points", "points", "очки"],
   role: ["роль", "role"],
   comment: ["комментарий", "comment", "заметка", "note"],
 };
@@ -40,12 +42,15 @@ const COLUMN_NAMES: Record<RosterColumn, readonly string[]> = {
 const COLUMN_TITLES: Record<RosterColumn, string> = {
   person: "Сотрудник",
   share: "Доля",
+  points: "SP",
   role: "Роль",
   comment: "Комментарий",
 };
-const COLUMN_ORDER: readonly RosterColumn[] = ["person", "share", "role", "comment"];
+const COLUMN_ORDER: readonly RosterColumn[] = ["person", "share", "points", "role", "comment"];
+/** The columns a new table starts with; «SP» is added by the first override. */
+const NEW_TABLE_COLUMNS: readonly RosterColumn[] = ["person", "share", "role", "comment"];
 
-export type RosterColumn = "person" | "share" | "role" | "comment";
+export type RosterColumn = "person" | "share" | "points" | "role" | "comment";
 
 /** One line of the table under the header. */
 export interface RosterRow {
@@ -66,6 +71,8 @@ export interface RosterEntry {
   linked: boolean;
   /** The share, 0…1; `undefined` — blank, the person's `capacity`. */
   share?: number;
+  /** The SP the person takes in this sprint; `undefined` — blank, their norm. */
+  points?: number;
   guest: boolean;
   comment?: string;
 }
@@ -193,12 +200,21 @@ function readEntry(
     share = asShare(shareText.replace(",", "."));
     if (share === undefined) return { entry: null, problem: `не понял долю «${shareText}»` };
   }
+  const pointsText = at("points");
+  let points: number | undefined;
+  if (pointsText.length > 0) {
+    points = asNumber(pointsText);
+    if (points === undefined || points < 0) {
+      return { entry: null, problem: `не понял SP «${pointsText}»` };
+    }
+  }
   const role = at("role").toLowerCase();
   const comment = at("comment");
   return {
     entry: {
       ...person,
       share,
+      points,
       guest: role === GUEST_ROLE || role === "guest",
       comment: comment.length > 0 ? comment : undefined,
     },
@@ -252,7 +268,7 @@ export function parseRoster(content: string): RosterTable | null {
 
 /** A table with the plugin's columns and no rows. */
 export function emptyTable(): RosterTable {
-  const header = COLUMN_ORDER.map((column) => COLUMN_TITLES[column]);
+  const header = NEW_TABLE_COLUMNS.map((column) => COLUMN_TITLES[column]);
   return { header, columns: columnsOf(header), rows: [] };
 }
 
@@ -303,6 +319,15 @@ export function setRosterRow(table: RosterTable, row: RosterRow, input: RosterRo
 /** Sets a row's share, leaving its other cells as they are. */
 export function setRosterShare(table: RosterTable, row: RosterRow, share: number): void {
   row.cells[ensureColumn(table, "share")] = formatShare(share);
+  const { entry, problem } = readEntry(row.cells, table.columns);
+  row.entry = entry;
+  row.problem = problem;
+}
+
+/** Sets a row's SP for the sprint; `null` blanks it (the person's norm holds). */
+export function setRosterPoints(table: RosterTable, row: RosterRow, points: number | null): void {
+  row.cells[ensureColumn(table, "points")] =
+    points === null ? "" : String(Math.round(points * 10) / 10).replace(".", ",");
   const { entry, problem } = readEntry(row.cells, table.columns);
   row.entry = entry;
   row.problem = problem;
@@ -364,6 +389,8 @@ export interface SprintParticipant {
   person: Person;
   /** The share of the person's time in this sprint, 0…1. */
   share: number;
+  /** The roster's SP for this sprint, overriding the person's norm. */
+  points?: number;
   /** Not a member of the team. */
   guest: boolean;
   comment?: string;
@@ -410,6 +437,7 @@ export function resolveRoster(
     participants.push({
       person,
       share: entry.share ?? person.capacity,
+      points: entry.points,
       guest: entry.guest,
       comment: entry.comment,
     });

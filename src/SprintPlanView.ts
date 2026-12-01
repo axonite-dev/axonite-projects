@@ -14,29 +14,44 @@ import type { Project } from "@/model";
 import type { Sprint, Team } from "@/teams";
 import type { DutyShift } from "@/duty";
 import type { StreamsRefreshTarget } from "@/StreamsWidget";
+import type { SprintParticipant } from "@/sprintRoster";
 import {
+  commitmentOf,
   dutyDaysByEmail,
-  forecastOf,
-  Forecast,
   formatAmount,
+  POINTS_SOURCE_TEXT,
   sprintCapacity,
   SprintCapacity,
   sprintEnded,
+  sprintRunning,
+  suggestedNorm,
   teamParticipants,
   velocityHistory,
   velocityOf,
 } from "@/capacity";
-import { dayIndexOf, isoOfDayIndex, todayDayIndex } from "@/gantt";
+import { dayIndexOf, isoOfDayIndex, isWeekend, todayDayIndex } from "@/gantt";
 import { burndownSprints } from "@/burndown";
+import {
+  resolveKindColor,
+  STREAM_PRIORITIES,
+  STREAM_PRIORITY_COLORS,
+  STREAM_PRIORITY_ICONS,
+  STREAM_PRIORITY_LABELS,
+  STREAM_STATUS_LABELS,
+  type StreamPriority,
+} from "@/settings";
+import { renderStreamIcons, renderStreamName } from "@/streamLabel";
 import {
   formatEstimate,
   isTrackerTask,
   TASK_STATUS_COLORS,
   TASK_STATUS_ICONS,
   TASK_STATUS_LABELS,
+  TASK_STATUSES,
 } from "@/tasks";
 import {
   buildSprintPlan,
+  PlanPerson,
   PlanStream,
   PlanTask,
   planValueFor,
@@ -45,18 +60,19 @@ import {
 } from "@/sprintPlan";
 import { formatSpan, workdaysPhrase } from "@/SprintCapacityModal";
 import { openStreamTasksTab } from "@/StreamTasksView";
-import { renderTaskGraph, taskGraphMarks } from "@/TaskGraph";
+import { renderGroupHeading } from "@/groupHeading";
+import { attachFilterPopup } from "@/StreamsFilterPopup";
+import { drawTaskGraph, taskGraphMarks } from "@/TaskGraph";
+import type { TaskCardOptions } from "@/TaskCard";
+import { tintMenuIcon } from "@/menuIcons";
+import { BoardGroup, BoardLane, layoutSprintBoard } from "@/sprintBoard";
 
 /** View type of the sprint plan screen — also the `data-type` its leaf carries. */
 export const SPRINT_PLAN_VIEW_TYPE = "axonite-sprint-plan";
 export const SPRINT_PLAN_ICON = "clipboard-list";
 
-/** How the sprint's composition is grouped: lists by stream or person, or each stream's graph. */
-type Grouping = "streams" | "persons" | "graph";
-
 interface SprintPlanViewState {
   sprint: string;
-  by?: Grouping;
 }
 
 function readSprint(state: unknown): string {
@@ -64,30 +80,47 @@ function readSprint(state: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-function readGrouping(state: unknown): Grouping {
-  const by = (state as { by?: unknown } | null)?.by;
-  return by === "persons" || by === "graph" ? by : "streams";
-}
+/** A stream's place on the screen: its priority's section, or «Ещё не время». */
+type Section = StreamPriority | "later";
 
 /** Everything one render draws. */
 interface Loaded {
   project: Project;
   team: Team;
   sprint: Sprint;
+  /** The team's dated sprints, in order. */
+  dated: Sprint[];
+  /** Every sprint note of the project — what a board group's key names. */
+  sprints: Sprint[];
   capacity: SprintCapacity | null;
-  forecast: Forecast | null;
-  plan: SprintPlan;
+  /** The roster's participants — the seed of the first roster edit. */
+  participants: SprintParticipant[];
   /** The roster is the sprint note's table, not the team's members. */
   explicit: boolean;
-}
-
-/** A sketch of a new task in a stream's group, kept across redraws. */
-interface Draft {
-  stream: string;
-  value: string;
+  plan: SprintPlan;
+  /** The team's SP per person-day a participant without a norm is counted at. */
+  rate?: number;
+  /** What the team closes in such a sprint (the done velocity × person-days), for reference. */
+  closes?: number;
+  /** What the team usually takes in such a sprint (the commitment × person-days), for reference. */
+  takes?: number;
+  /** Each stream's section. */
+  sections: Map<string, Section>;
+  /** The sprint before this one, whose open tasks are its tail. */
+  previous?: Sprint;
 }
 
 const DRAG_TYPE = "text/x-axonite-task";
+const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
+/** The board's compact cards and the gaps between them, px. */
+const CARD_W = 190;
+const CARD_H = 76;
+const CARD_GAP_X = 28;
+const CARD_GAP_Y = 8;
+const BOARD_PAD_X = 20;
+const BOARD_PAD_Y = 6;
+/** The board is never narrower than this, so its heads have room. */
+const MIN_BOARD_WIDTH = 480;
 
 /** «3 задачи» agreeing with `count`. */
 function tasksWord(count: number): string {
@@ -100,7 +133,18 @@ function tasksWord(count: number): string {
   return `${count} задач`;
 }
 
-/** A whole number of SP, «~» kept off: the screen rounds every derived amount. */
+/** «5 дней» agreeing with `count`. */
+function daysWord(count: number): string {
+  const tens = count % 100;
+  const ones = count % 10;
+  if (tens < 11 || tens > 14) {
+    if (ones === 1) return `${count} день`;
+    if (ones >= 2 && ones <= 4) return `${count} дня`;
+  }
+  return `${count} дней`;
+}
+
+/** An amount of SP to a tenth, the way estimates are shown. */
 function sp(value: number): string {
   return formatEstimate(Math.round(value * 10) / 10);
 }
@@ -110,27 +154,49 @@ function shortDate(iso: string): string {
   return `${iso.slice(8, 10)}.${iso.slice(5, 7)}`;
 }
 
+/** A day index as «пн 15.01». */
+function dayLabel(day: number): string {
+  return `${WEEKDAYS[new Date(day * 86_400_000).getUTCDay()]} ${shortDate(isoOfDayIndex(day))}`;
+}
+
+/** A number typed into a field: blank → `null`, else a non-negative number, else `undefined`. */
+function parseAmount(text: string): number | null | undefined {
+  const value = text.trim().replace(",", ".");
+  if (value === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? number : undefined;
+}
+
 /**
- * The sprint plan screen (a main-area tab, one per sprint): what the sprint can take
- * (the participants' person-days × the team's velocity), what each stream needs taken
- * to make its deadline (its burndown's required pace), and the sprint's composition —
- * the tasks standing in it (`plan_sprint`, else the tracker's sprint; see
- * `sprintPlan.ts`). Tasks are taken in from a stream's backlog by dragging or the «→»
- * button, sketched in place, assigned, and taken out; the participants' load is
- * weighed against what each can take. Every write is the task note's frontmatter; the
- * plan is never sent to the tracker.
+ * The sprint plan screen (a main-area tab, one per sprint) — one screen for the
+ * pre-planning in the middle of the running sprint and the planning itself: the draft
+ * is the coming sprint's note, its tasks are those planned into it (`plan_sprint`, else
+ * the tracker's sprint; see `sprintPlan.ts`).
+ *
+ * The header weighs what is taken against the **target** — the participants' SP summed
+ * (each one's norm × availability, or the number set for this sprint; see
+ * `personPoints`) — with what the team closes and usually takes for reference, and
+ * counts the streams that keep their deadline. Left, the project's streams by priority
+ * — each with its need against what is taken, a strip of the Gantt around the sprint
+ * and its tasks as a graph to take them in from — and, last and folded, the streams
+ * whose time has not come. Right, the team (the days off and on duty, taken against
+ * what each can take, a drop assigning), the tail of the running sprint and the
+ * sprint's tasks nobody does yet. Every write is a note's frontmatter or the sprint's
+ * roster; nothing is sent to the tracker.
  */
 export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
   private sprintPath = "";
-  private grouping: Grouping = "streams";
   private opened = false;
   private loaded: Loaded | null = null;
   private renderToken = 0;
   /** A redraw waits while a field is typed into; it runs when the field is left. */
   private pending = false;
-  private draft: Draft | null = null;
-  /** The streams whose backlog is unfolded (paths). */
-  private unfolded = new Set<string>();
+  /** Streams folded or unfolded by hand (path → folded), over the section's default. */
+  private folds = new Map<string, boolean>();
+  /** Closes the open warnings popup. */
+  private closeWarnings: (() => void) | null = null;
+  /** Sections folded down to their heading, as on the Gantt. */
+  private sectionFolds = new Set<Section>();
   /** The tasks the screen shows, by path — what a drop finds its task by. */
   private items = new Map<string, PlanTask>();
 
@@ -162,16 +228,13 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
   }
 
   getState(): Record<string, unknown> {
-    return { sprint: this.sprintPath, by: this.grouping };
+    return { sprint: this.sprintPath };
   }
 
   async setState(state: unknown, result: ViewStateResult): Promise<void> {
     const sprint = readSprint(state);
-    const grouping = readGrouping(state);
-    if (sprint !== this.sprintPath || grouping !== this.grouping) {
-      if (sprint !== this.sprintPath) this.draft = null;
+    if (sprint !== this.sprintPath) {
       this.sprintPath = sprint;
-      this.grouping = grouping;
       void this.render();
     }
     await super.setState(state, result);
@@ -207,19 +270,10 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     void this.render();
   }
 
-  /** A field other than the draft's has the focus: a redraw would drop what is typed. */
+  /** A field has the focus: a redraw would drop what is typed. */
   private inField(): boolean {
     const active = this.contentEl.doc.activeElement;
-    return (
-      active instanceof HTMLInputElement &&
-      this.contentEl.contains(active) &&
-      !active.hasClass("axonite-projects-plan-draft")
-    );
-  }
-
-  private draftFocused(): boolean {
-    const active = this.contentEl.doc.activeElement;
-    return active instanceof HTMLInputElement && active.hasClass("axonite-projects-plan-draft");
+    return active instanceof HTMLInputElement && this.contentEl.contains(active);
   }
 
   /** Shows another sprint in the same tab. */
@@ -227,22 +281,14 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     void this.leaf.setViewState({
       type: SPRINT_PLAN_VIEW_TYPE,
       active: true,
-      state: { sprint: path, by: this.grouping } satisfies SprintPlanViewState,
+      state: { sprint: path } satisfies SprintPlanViewState,
     });
-  }
-
-  private setGrouping(grouping: Grouping): void {
-    if (grouping === this.grouping) return;
-    this.grouping = grouping;
-    this.app.workspace.requestSaveLayout();
-    void this.render();
   }
 
   // --- Reading -----------------------------------------------------------------------
 
   private async loadPlan(): Promise<Loaded | null> {
-    const { repository } = this.plugin;
-    const { projects } = repository.buildTree();
+    const { projects } = this.plugin.repository.buildTree();
     for (const project of projects) {
       for (const team of project.teams) {
         const sprint = team.sprints.find((item) => item.path === this.sprintPath);
@@ -254,7 +300,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
 
   private async loadSprint(project: Project, team: Team, sprint: Sprint): Promise<Loaded> {
     const { repository } = this.plugin;
-    let roster: { participants: ReturnType<typeof teamParticipants>; explicit: boolean };
+    let roster: { participants: SprintParticipant[]; explicit: boolean };
     try {
       roster = await repository.sprintParticipants(project, team, sprint);
     } catch (error) {
@@ -263,7 +309,9 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     }
     const today = todayDayIndex();
     let capacity: SprintCapacity | null = null;
-    let forecast: Forecast | null = null;
+    let rate: number | undefined;
+    let closes: number | undefined;
+    let takes: number | undefined;
     if (sprint.start && sprint.end) {
       const start = dayIndexOf(sprint.start);
       const end = dayIndexOf(sprint.end);
@@ -278,21 +326,50 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
         team.dutyLoad,
         dutyDaysByEmail(schedules, start, end),
       );
-      const ended = sprintEnded(sprint, today);
-      const velocity = velocityOf(velocityHistory(team.sprints, ended ? today : start));
-      if (velocity && capacity) forecast = forecastOf(capacity.days, velocity);
-      const plan = this.buildPlan(project, sprint, capacity, velocity);
-      return { project, team, sprint, capacity, forecast, plan, explicit: roster.explicit };
+      const history = velocityHistory(team.sprints, sprintEnded(sprint, today) ? today : start);
+      const velocity = velocityOf(history);
+      const commitment = commitmentOf(history);
+      // A participant without a norm takes what the team usually takes per person-day.
+      rate = commitment ?? velocity?.median;
+      if (capacity && velocity) closes = Math.round(capacity.days * velocity.median);
+      if (capacity && commitment !== null) takes = Math.round(capacity.days * commitment);
     }
-    const plan = this.buildPlan(project, sprint, null, null);
-    return { project, team, sprint, capacity, forecast, plan, explicit: roster.explicit };
+    const plan = this.buildPlan(project, sprint, capacity, rate);
+    const dated = team.sprints.filter((item) => item.start && item.end);
+    const index = dated.findIndex((item) => item.path === sprint.path);
+    const previous = index > 0 && !sprintEnded(sprint, today) ? dated[index - 1] : undefined;
+    const sections = new Map<string, Section>();
+    for (const line of plan.streams) {
+      const later =
+        line.tasks.length === 0 &&
+        line.stream.start !== undefined &&
+        sprint.end !== undefined &&
+        line.stream.start > sprint.end;
+      sections.set(line.stream.path, later ? "later" : line.stream.priority);
+    }
+    return {
+      project,
+      team,
+      sprint,
+      dated,
+      sprints: project.teams.flatMap((item) => item.sprints),
+      capacity,
+      participants: roster.participants,
+      explicit: roster.explicit,
+      plan,
+      rate,
+      closes,
+      takes,
+      sections,
+      previous,
+    };
   }
 
   private buildPlan(
     project: Project,
     sprint: Sprint,
     capacity: SprintCapacity | null,
-    velocity: ReturnType<typeof velocityOf>,
+    rate: number | undefined,
   ): SprintPlan {
     const { repository } = this.plugin;
     const persons = new Set(project.persons.map((person) => person.path));
@@ -320,13 +397,15 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
         const eb = b.stream.end ?? "9999";
         return ea.localeCompare(eb) || a.stream.title.localeCompare(b.stream.title);
       });
-    return buildSprintPlan(sprint, streams, sprints, capacity?.persons ?? [], velocity, today);
+    return buildSprintPlan(sprint, streams, sprints, capacity?.persons ?? [], rate, today);
   }
 
   // --- Drawing -----------------------------------------------------------------------
 
   private async render(): Promise<void> {
     if (!this.opened) return;
+    // The popup's triangle is about to be redrawn.
+    this.closeWarnings?.();
     const token = ++this.renderToken;
     let loaded: Loaded | null;
     try {
@@ -339,7 +418,10 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     this.pending = false;
     this.loaded = loaded;
     const root = this.contentEl;
-    const scroll = root.querySelector(".axonite-projects-plan-body")?.scrollTop ?? 0;
+    const previousBoard = root.querySelector(".axonite-projects-plan-streams");
+    const scrollTop = previousBoard?.scrollTop ?? 0;
+    const scrollLeft = previousBoard?.scrollLeft ?? 0;
+    const scrollRight = root.querySelector(".axonite-projects-plan-side")?.scrollTop ?? 0;
     root.empty();
     root.addClass("axonite-projects-plan");
     this.items.clear();
@@ -353,30 +435,25 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     }
     this.renderHeader(root, loaded);
     const body = root.createDiv({ cls: "axonite-projects-plan-body" });
-    if (loaded.plan.streams.length === 0) {
-      body.createDiv({
-        cls: "axonite-projects-plan-empty",
-        text: "В проекте нет стримов с задачами.",
-      });
-    } else if (this.grouping === "graph") {
-      this.renderGraphs(body, loaded);
-    } else {
-      const columns = body.createDiv({ cls: "axonite-projects-plan-columns" });
-      this.renderStreams(columns.createDiv({ cls: "axonite-projects-plan-needs" }), loaded);
-      this.renderComposition(columns.createDiv({ cls: "axonite-projects-plan-sprint" }), loaded);
-    }
-    if (this.grouping !== "persons") this.renderPeople(root, loaded);
-    body.scrollTop = scroll;
-    this.focusDraft();
+    // The frame holds the edge fades, which must not scroll with the board.
+    const frame = body.createDiv({ cls: "axonite-projects-plan-frame" });
+    const left = frame.createDiv({ cls: "axonite-projects-plan-streams" });
+    const side = body.createDiv({ cls: "axonite-projects-plan-side" });
+    this.renderBoard(left, loaded);
+    this.renderTeam(side, loaded);
+    left.scrollTop = scrollTop;
+    left.scrollLeft = scrollLeft;
+    side.scrollTop = scrollRight;
+    left.addEventListener("scroll", () => updateBoardFades(frame, left), { passive: true });
+    updateBoardFades(frame, left);
   }
 
   private renderHeader(root: HTMLElement, loaded: Loaded): void {
-    const { team, sprint, capacity, forecast, plan } = loaded;
+    const { team, sprint, capacity, plan, dated } = loaded;
     const header = root.createDiv({ cls: "axonite-projects-plan-header" });
     const top = header.createDiv({ cls: "axonite-projects-plan-title" });
     top.createSpan({ cls: "axonite-projects-plan-name", text: `План ${sprint.title}` });
     const nav = top.createDiv({ cls: "axonite-projects-capacity-nav" });
-    const dated = team.sprints.filter((item) => item.start && item.end);
     const index = dated.findIndex((item) => item.path === sprint.path);
     const step = (icon: string, tip: string, target: Sprint | undefined): void => {
       const el = nav.createDiv({ cls: "clickable-icon" });
@@ -390,16 +467,16 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     };
     step("chevron-left", "Предыдущий спринт", index > 0 ? dated[index - 1] : undefined);
     step("chevron-right", "Следующий спринт", index >= 0 ? dated[index + 1] : undefined);
-    const meta = top.createSpan({ cls: "axonite-projects-plan-meta" });
-    meta.setText(
-      capacity
+    top.createSpan({
+      cls: "axonite-projects-plan-meta",
+      text: capacity
         ? `${team.title} · ${formatSpan(capacity.start, capacity.end)} · ${workdaysPhrase(capacity.workdays)}`
         : `${team.title} · у спринта нет дат`,
-    );
+    });
     const tools = top.createDiv({ cls: "axonite-projects-plan-tools" });
     const capacityButton = tools.createDiv({ cls: "clickable-icon" });
     setIcon(capacityButton, "gauge");
-    setTooltip(capacityButton, "Капасити и участники спринта");
+    setTooltip(capacityButton, "Капасити, участники и velocity");
     capacityButton.addEventListener("click", () =>
       this.plugin.openSprintCapacity(loaded.project.folder, team.path, sprint.path),
     );
@@ -408,25 +485,23 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     setTooltip(noteButton, "Открыть заметку спринта");
     noteButton.addEventListener("click", () => this.openNote(sprint.path));
 
-    // The totals: taken against what the sprint can take, and what the streams need.
+    // Taken against the target, with what the team closes and takes for reference.
     const summary = header.createDiv({ cls: "axonite-projects-plan-summary" });
-    const can = forecast?.points;
     const gauge = summary.createDiv({ cls: "axonite-projects-plan-gauge" });
-    this.meter(gauge, plan.taken, can);
+    this.meter(gauge, plan.taken, plan.target);
     const text = summary.createDiv({ cls: "axonite-projects-plan-summary-text" });
     const taken = text.createSpan({ cls: "axonite-projects-plan-big" });
-    taken.setText(`Взято ${sp(plan.taken)} SP`);
-    if (can !== undefined) {
-      const of = text.createSpan({ text: ` из ~${can}` });
-      setTooltip(
-        of,
-        `Прогноз по velocity: диапазон ${forecast?.low}–${forecast?.high} SP · ${formatAmount(capacity?.days ?? 0)} чел-дн`,
-      );
-      if (plan.taken > (forecast?.high ?? can)) taken.addClass("is-over");
+    taken.setText(`Взято ${sp(plan.taken)}`);
+    const of = text.createSpan({ cls: "axonite-projects-plan-target" });
+    if (plan.target !== undefined) {
+      of.setText(` из ${Math.round(plan.target)} SP`);
+      setTooltip(of, "Цель — сумма по людям. Правьте числа людей справа.");
+      if (plan.taken > plan.target + 0.5) taken.addClass("is-over");
     } else {
+      of.setText(" SP");
       text.createSpan({
         cls: "axonite-projects-plan-muted",
-        text: capacity ? ` · ${formatAmount(capacity.days)} чел-дн, velocity ещё не посчитана` : "",
+        text: "· задайте нормы людям, чтобы появилась цель",
       });
     }
     if (plan.unestimated > 0) {
@@ -436,60 +511,313 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       });
       setTooltip(badge, "Задачи без оценки не входят во «взято»");
     }
-    if (plan.need > 0) {
-      const need = text.createSpan({ cls: "axonite-projects-plan-need" });
-      need.setText(`Стримам нужно ${sp(plan.need)} SP`);
-      if (can !== undefined && plan.need > can) {
-        need.addClass("is-over");
-        setTooltip(need, "Чтобы успеть ко всем срокам, нужно больше, чем спринт может взять");
-      }
-    }
-    if (!loaded.explicit) {
-      text.createSpan({
-        cls: "axonite-projects-plan-muted",
-        text: " · участники — состав команды",
-      });
+    const refs: string[] = [];
+    if (loaded.closes !== undefined) refs.push(`закрываете ~${loaded.closes}`);
+    if (loaded.takes !== undefined) refs.push(`обычно берёте ~${loaded.takes}`);
+    if (refs.length > 0) {
+      const ref = text.createSpan({ cls: "axonite-projects-plan-muted", text: refs.join(" · ") });
+      setTooltip(
+        ref,
+        "Справочно, по прошлым спринтам с поправкой на доступность: «закрываете» — по done_points, «берёте» — по planned_points из Jira",
+      );
     }
 
-    const switcher = summary.createDiv({ cls: "axonite-projects-plan-switch" });
-    const option = (value: Grouping, label: string): void => {
-      const el = switcher.createDiv({ cls: "axonite-projects-plan-switch-option", text: label });
-      el.toggleClass("is-active", this.grouping === value);
-      el.addEventListener("click", () => this.setGrouping(value));
-    };
-    option("streams", "По стримам");
-    option("persons", "По людям");
-    option("graph", "Связи");
+    const tracked = plan.streams.filter(
+      (line) => loaded.sections.get(line.stream.path) !== "later" && (line.need.need ?? 0) > 0,
+    );
+    if (tracked.length > 0) {
+      const onTime = tracked.filter((line) => this.onTrack(line)).length;
+      const pill = summary.createDiv({ cls: "axonite-projects-plan-ontime" });
+      pill.createSpan({ text: "Стримы в срок: " });
+      pill.createSpan({ cls: "axonite-projects-plan-big", text: `${onTime} из ${tracked.length}` });
+      pill.toggleClass("is-short", onTime < tracked.length);
+      setTooltip(pill, "Стримы со сроком, которым взято не меньше, чем нужно для темпа к сроку");
+    }
+  }
+
+  /** The stream gets at least what its deadline needs from this sprint. */
+  private onTrack(line: PlanStream): boolean {
+    return line.need.need === undefined || line.taken + 0.5 >= line.need.need;
   }
 
   /** A bar of `value` against `limit` (none — a bar of its own scale); red past the limit. */
-  private meter(parent: HTMLElement, value: number, limit: number | undefined): void {
+  private meter(parent: HTMLElement, value: number, limit: number | undefined): HTMLElement {
     const meter = parent.createDiv({ cls: "axonite-projects-plan-meter" });
     const fill = meter.createDiv({ cls: "axonite-projects-plan-meter-fill" });
     if (limit === undefined || limit <= 0) {
       fill.style.width = value > 0 ? "100%" : "0";
       meter.addClass("is-unknown");
-      return;
+      return meter;
     }
     fill.style.width = `${Math.min(100, (value / limit) * 100)}%`;
     if (value > limit + 0.5) meter.addClass("is-over");
+    return meter;
   }
 
-  // --- Streams: what each needs, and its backlog -------------------------------------
+  // --- The board: every stream on the sprints' columns -----------------------------
 
-  private renderStreams(parent: HTMLElement, loaded: Loaded): void {
-    parent.createDiv({ cls: "axonite-projects-plan-caption", text: "Нужно по стримам" });
-    this.dropZone(parent, (item) => this.takeOut(item, loaded.sprint));
-    for (const line of loaded.plan.streams) this.renderStream(parent, line, loaded);
+  /** The streams in their sections' order: by priority, «Ещё не время» last. */
+  private orderedLines(loaded: Loaded): { section: Section; lines: PlanStream[] }[] {
+    const order: Section[] = [...STREAM_PRIORITIES, "later"];
+    return order
+      .map((section) => ({
+        section,
+        lines: loaded.plan.streams.filter(
+          (line) => loaded.sections.get(line.stream.path) === section,
+        ),
+      }))
+      .filter(({ lines }) => lines.length > 0);
   }
 
-  private renderStream(parent: HTMLElement, line: PlanStream, loaded: Loaded): void {
+  /**
+   * A lane is folded by hand, else when its stream's time has not come, or when it has
+   * nothing in the sprint and needs nothing from it.
+   */
+  private folded(line: PlanStream, section: Section): boolean {
+    const empty = line.tasks.length === 0 && (line.need.need ?? 0) <= 0;
+    return this.folds.get(line.stream.path) ?? (section === "later" || empty);
+  }
+
+  /**
+   * The board's groups, left to right: the sprint before the planned one (when a shown
+   * task stands in it — its tail), the planned one, the later sprints some shown task is
+   * in, and the backlog (no sprint, or an earlier one).
+   */
+  private boardGroups(loaded: Loaded, items: readonly PlanTask[]): (string | null)[] {
+    const { sprint, previous } = loaded;
+    const used = new Set(items.map((item) => item.place.path));
+    const keys: (string | null)[] = [];
+    if (previous && used.has(previous.path)) keys.push(previous.path);
+    keys.push(sprint.path);
+    const later = loaded.sprints
+      .filter(
+        (item) =>
+          used.has(item.path) &&
+          item.path !== sprint.path &&
+          item.start !== undefined &&
+          sprint.start !== undefined &&
+          item.start > sprint.start,
+      )
+      .sort((a, b) => (a.start ?? "").localeCompare(b.start ?? ""));
+    keys.push(...later.map((item) => item.path), null);
+    return keys;
+  }
+
+  private renderBoard(scroll: HTMLElement, loaded: Loaded): void {
+    if (loaded.plan.streams.length === 0) {
+      scroll.createDiv({
+        cls: "axonite-projects-plan-empty",
+        text: "В проекте нет стримов с задачами.",
+      });
+      return;
+    }
+    const sections = this.orderedLines(loaded);
+    const open = sections.flatMap(({ section, lines }) =>
+      lines.filter((line) => !this.folded(line, section)),
+    );
+    const itemsOf = (line: PlanStream): PlanTask[] => [...line.tasks, ...line.backlog];
+    const keys = this.boardGroups(loaded, open.flatMap(itemsOf));
+    const layout = layoutSprintBoard(
+      keys,
+      open.map((line) => ({
+        key: line.stream.path,
+        tasks: itemsOf(line).map((item) => item.task),
+        positions: new Map(Object.entries(this.plugin.taskPositions(line.stream.path))),
+        groupOf: (task) => this.items.get(task.path)?.place.path ?? null,
+      })),
+    );
+    const lanes = new Map(layout.lanes.map((lane) => [lane.key, lane]));
+    const x = (slot: number): number => BOARD_PAD_X + slot * (CARD_W + CARD_GAP_X);
+    const groupLeft = (group: BoardGroup): number => x(group.first) - CARD_GAP_X / 2;
+    const groupRight = (group: BoardGroup): number => x(group.first + group.span) - CARD_GAP_X / 2;
+    const width = Math.max(
+      groupRight(layout.groups[layout.groups.length - 1]) + BOARD_PAD_X / 2,
+      MIN_BOARD_WIDTH,
+    );
+    const sprintOf = new Map(loaded.sprints.map((item) => [item.path, item]));
+
+    const inner = scroll.createDiv({ cls: "axonite-projects-sboard" });
+    inner.style.width = `${width}px`;
+
+    // The groups' columns behind everything, the planned sprint's tinted.
+    const background = inner.createDiv({ cls: "axonite-projects-sboard-bg" });
+    const columns = layout.groups.map((group) => {
+      const column = background.createDiv({ cls: "axonite-projects-sboard-column" });
+      column.style.left = `${groupLeft(group)}px`;
+      column.style.width = `${groupRight(group) - groupLeft(group)}px`;
+      column.toggleClass("is-target", group.key === loaded.sprint.path);
+      return column;
+    });
+
+    // The groups' heads, pinned to the top.
+    const points = new Map<string | null, number>();
+    for (const line of loaded.plan.streams) {
+      for (const item of itemsOf(line)) {
+        const key = keys.includes(item.place.path) ? item.place.path : null;
+        points.set(key, (points.get(key) ?? 0) + (item.task.estimate ?? 0));
+      }
+    }
+    const head = inner.createDiv({ cls: "axonite-projects-sboard-head" });
+    for (const group of layout.groups) {
+      const cell = head.createDiv({ cls: "axonite-projects-sboard-group" });
+      cell.style.left = `${groupLeft(group)}px`;
+      cell.style.width = `${groupRight(group) - groupLeft(group)}px`;
+      const note = group.key ? sprintOf.get(group.key) : undefined;
+      // The label sticks to the board's left edge while its group is scrolled past it.
+      const label = cell.createDiv({ cls: "axonite-projects-sboard-group-label" });
+      const name = label.createDiv({ cls: "axonite-projects-sboard-group-name" });
+      const sub = label.createDiv({ cls: "axonite-projects-sboard-group-sub" });
+      if (!note) {
+        name.setText("Бэклог");
+        sub.setText(`без спринта · ${sp(points.get(null) ?? 0)} SP`);
+        continue;
+      }
+      const span =
+        note.start && note.end
+          ? formatSpan(dayIndexOf(note.start), dayIndexOf(note.end))
+          : "без дат";
+      if (note.path === loaded.sprint.path) {
+        cell.addClass("is-target");
+        name.setText(`${note.title} · планируем`);
+        const { taken, target } = loaded.plan;
+        sub.setText(
+          target !== undefined
+            ? `взято ${sp(taken)} / ${Math.round(target)} SP`
+            : `взято ${sp(taken)} SP`,
+        );
+        sub.toggleClass("is-over", target !== undefined && taken > target + 0.5);
+        setTooltip(cell, span);
+      } else {
+        const running = note.start !== undefined && sprintRunning(note, todayDayIndex());
+        name.setText(running ? `${note.title} · текущий` : note.title);
+        sub.setText(`${span} · ${sp(points.get(note.path) ?? 0)} SP`);
+      }
+    }
+
+    for (const { section, lines } of sections) {
+      // The Gantt's section heading: a grey band with the fold chevron and the title.
+      const closed = this.sectionFolds.has(section);
+      const { header, caption } = renderGroupHeading(
+        inner,
+        section === "later" ? "Ещё не время" : STREAM_PRIORITY_LABELS[section],
+        closed,
+        section === "later"
+          ? { id: "clock", color: "var(--text-muted)" }
+          : { id: STREAM_PRIORITY_ICONS[section], color: STREAM_PRIORITY_COLORS[section] },
+      );
+      header.addClass("axonite-projects-sboard-section");
+      if (section === "later") {
+        caption.createSpan({
+          cls: "axonite-projects-plan-muted",
+          text: "· стартуют после спринта, брать не обязательно",
+        });
+      }
+      header.addEventListener("click", () => {
+        if (closed) this.sectionFolds.delete(section);
+        else this.sectionFolds.add(section);
+        void this.render();
+      });
+      if (closed) continue;
+      for (const line of lines) {
+        this.renderLane(inner, line, loaded, section, lanes.get(line.stream.path), {
+          x,
+          width,
+          keys,
+        });
+      }
+    }
+
+    // A card dropped on a group's column goes into that sprint (or out of every one).
+    const groupAt = (clientX: number): number => {
+      const offset = clientX - inner.getBoundingClientRect().left;
+      return layout.groups.findIndex(
+        (group) => offset >= groupLeft(group) && offset < groupRight(group),
+      );
+    };
+    const clear = (): void => columns.forEach((column) => column.removeClass("is-drop-target"));
+    inner.addEventListener("dragover", (event) => {
+      if (!event.dataTransfer?.types.includes(DRAG_TYPE)) return;
+      const index = groupAt(event.clientX);
+      clear();
+      if (index < 0) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      columns[index].addClass("is-drop-target");
+    });
+    inner.addEventListener("dragleave", (event) => {
+      if (event.relatedTarget instanceof Node && inner.contains(event.relatedTarget)) return;
+      clear();
+    });
+    inner.addEventListener("drop", (event) => {
+      clear();
+      const path = event.dataTransfer?.getData(DRAG_TYPE);
+      const item = path ? this.items.get(path) : undefined;
+      const index = groupAt(event.clientX);
+      if (!item || index < 0) return;
+      event.preventDefault();
+      const key = layout.groups[index].key;
+      const target = key ? (sprintOf.get(key) ?? null) : null;
+      const shown = keys.includes(item.place.path) ? item.place.path : null;
+      if (shown === key) return;
+      void this.plugin.repository.setTaskPlanSprint(
+        item.task.path,
+        planValueFor(item.task, target),
+      );
+    });
+  }
+
+  private renderLane(
+    parent: HTMLElement,
+    line: PlanStream,
+    loaded: Loaded,
+    section: Section,
+    lane: BoardLane | undefined,
+    board: {
+      x: (slot: number) => number;
+      width: number;
+      keys: readonly (string | null)[];
+    },
+  ): void {
     const { stream, need } = line;
-    const card = parent.createDiv({ cls: "axonite-projects-plan-stream" });
-    const head = card.createDiv({ cls: "axonite-projects-plan-stream-head" });
-    const title = head.createDiv({ cls: "axonite-projects-plan-stream-title", text: stream.title });
-    setTooltip(title, "Открыть задачи стрима");
-    title.addEventListener("click", () => void openStreamTasksTab(this.app.workspace, stream.path));
+    const later = section === "later";
+    const folded = this.folded(line, section);
+    const el = parent.createDiv({ cls: "axonite-projects-sboard-lane" });
+    el.toggleClass("is-later", later);
+    el.toggleClass("is-folded", folded);
+
+    const headRow = el.createDiv({ cls: "axonite-projects-sboard-lane-head" });
+    // The Gantt's name cell: the kind stripe, the fold chevron, the priority and status
+    // icons, the title with the owner under it; then what the plan adds.
+    const head = headRow.createDiv({
+      cls: "axonite-projects-gantt-label axonite-projects-sboard-lane-title",
+    });
+    const kind = stream.kind
+      ? loaded.project.kinds.find((item) => item.key === stream.kind)
+      : undefined;
+    head.style.boxShadow = `inset 5px 0 0 0 ${resolveKindColor(kind?.color)}`;
+    head.toggleClass("is-collapsed", folded);
+    const chevron = head.createSpan({ cls: "axonite-projects-gantt-row-chevron" });
+    setIcon(chevron, "chevron-down");
+    setTooltip(chevron, folded ? "Развернуть стрим" : "Свернуть стрим");
+    chevron.addEventListener("click", () => {
+      this.folds.set(stream.path, !folded);
+      void this.render();
+    });
+    // The priority is the section's, shown on its band — the lane shows the status only.
+    const { statusIcon } = renderStreamIcons(head, null, stream.status);
+    setTooltip(statusIcon, `Статус: ${STREAM_STATUS_LABELS[stream.status]}`);
+    const owner = stream.ownerPath ? this.personName(loaded, stream.ownerPath) : null;
+    const { name } = renderStreamName(head, stream.title, owner);
+    setTooltip(name, "Открыть задачи стрима");
+    name.addEventListener("click", () => void openStreamTasksTab(this.app.workspace, stream.path));
+    if (later && stream.start) {
+      head.createSpan({
+        cls: "axonite-projects-plan-dates",
+        text: `старт ${shortDate(stream.start)}`,
+      });
+    } else if (stream.end) {
+      head.createSpan({ cls: "axonite-projects-plan-dates", text: `до ${shortDate(stream.end)}` });
+    }
     const people = head.createDiv({ cls: "clickable-icon axonite-projects-plan-performers" });
     setIcon(people, "users");
     const names = stream.performerPaths.map((path) => this.personName(loaded, path));
@@ -499,222 +827,510 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     );
     people.toggleClass("is-set", names.length > 0);
     people.addEventListener("click", (event) => this.openPerformersMenu(event, loaded, line));
-
-    this.meter(card, line.taken, need.need);
-    const facts = card.createDiv({ cls: "axonite-projects-plan-stream-facts" });
-    if (need.need !== undefined) {
-      const el = facts.createSpan({ text: `нужно ${sp(need.need)}` });
-      if (need.overdue) {
-        el.addClass("is-over");
-        setTooltip(el, "Срок прошёл — нужен весь остаток");
+    const amount = head.createSpan({ cls: "axonite-projects-plan-amount" });
+    if (later) {
+      amount.setText(`осталось ${sp(need.remaining)} SP`);
+    } else {
+      if (need.need !== undefined) amount.createSpan({ text: `нужно ${sp(need.need)} · ` });
+      amount.createSpan({
+        cls: "axonite-projects-plan-amount-taken",
+        text: `взято ${sp(line.taken)}`,
+      });
+      if (line.unestimated > 0) amount.createSpan({ text: ` +${line.unestimated} ?` });
+      if (need.need !== undefined && need.need > 0) {
+        amount.addClass(this.onTrack(line) ? "is-ok" : "is-short");
+      }
+      if (need.pace !== undefined) {
+        setTooltip(
+          amount,
+          `Прогнозный темп стрима — ${sp(need.pace)} SP за спринт, как в его бёрндауне`,
+        );
       }
     }
-    facts.createSpan({ text: `взято ${sp(line.taken)}` });
-    if (line.unestimated > 0) facts.createSpan({ text: `+${line.unestimated} без оценки` });
-    if (need.pace !== undefined) {
-      const pace = facts.createSpan({ text: `темп ${sp(need.pace)}` });
-      setTooltip(pace, "Прогнозный темп стрима за спринт — как в его бёрндауне");
+    if (folded) {
+      const open = line.backlog.length;
+      if (open > 0)
+        head.createSpan({ cls: "axonite-projects-plan-muted", text: `· ${tasksWord(open)}` });
     }
-    if (stream.end) facts.createSpan({ text: `срок ${shortDate(stream.end)}` });
-    if (need.need === undefined && !stream.end) facts.createSpan({ text: "без срока" });
-    if (names.length > 0) {
-      const who = card.createDiv({ cls: "axonite-projects-plan-stream-who" });
-      who.setText(names.join(", "));
-    }
-    if (line.short && line.performersPoints !== undefined) {
-      const warn = card.createDiv({ cls: "axonite-projects-plan-warn" });
-      setIcon(warn.createSpan(), "triangle-alert");
-      warn.createSpan({
-        text: `Исполнители могут взять ~${sp(line.performersPoints)} SP, а нужно ${sp(need.need ?? 0)}`,
+    // The stream's warnings behind a triangle: a click shows them in a popup.
+    const warnings = later ? [] : this.warningsOf(line, loaded);
+    if (warnings.length > 0) {
+      const warn = head.createDiv({ cls: "clickable-icon axonite-projects-plan-warn-btn" });
+      setIcon(warn, "triangle-alert");
+      setTooltip(
+        warn,
+        warnings.length === 1 ? "Предупреждение" : `Предупреждений: ${warnings.length}`,
+      );
+      warn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        this.showWarnings(warn, warnings);
       });
     }
 
-    const folded = !this.unfolded.has(stream.path);
-    const toggle = card.createDiv({ cls: "axonite-projects-plan-backlog-toggle" });
-    setIcon(toggle.createSpan(), folded ? "chevron-right" : "chevron-down");
-    toggle.createSpan({
-      text:
-        line.backlog.length > 0
-          ? `Бэклог · ${tasksWord(line.backlog.length)} · ${sp(line.backlog.reduce((s, i) => s + (i.task.estimate ?? 0), 0))} SP`
-          : "Бэклог пуст",
-    });
-    toggle.addEventListener("click", () => {
-      if (folded) this.unfolded.add(stream.path);
-      else this.unfolded.delete(stream.path);
-      void this.render();
-    });
     if (folded) return;
-    const list = card.createDiv({ cls: "axonite-projects-plan-backlog" });
-    for (const item of line.backlog) {
-      const row = this.taskRow(list, item, loaded, false);
-      const add = row.createDiv({ cls: "clickable-icon axonite-projects-plan-row-action" });
-      setIcon(add, "arrow-right");
-      setTooltip(add, `Взять в ${loaded.sprint.title}`);
-      add.addEventListener("click", () => void this.takeIn(item, loaded.sprint));
+
+    if (lane && lane.placement.slotOf.size > 0) {
+      const items = [...line.tasks, ...line.backlog];
+      const byPath = new Map(items.map((item) => [item.task.path, item]));
+      const inSprint = new Set(line.tasks.map((item) => item.task.path));
+      const waiting = new Set(
+        line.tasks.flatMap((item) =>
+          item.waitsFor.map((pred) => `${pred.path}\n${item.task.path}`),
+        ),
+      );
+      const y = (row: number): number => BOARD_PAD_Y + row * (CARD_H + CARD_GAP_Y);
+      const graph = el.createDiv({ cls: "axonite-projects-graph-board is-compact" });
+      drawTaskGraph(
+        graph,
+        items.map((item) => item.task),
+        lane.placement,
+        {
+          cardWidth: CARD_W,
+          cardHeight: CARD_H,
+          x: board.x,
+          y,
+          width: board.width,
+          height: y(lane.placement.rowCount) - CARD_GAP_Y + BOARD_PAD_Y,
+        },
+        {
+          personName: (path) => this.personName(loaded, path),
+          markLink: (link) => waiting.has(`${link.from}\n${link.to}`),
+          card: (task) => {
+            const item = byPath.get(task.path);
+            return item ? this.cardHandlers(item, loaded) : {};
+          },
+          decorate: (card, task) => {
+            const item = byPath.get(task.path);
+            if (item)
+              this.decorateGraphCard(card, item, inSprint.has(task.path), loaded, board.keys);
+          },
+        },
+      );
+    } else {
+      el.createDiv({
+        cls: "axonite-projects-sboard-sticky axonite-projects-plan-muted",
+        text: "Открытых задач нет.",
+      });
     }
   }
 
-  // --- The sprint's composition ------------------------------------------------------
-
-  private renderComposition(parent: HTMLElement, loaded: Loaded): void {
-    parent.createDiv({
-      cls: "axonite-projects-plan-caption",
-      text: `Состав ${loaded.sprint.title}`,
-    });
-    this.dropZone(parent, (item) => this.takeIn(item, loaded.sprint));
-    if (this.grouping === "streams") {
-      for (const line of loaded.plan.streams) {
-        if (line.tasks.length === 0 && this.draft?.stream !== line.stream.path) continue;
-        const group = this.group(
-          parent,
-          line.stream.title,
-          `${sp(line.taken)}${line.need.need !== undefined ? ` / нужно ${sp(line.need.need)}` : ""} SP`,
-          line.need.need !== undefined && line.taken + 0.5 < line.need.need,
+  /** What is wrong with a stream's take, in words: deadline, pace, performers. */
+  private warningsOf(line: PlanStream, loaded: Loaded): string[] {
+    const { stream, need } = line;
+    const { sprint } = loaded;
+    const out: string[] = [];
+    const warn = (text: string): void => {
+      out.push(text);
+    };
+    if (need.overdue) {
+      warn(`Срок прошёл — нужен весь остаток, ${sp(need.remaining)} SP`);
+    } else if (need.need !== undefined && !this.onTrack(line) && stream.end) {
+      if (line.taken <= 0) {
+        warn(`Ничего не взято — к ${shortDate(stream.end)} не успеть`);
+      } else if (sprint.start && sprint.end) {
+        const start = dayIndexOf(sprint.start);
+        const length = dayIndexOf(sprint.end) - start + 1;
+        const finish = start + Math.ceil(need.remaining / line.taken) * length - 1;
+        const late = finish - dayIndexOf(stream.end);
+        warn(
+          late > 0
+            ? `В таком темпе финиш ~${shortDate(isoOfDayIndex(finish))} — позже срока на ${daysWord(late)}`
+            : `Взято меньше нужного темпа (${sp(need.need)} SP за спринт)`,
         );
-        const add = group.head.createDiv({
-          cls: "clickable-icon axonite-projects-plan-row-action",
-        });
-        setIcon(add, "plus");
-        setTooltip(add, "Набросать задачу в спринт");
-        add.addEventListener("click", () => {
-          this.draft = { stream: line.stream.path, value: "" };
-          void this.render();
-        });
-        for (const item of line.tasks) this.compositionRow(group.list, item, loaded);
-        if (this.draft?.stream === line.stream.path) this.renderDraft(group.list, loaded);
       }
-      const free = loaded.plan.streams.filter((line) => line.tasks.length === 0);
-      if (free.length > 0) {
-        const more = parent.createDiv({ cls: "axonite-projects-plan-add-stream" });
-        setIcon(more.createSpan(), "plus");
-        more.createSpan({ text: "Набросать задачу в другой стрим" });
-        more.addEventListener("click", (event) => {
-          const menu = new Menu();
-          for (const line of free) {
-            menu.addItem((menuItem) =>
-              menuItem.setTitle(line.stream.title).onClick(() => {
-                this.draft = { stream: line.stream.path, value: "" };
-                void this.render();
-              }),
-            );
-          }
-          menu.showAtMouseEvent(event);
-        });
-      }
-      if (loaded.plan.taken === 0 && loaded.plan.unestimated === 0 && !this.draft) {
-        parent.createDiv({
-          cls: "axonite-projects-plan-hint",
-          text: "Перетащите задачи из бэклога стримов или нажмите → у задачи.",
-        });
-      }
+    }
+    if (line.short && line.performersPoints !== undefined) {
+      warn(
+        `Исполнители могут взять ~${sp(line.performersPoints)} SP, а нужно ${sp(need.need ?? 0)}`,
+      );
+    }
+    return out;
+  }
+  /** The stream's warnings in a popup under its triangle; a second click closes it. */
+  private showWarnings(anchor: HTMLElement, warnings: readonly string[]): void {
+    if (this.closeWarnings) {
+      this.closeWarnings();
       return;
     }
-
-    for (const person of loaded.plan.persons) {
-      const line = person.capacity;
-      const group = this.group(
-        parent,
-        line.person.title,
-        `${sp(person.taken)}${person.points !== undefined ? ` / ~${sp(person.points)}` : ""} SP · ${formatAmount(line.days)} чел-дн`,
-        false,
-        person.points !== undefined && person.taken > person.points + 0.5,
-      );
-      this.dropZone(group.el, (item) => this.takeIn(item, loaded.sprint, line.person.path));
-      for (const item of person.tasks) this.compositionRow(group.list, item, loaded);
+    const popup = document.body.createDiv({ cls: "axonite-projects-plan-warn-popup" });
+    for (const text of warnings) {
+      const row = popup.createDiv({ cls: "axonite-projects-plan-warn" });
+      setIcon(row.createSpan(), "triangle-alert");
+      row.createSpan({ text });
     }
-    const { unassigned } = loaded.plan;
-    const group = this.group(parent, "Не назначено", `${sp(unassigned.taken)} SP`, false);
-    this.dropZone(group.el, (item) => this.takeIn(item, loaded.sprint, null));
-    for (const item of unassigned.tasks) this.compositionRow(group.list, item, loaded);
-  }
-
-  private group(
-    parent: HTMLElement,
-    title: string,
-    amount: string,
-    short: boolean,
-    over = false,
-  ): { el: HTMLElement; head: HTMLElement; list: HTMLElement } {
-    const el = parent.createDiv({ cls: "axonite-projects-plan-group" });
-    const head = el.createDiv({ cls: "axonite-projects-plan-group-head" });
-    head.createSpan({ cls: "axonite-projects-plan-group-title", text: title });
-    const value = head.createSpan({ cls: "axonite-projects-plan-group-amount", text: amount });
-    value.toggleClass("is-short", short);
-    value.toggleClass("is-over", over);
-    const list = el.createDiv({ cls: "axonite-projects-plan-group-list" });
-    return { el, head, list };
-  }
-
-  private compositionRow(parent: HTMLElement, item: PlanTask, loaded: Loaded): void {
-    const row = this.taskRow(parent, item, loaded, true);
-    const remove = row.createDiv({ cls: "clickable-icon axonite-projects-plan-row-action" });
-    setIcon(remove, "x");
-    setTooltip(remove, "Убрать из спринта");
-    remove.addEventListener("click", () => void this.takeOut(item, loaded.sprint));
-  }
-
-  /** A task's row: status, key, title, estimate, assignee and the marks. */
-  private taskRow(
-    parent: HTMLElement,
-    item: PlanTask,
-    loaded: Loaded,
-    inSprint: boolean,
-  ): HTMLElement {
-    const { task } = item;
-    const row = parent.createDiv({ cls: "axonite-projects-plan-task" });
-    row.draggable = true;
-    row.addEventListener("dragstart", (event) => {
-      event.dataTransfer?.setData(DRAG_TYPE, task.path);
-      if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
-      row.addClass("is-dragging");
+    this.closeWarnings = attachFilterPopup(popup, anchor, () => {
+      this.closeWarnings = null;
     });
-    row.addEventListener("dragend", () => row.removeClass("is-dragging"));
-    row.addEventListener("dblclick", () => this.openNote(task.path));
-    row.addEventListener("contextmenu", (event) =>
-      this.openTaskMenu(event, item, loaded, inSprint),
-    );
+  }
 
-    const status = row.createSpan({ cls: "axonite-projects-plan-task-status" });
-    setIcon(status, TASK_STATUS_ICONS[task.status]);
-    status.style.color = TASK_STATUS_COLORS[task.status];
-    setTooltip(status, TASK_STATUS_LABELS[task.status]);
-    if (task.trackerKey)
-      row.createSpan({ cls: "axonite-projects-plan-task-key", text: task.trackerKey });
-    const title = row.createSpan({ cls: "axonite-projects-plan-task-title", text: task.title });
-    setTooltip(title, task.title);
-    if (this.grouping === "persons" && inSprint) {
-      row.createSpan({ cls: "axonite-projects-plan-task-stream", text: item.stream.title });
-    }
-    if (!inSprint && item.place.name) {
-      const tag = row.createSpan({ cls: "axonite-projects-plan-tag", text: item.place.name });
-      setTooltip(tag, item.place.local ? "Запланирована в этот спринт" : "Спринт в Jira");
+  /** What a board card's chips do: the status and assignee menus, the estimate's field, «open». */
+  private cardHandlers(item: PlanTask, loaded: Loaded): Partial<TaskCardOptions> {
+    const { task } = item;
+    return {
+      onOpen: () => this.openNote(task.path),
+      onStatus: (event) => {
+        const menu = new Menu();
+        for (const status of TASK_STATUSES) {
+          menu.addItem((menuItem) => {
+            menuItem
+              .setTitle(TASK_STATUS_LABELS[status])
+              .setIcon(TASK_STATUS_ICONS[status])
+              .setChecked(status === task.status)
+              .onClick(() => {
+                if (status !== task.status) {
+                  void this.plugin.repository.setTaskStatus(task.path, status);
+                }
+              });
+            tintMenuIcon(menuItem, TASK_STATUS_COLORS[status]);
+          });
+        }
+        menu.showAtMouseEvent(event);
+      },
+      onEstimate: (chip) =>
+        this.editNumber(
+          chip,
+          task.estimate !== undefined ? formatEstimate(task.estimate) : "",
+          "SP",
+          async (value) => {
+            if (value !== (task.estimate ?? null)) {
+              await this.plugin.repository.setTaskEstimate(task.path, value);
+            }
+          },
+        ),
+      onAssignee: (event) => {
+        const menu = new Menu();
+        this.fillAssigneeMenu(menu, item, loaded);
+        menu.showAtMouseEvent(event);
+      },
+    };
+  }
+
+  private decorateGraphCard(
+    card: HTMLElement,
+    item: PlanTask,
+    inSprint: boolean,
+    loaded: Loaded,
+    shown: readonly (string | null)[],
+  ): void {
+    const { task } = item;
+    card.addClass(inSprint ? "is-taken" : "is-outside");
+    this.draggable(card, task.path);
+    card.addEventListener("dblclick", () => this.openNote(task.path));
+    card.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      this.openTaskMenu(event, item, loaded, inSprint);
+    });
+    const marks = taskGraphMarks(card);
+    if (item.waitsFor.length > 0) {
+      const warn = marks.createSpan({ cls: "axonite-projects-plan-task-warn" });
+      setIcon(warn, "hourglass");
+      setTooltip(warn, this.waitsText(item));
     }
     if (item.place.diverges) {
-      const mark = row.createSpan({ cls: "axonite-projects-plan-tag is-diverged", text: "≠ Jira" });
+      const mark = marks.createSpan({
+        cls: "axonite-projects-plan-tag is-diverged",
+        text: "≠ Jira",
+      });
       setTooltip(
         mark,
         `В Jira: ${task.trackerSprint?.name ?? "—"}. План в трекер не отправляется.`,
       );
     }
-    if (item.waitsFor.length > 0) {
-      const warn = row.createSpan({ cls: "axonite-projects-plan-task-warn" });
-      setIcon(warn, "hourglass");
-      setTooltip(warn, this.waitsText(item));
+    // A sprint the board has no column for (an earlier one, standing in the backlog).
+    if (!inSprint && item.place.name && !shown.includes(item.place.path)) {
+      const tag = marks.createSpan({ cls: "axonite-projects-plan-tag", text: item.place.name });
+      setTooltip(tag, item.place.local ? "Запланирована в этот спринт" : "Спринт в Jira");
     }
-    if (item.offPerformer) {
-      const warn = row.createSpan({ cls: "axonite-projects-plan-task-warn" });
-      setIcon(warn, "triangle-alert");
-      setTooltip(warn, "Исполнитель не из исполнителей стрима");
-    }
-    this.estimateCell(row, item);
-    this.assigneeCell(row, item, loaded);
-    return row;
+    const action = marks.createSpan({ cls: "clickable-icon axonite-projects-plan-graph-action" });
+    setIcon(action, inSprint ? "x" : "plus");
+    setTooltip(action, inSprint ? "Убрать из спринта" : `Взять в ${loaded.sprint.title}`);
+    action.addEventListener("click", (event) => {
+      event.stopPropagation();
+      void (inSprint ? this.takeOut(item, loaded.sprint) : this.takeIn(item, loaded.sprint));
+    });
   }
 
-  /** A task's context menu: its note, its Jira page, in / out of the sprint, the plan's reset. */
+  /** «Ждёт задачи вне спринта: …» for a task's {@link PlanTask.waitsFor}. */
+  private waitsText(item: PlanTask): string {
+    return [
+      "Ждёт задачи вне спринта:",
+      ...item.waitsFor.map(
+        (pred) => `${pred.trackerKey ? `${pred.trackerKey} ` : ""}${pred.title}`,
+      ),
+    ].join("\n");
+  }
+
+  // --- The team ------------------------------------------------------------------------
+
+  private renderTeam(parent: HTMLElement, loaded: Loaded): void {
+    const block = parent.createDiv({ cls: "axonite-projects-plan-block" });
+    const head = block.createDiv({ cls: "axonite-projects-plan-block-head" });
+    head.createSpan({ cls: "axonite-projects-plan-block-title", text: "Команда" });
+    // Who can take nothing this sprint and has nothing in it is left out.
+    const persons = loaded.plan.persons.filter(
+      (person) =>
+        person.points === undefined ||
+        Math.round(person.points * 10) > 0 ||
+        person.taken > 0 ||
+        person.unestimated > 0,
+    );
+    if (persons.length === 0) {
+      block.createDiv({ cls: "axonite-projects-plan-muted", text: "В спринте нет участников." });
+    }
+    for (const person of persons) this.renderPerson(block, person, loaded);
+  }
+
+  private renderPerson(parent: HTMLElement, person: PlanPerson, loaded: Loaded): void {
+    const line = person.capacity;
+    const row = parent.createDiv({ cls: "axonite-projects-plan-person" });
+    this.dropZone(row, (item) => this.takeIn(item, loaded.sprint, line.person.path));
+    const top = row.createDiv({ cls: "axonite-projects-plan-person-top" });
+    const name = top.createSpan({
+      cls: "axonite-projects-plan-person-name",
+      text: line.person.title,
+    });
+    if (line.guest) name.createSpan({ cls: "axonite-projects-capacity-guest", text: "гость" });
+    const days = top.createSpan({ cls: "axonite-projects-plan-days" });
+    const absent = new Set(line.absent);
+    const duty = new Set(line.duty);
+    const capacity = loaded.capacity;
+    for (let day = capacity?.start ?? 0; capacity && day <= capacity.end; day++) {
+      const cell = days.createSpan({ cls: "axonite-projects-plan-day" });
+      // A gap before every Monday but the first day: the weeks read apart.
+      if (day > capacity.start && new Date(day * 86_400_000).getUTCDay() === 1) {
+        cell.addClass("is-week-start");
+      }
+      let what = "работа";
+      if (isWeekend(day)) {
+        cell.addClass("is-weekend");
+        what = "выходной";
+      } else if (absent.has(day)) {
+        cell.addClass("is-absent");
+        what = "отсутствие";
+      } else if (duty.has(day)) {
+        cell.addClass("is-duty");
+        what = "дежурство";
+      }
+      setTooltip(cell, `${dayLabel(day)} · ${what}`, { delay: 200 });
+    }
+    this.meter(row, person.taken, person.points);
+    // Under the days and the meter: the notes (share, unestimated) left, «взято / может» right.
+    const bottom = row.createDiv({ cls: "axonite-projects-plan-person-bottom" });
+    const notes: string[] = [];
+    if (line.share < 1) notes.push(`доля ${Math.round(line.share * 100)}%`);
+    if (person.unestimated > 0) notes.push(`+${tasksWord(person.unestimated)} без оценки`);
+    bottom.createSpan({ cls: "axonite-projects-plan-person-notes", text: notes.join(" · ") });
+    const amount = bottom.createSpan({ cls: "axonite-projects-plan-person-amount" });
+    const over = person.points !== undefined && person.taken > person.points + 0.5;
+    amount.toggleClass("is-over", over);
+    const taken = amount.createSpan({ text: `${sp(person.taken)} / ` });
+    setTooltip(taken, "Взято в спринт, SP");
+    const can = amount.createSpan({ cls: "axonite-projects-plan-can" });
+    can.setText(
+      person.points === undefined
+        ? "?"
+        : `${person.source === "team" ? "~" : ""}${sp(Math.round(person.points * 10) / 10)}`,
+    );
+    can.toggleClass("is-override", person.source === "sprint");
+    setTooltip(can, this.pointsTooltip(person, loaded));
+    can.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.editNumber(
+        can,
+        person.source === "sprint" && person.points !== undefined ? sp(person.points) : "",
+        person.normPoints !== undefined
+          ? sp(Math.round(person.normPoints * 10) / 10)
+          : person.points !== undefined
+            ? sp(Math.round(person.points))
+            : "SP",
+        (value) =>
+          this.plugin.repository.setSprintPersonPoints(
+            loaded.sprint.path,
+            loaded.participants,
+            line.person,
+            value,
+          ),
+      );
+    });
+    name.addEventListener("click", (event) => this.openPersonMenu(event, person, can, loaded));
+    row.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      this.openPersonMenu(event, person, can, loaded);
+    });
+  }
+
+  /** How a participant's «может» is made up, in words. */
+  private pointsTooltip(person: PlanPerson, loaded: Loaded): string {
+    const line = person.capacity;
+    const parts: string[] = [];
+    if (person.source) parts.push(POINTS_SOURCE_TEXT[person.source]);
+    const norm = line.person.sprintPoints;
+    const available = line.workdays > 0 ? line.days / line.workdays : 0;
+    if (norm !== undefined) {
+      parts.push(`Норма ${sp(norm)} SP за спринт × доступность ${Math.round(available * 100)}%`);
+    } else {
+      const suggested = suggestedNorm(line.workdays, loaded.rate);
+      parts.push(
+        suggested !== undefined
+          ? `Нормы нет — по ставке команды это ~${suggested} SP за спринт`
+          : "Нормы нет, ставки команды ещё нет",
+      );
+    }
+    const lost: string[] = [];
+    if (line.absenceDays > 0) lost.push(`отсутствие ${daysWord(line.absenceDays)}`);
+    if (line.dutyDays > 0)
+      lost.push(`дежурство ${daysWord(line.dutyDays)} × ${formatAmount(loaded.team.dutyLoad)}`);
+    if (line.share < 1) lost.push(`доля ${Math.round(line.share * 100)}%`);
+    if (lost.length > 0) parts.push(`Минус: ${lost.join(", ")}`);
+    parts.push(`${formatAmount(line.days)} чел-дн из ${line.workdays}`);
+    parts.push("Клик — задать число на этот спринт, меню имени — норма");
+    return parts.join("\n");
+  }
+
+  private openPersonMenu(
+    event: MouseEvent,
+    person: PlanPerson,
+    can: HTMLElement,
+    loaded: Loaded,
+  ): void {
+    const line = person.capacity;
+    const norm = line.person.sprintPoints;
+    const menu = new Menu();
+    menu.addItem((item) =>
+      item
+        .setTitle(norm !== undefined ? `Норма: ${sp(norm)} SP за спринт…` : "Задать норму…")
+        .setIcon("gauge")
+        .onClick(() =>
+          // After the menu has closed and given the focus back, or the field would lose it at once.
+          window.setTimeout(
+            () =>
+              this.editNumber(
+                can,
+                norm !== undefined ? sp(norm) : "",
+                ((suggested) => (suggested !== undefined ? `норма ~${suggested}` : "норма"))(
+                  suggestedNorm(line.workdays, loaded.rate),
+                ),
+                (value) => this.plugin.repository.setPersonSprintPoints(line.person.path, value),
+              ),
+            50,
+          ),
+        ),
+    );
+    if (person.source === "sprint") {
+      menu.addItem((item) =>
+        item
+          .setTitle("Вернуть норму на этот спринт")
+          .setIcon("rotate-ccw")
+          .onClick(
+            () =>
+              void this.plugin.repository.setSprintPersonPoints(
+                loaded.sprint.path,
+                loaded.participants,
+                line.person,
+                null,
+              ),
+          ),
+      );
+    }
+    menu.addSeparator();
+    menu.addItem((item) =>
+      item
+        .setTitle("Открыть заметку")
+        .setIcon("file-text")
+        .onClick(() => this.openNote(line.person.path)),
+    );
+    menu.showAtMouseEvent(event);
+  }
+
+  /**
+   * Turns `cell` into a number field: Enter or leaving it writes through `save` (blank —
+   * `null`), Escape gives up.
+   */
+  private editNumber(
+    cell: HTMLElement,
+    value: string,
+    placeholder: string,
+    save: (value: number | null) => Promise<void>,
+  ): void {
+    // A chip (a button) is hidden behind the field rather than emptied — a field inside
+    // a button would not take the keys.
+    const replace = cell.tagName === "BUTTON";
+    const text = cell.getText();
+    let input: HTMLInputElement;
+    if (replace) {
+      input = createEl("input", {
+        type: "text",
+        cls: "axonite-projects-plan-number",
+        attr: { placeholder },
+      });
+      cell.after(input);
+      cell.hide();
+    } else {
+      cell.empty();
+      input = cell.createEl("input", {
+        type: "text",
+        cls: "axonite-projects-plan-number",
+        attr: { placeholder },
+      });
+    }
+    input.value = value;
+    input.addEventListener("click", (event) => event.stopPropagation());
+    input.focus();
+    input.select();
+    let done = false;
+    const finish = async (write: boolean): Promise<void> => {
+      if (done) return;
+      done = true;
+      const parsed = parseAmount(input.value);
+      input.blur();
+      if (write && input.value.trim() !== value) {
+        if (parsed === undefined) {
+          new Notice(`Не понял число «${input.value}».`);
+        } else {
+          try {
+            await save(parsed);
+          } catch (error) {
+            console.error(error);
+            new Notice(error instanceof Error ? error.message : "Не удалось сохранить.");
+          }
+        }
+      }
+      if (replace) {
+        input.remove();
+        cell.show();
+      } else if (cell.isConnected) cell.setText(text);
+      void this.render();
+    };
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") void finish(true);
+      if (event.key === "Escape") void finish(false);
+    });
+    input.addEventListener("blur", () => void finish(true));
+  }
+
+  /** A task's context menu: its note, its Jira page, in / out of the sprint, the assignee. */
   private openTaskMenu(event: MouseEvent, item: PlanTask, loaded: Loaded, inSprint: boolean): void {
     const { task } = item;
     const menu = new Menu();
+    menu.addItem((menuItem) =>
+      inSprint
+        ? menuItem
+            .setTitle("Убрать из спринта")
+            .setIcon("x")
+            .onClick(() => void this.takeOut(item, loaded.sprint))
+        : menuItem
+            .setTitle(`Взять в ${loaded.sprint.title}`)
+            .setIcon("plus")
+            .onClick(() => void this.takeIn(item, loaded.sprint)),
+    );
+    if (!isTrackerTask(task)) {
+      menu.addItem((menuItem) => {
+        menuItem.setTitle("Исполнитель").setIcon("user");
+        const submenu = (menuItem as unknown as { setSubmenu: () => Menu }).setSubmenu();
+        this.fillAssigneeMenu(submenu, item, loaded);
+      });
+    }
+    menu.addSeparator();
     menu.addItem((menuItem) =>
       menuItem
         .setTitle("Открыть заметку")
@@ -729,17 +1345,6 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
           .onClick(() => window.open(task.trackerUrl, "_blank")),
       );
     }
-    menu.addItem((menuItem) =>
-      inSprint
-        ? menuItem
-            .setTitle("Убрать из спринта")
-            .setIcon("x")
-            .onClick(() => void this.takeOut(item, loaded.sprint))
-        : menuItem
-            .setTitle(`Взять в ${loaded.sprint.title}`)
-            .setIcon("arrow-right")
-            .onClick(() => void this.takeIn(item, loaded.sprint)),
-    );
     if (item.place.local) {
       menu.addItem((menuItem) =>
         menuItem
@@ -751,77 +1356,19 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     menu.showAtMouseEvent(event);
   }
 
-  private estimateCell(row: HTMLElement, item: PlanTask): void {
-    const { task } = item;
-    const cell = row.createSpan({ cls: "axonite-projects-plan-task-estimate" });
-    cell.setText(task.estimate !== undefined ? formatEstimate(task.estimate) : "—");
-    cell.toggleClass("is-missing", task.estimate === undefined);
-    setTooltip(cell, "Оценка, SP — клик меняет");
-    cell.addEventListener("click", (event) => {
-      event.stopPropagation();
-      cell.empty();
-      const input = cell.createEl("input", {
-        type: "text",
-        value: task.estimate !== undefined ? formatEstimate(task.estimate) : "",
-      });
-      input.focus();
-      input.select();
-      let done = false;
-      const commit = async (save: boolean): Promise<void> => {
-        if (done) return;
-        done = true;
-        const text = input.value.trim().replace(",", ".");
-        const value = text === "" ? null : Number(text);
-        if (save && (value === null || (Number.isFinite(value) && value >= 0))) {
-          if (value !== (task.estimate ?? null)) {
-            await this.plugin.repository.setTaskEstimate(task.path, value);
-          }
-        }
-        input.blur();
-        void this.render();
-      };
-      input.addEventListener("keydown", (key) => {
-        if (key.key === "Enter") void commit(true);
-        if (key.key === "Escape") void commit(false);
-      });
-      input.addEventListener("blur", () => void commit(true));
-    });
-  }
-
-  private assigneeCell(row: HTMLElement, item: PlanTask, loaded: Loaded): void {
-    const { task } = item;
-    const cell = row.createSpan({ cls: "axonite-projects-plan-task-assignee" });
-    const name = task.assigneePath ? this.personName(loaded, task.assigneePath) : null;
-    cell.setText(name ?? "—");
-    cell.toggleClass("is-missing", name === null);
-    if (isTrackerTask(task)) {
-      setTooltip(cell, "Исполнителя задачи из Jira меняют в Jira");
-      cell.addClass("is-locked");
-      return;
-    }
-    cell.addEventListener("click", (event) => {
-      event.stopPropagation();
-      this.openAssigneeMenu(event, item, loaded);
-    });
-  }
-
-  private openAssigneeMenu(event: MouseEvent, item: PlanTask, loaded: Loaded): void {
+  /** The persons to assign the task to: the stream's performers and the sprint's first. */
+  private fillAssigneeMenu(menu: Menu, item: PlanTask, loaded: Loaded): void {
     const { task, stream } = item;
-    const menu = new Menu();
     const participants = new Set(loaded.capacity?.persons.map((line) => line.person.path) ?? []);
     const performers = stream.performerPaths;
-    const ordered = [...loaded.project.persons].sort((a, b) => {
-      const rank = (path: string): number =>
-        (performers.length === 0 || performers.includes(path) ? 0 : 2) +
-        (participants.has(path) ? 0 : 1);
-      return rank(a.path) - rank(b.path) || a.title.localeCompare(b.title);
-    });
-    let section = -1;
+    const rank = (path: string): number =>
+      (performers.length === 0 || performers.includes(path) ? 0 : 2) +
+      (participants.has(path) ? 0 : 1);
+    const ordered = [...loaded.project.persons].sort(
+      (a, b) => rank(a.path) - rank(b.path) || a.title.localeCompare(b.title),
+    );
     for (const person of ordered) {
       const performer = performers.length === 0 || performers.includes(person.path);
-      const rank = performer ? 0 : 1;
-      if (section !== -1 && rank !== section) menu.addSeparator();
-      section = rank;
       menu.addItem((menuItem) => {
         menuItem
           .setTitle(person.title + (participants.has(person.path) ? "" : " (не в спринте)"))
@@ -839,7 +1386,6 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
           .onClick(() => void this.plugin.repository.setTaskAssignee(task.path, null)),
       );
     }
-    menu.showAtMouseEvent(event);
   }
 
   private openPerformersMenu(event: MouseEvent, loaded: Loaded, line: PlanStream): void {
@@ -872,233 +1418,18 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     menu.showAtMouseEvent(event);
   }
 
-  // --- Graphs: each stream's tasks with their links ------------------------------------
-
-  /**
-   * Each stream's open tasks and the sprint's ones as a graph (`renderTaskGraph`), laid
-   * out as on the stream's tasks screen: the sprint's tasks stand out, the rest are
-   * faded; «+» / «×» on a card takes it in or out, a card drags onto a person.
-   */
-  private renderGraphs(parent: HTMLElement, loaded: Loaded): void {
-    const list = parent.createDiv({ cls: "axonite-projects-plan-graphs" });
-    const legend = list.createDiv({ cls: "axonite-projects-plan-hint is-legend" });
-    legend.setText(
-      `Выделены задачи ${loaded.sprint.title}; бледные — открытые задачи вне спринта. «+» берёт задачу в спринт, ⏳ — ждёт задачу вне спринта.`,
-    );
-    this.dropZone(list, (item) => this.takeIn(item, loaded.sprint));
-    for (const line of loaded.plan.streams) {
-      const items = [...line.tasks, ...line.backlog];
-      if (items.length === 0) continue;
-      this.renderStreamGraph(list, line, items, loaded);
-    }
-  }
-
-  private renderStreamGraph(
-    parent: HTMLElement,
-    line: PlanStream,
-    items: PlanTask[],
-    loaded: Loaded,
-  ): void {
-    const { stream, need } = line;
-    const section = parent.createDiv({ cls: "axonite-projects-plan-graph" });
-    const head = section.createDiv({ cls: "axonite-projects-plan-group-head" });
-    const title = head.createSpan({
-      cls: "axonite-projects-plan-group-title axonite-projects-plan-stream-title",
-      text: stream.title,
-    });
-    setTooltip(title, "Открыть задачи стрима");
-    title.addEventListener("click", () => void openStreamTasksTab(this.app.workspace, stream.path));
-    const amount = head.createSpan({
-      cls: "axonite-projects-plan-group-amount",
-      text: `${tasksWord(line.tasks.length)} в спринте · ${sp(line.taken)}${need.need !== undefined ? ` / нужно ${sp(need.need)}` : ""} SP${stream.end ? ` · срок ${shortDate(stream.end)}` : ""}`,
-    });
-    amount.toggleClass("is-short", need.need !== undefined && line.taken + 0.5 < need.need);
-
-    const inSprint = new Set(line.tasks.map((item) => item.task.path));
-    const byPath = new Map(items.map((item) => [item.task.path, item]));
-    const waiting = new Set(
-      line.tasks.flatMap((item) => item.waitsFor.map((pred) => `${pred.path}\n${item.task.path}`)),
-    );
-    renderTaskGraph(
-      section,
-      items.map((item) => item.task),
-      {
-        positions: new Map(Object.entries(this.plugin.taskPositions(stream.path))),
-        personName: (path) => this.personName(loaded, path),
-        markLink: (link) => waiting.has(`${link.from}\n${link.to}`),
-        decorate: (card, task) => {
-          const item = byPath.get(task.path);
-          if (!item) return;
-          this.decorateGraphCard(card, item, inSprint.has(task.path), loaded);
-        },
-      },
-    );
-  }
-
-  private decorateGraphCard(
-    card: HTMLElement,
-    item: PlanTask,
-    inSprint: boolean,
-    loaded: Loaded,
-  ): void {
-    const { task } = item;
-    card.addClass(inSprint ? "is-taken" : "is-outside");
-    card.draggable = true;
-    card.addEventListener("dragstart", (event) => {
-      event.dataTransfer?.setData(DRAG_TYPE, task.path);
-      if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
-      card.addClass("is-dragging");
-    });
-    card.addEventListener("dragend", () => card.removeClass("is-dragging"));
-    card.addEventListener("dblclick", () => this.openNote(task.path));
-    card.addEventListener("contextmenu", (event) => {
-      event.preventDefault();
-      this.openTaskMenu(event, item, loaded, inSprint);
-    });
-    const marks = taskGraphMarks(card);
-    if (item.waitsFor.length > 0) {
-      const warn = marks.createSpan({ cls: "axonite-projects-plan-task-warn" });
-      setIcon(warn, "hourglass");
-      setTooltip(warn, this.waitsText(item));
-    }
-    if (item.place.diverges) {
-      const mark = marks.createSpan({
-        cls: "axonite-projects-plan-tag is-diverged",
-        text: "≠ Jira",
-      });
-      setTooltip(
-        mark,
-        `В Jira: ${task.trackerSprint?.name ?? "—"}. План в трекер не отправляется.`,
-      );
-    }
-    if (!inSprint && item.place.name) {
-      const tag = marks.createSpan({ cls: "axonite-projects-plan-tag", text: item.place.name });
-      setTooltip(tag, item.place.local ? "Запланирована в этот спринт" : "Спринт в Jira");
-    }
-    const action = marks.createSpan({ cls: "clickable-icon axonite-projects-plan-graph-action" });
-    setIcon(action, inSprint ? "x" : "plus");
-    setTooltip(action, inSprint ? "Убрать из спринта" : `Взять в ${loaded.sprint.title}`);
-    action.addEventListener("click", (event) => {
-      event.stopPropagation();
-      void (inSprint ? this.takeOut(item, loaded.sprint) : this.takeIn(item, loaded.sprint));
-    });
-  }
-
-  /** «Ждёт задачи вне спринта: …» for a task's {@link PlanTask.waitsFor}. */
-  private waitsText(item: PlanTask): string {
-    return [
-      "Ждёт задачи вне спринта:",
-      ...item.waitsFor.map(
-        (pred) => `${pred.trackerKey ? `${pred.trackerKey} ` : ""}${pred.title}`,
-      ),
-    ].join("\n");
-  }
-
-  // --- Sketching a task ----------------------------------------------------------------
-
-  private renderDraft(parent: HTMLElement, loaded: Loaded): void {
-    const draft = this.draft;
-    if (!draft) return;
-    const row = parent.createDiv({ cls: "axonite-projects-plan-task is-draft" });
-    const input = row.createEl("input", {
-      type: "text",
-      cls: "axonite-projects-plan-draft",
-      attr: { placeholder: "Новая задача — Enter создаёт, Esc закрывает" },
-    });
-    input.value = draft.value;
-    input.addEventListener("input", () => {
-      draft.value = input.value;
-    });
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") {
-        this.draft = null;
-        input.blur();
-        void this.render();
-      } else if (event.key === "Enter" && !event.isComposing) {
-        event.preventDefault();
-        void this.createDraft(draft, loaded.sprint);
-      }
-    });
-    // Leaving an empty draft closes it; a redraw re-creates the field and takes the focus back.
-    input.addEventListener("blur", () => {
-      window.setTimeout(() => {
-        if (this.draft === draft && draft.value.trim() === "" && !this.draftFocused()) {
-          this.draft = null;
-          void this.render();
-        }
-      }, 150);
-    });
-  }
-
-  private focusDraft(): void {
-    if (!this.draft) return;
-    const input = this.contentEl.querySelector<HTMLInputElement>(".axonite-projects-plan-draft");
-    if (!input) return;
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
-  }
-
-  private async createDraft(draft: Draft, sprint: Sprint): Promise<void> {
-    const title = draft.value.trim();
-    if (!title) return;
-    try {
-      const file = await this.plugin.repository.createTask(draft.stream, title);
-      await this.plugin.repository.setTaskPlanSprint(file.path, sprint.path);
-      draft.value = "";
-      if (this.draft === draft) this.draft = { stream: draft.stream, value: "" };
-    } catch (error) {
-      new Notice(error instanceof Error ? error.message : "Не удалось создать задачу.");
-      console.error(error);
-    }
-  }
-
-  // --- People ----------------------------------------------------------------------------
-
-  private renderPeople(root: HTMLElement, loaded: Loaded): void {
-    const strip = root.createDiv({ cls: "axonite-projects-plan-people" });
-    strip.createDiv({ cls: "axonite-projects-plan-caption", text: "Люди" });
-    const grid = strip.createDiv({ cls: "axonite-projects-plan-people-grid" });
-    if (loaded.plan.persons.length === 0) {
-      grid.createDiv({ cls: "axonite-projects-plan-muted", text: "В спринте нет участников." });
-    }
-    for (const person of loaded.plan.persons) {
-      const line = person.capacity;
-      const cell = grid.createDiv({ cls: "axonite-projects-plan-person" });
-      this.dropZone(cell, (item) => this.takeIn(item, loaded.sprint, line.person.path));
-      const head = cell.createDiv({ cls: "axonite-projects-plan-person-head" });
-      head.createSpan({ cls: "axonite-projects-plan-person-name", text: line.person.title });
-      const amount = head.createSpan({
-        cls: "axonite-projects-plan-person-amount",
-        text: `${sp(person.taken)}${person.points !== undefined ? ` / ~${sp(person.points)}` : ""} SP`,
-      });
-      const over = person.points !== undefined && person.taken > person.points + 0.5;
-      amount.toggleClass("is-over", over);
-      this.meter(cell, person.taken, person.points);
-      const notes: string[] = [`${formatAmount(line.days)} чел-дн`];
-      if (line.absenceDays > 0) notes.push(`отсутствие ${line.absenceDays} дн`);
-      if (line.dutyDays > 0) notes.push(`дежурство ${line.dutyDays} дн`);
-      if (line.share < 1) notes.push(`доля ${Math.round(line.share * 100)}%`);
-      if (person.unestimated > 0) notes.push(`+${person.unestimated} без оценки`);
-      if (over) notes.push("перегруз");
-      cell.createDiv({ cls: "axonite-projects-plan-person-notes", text: notes.join(" · ") });
-    }
-    const { unassigned } = loaded.plan;
-    if (unassigned.tasks.length > 0) {
-      const cell = grid.createDiv({ cls: "axonite-projects-plan-person is-unassigned" });
-      const head = cell.createDiv({ cls: "axonite-projects-plan-person-head" });
-      head.createSpan({ cls: "axonite-projects-plan-person-name", text: "Не назначено" });
-      head.createSpan({
-        cls: "axonite-projects-plan-person-amount",
-        text: `${sp(unassigned.taken)} SP`,
-      });
-      cell.createDiv({
-        cls: "axonite-projects-plan-person-notes",
-        text: tasksWord(unassigned.tasks.length),
-      });
-    }
-  }
-
   // --- Writes ----------------------------------------------------------------------------
+
+  /** Makes `el` a drag source of the task at `path`. */
+  private draggable(el: HTMLElement, path: string): void {
+    el.draggable = true;
+    el.addEventListener("dragstart", (event) => {
+      event.dataTransfer?.setData(DRAG_TYPE, path);
+      if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+      el.addClass("is-dragging");
+    });
+    el.addEventListener("dragend", () => el.removeClass("is-dragging"));
+  }
 
   /** Makes `el` take dropped tasks: `onDrop` gets the task dragged from this screen. */
   private dropZone(el: HTMLElement, onDrop: (item: PlanTask) => void | Promise<void>): void {
@@ -1177,4 +1508,35 @@ export async function openSprintPlanTab(workspace: Workspace, sprintPath: string
     state: { sprint: sprintPath } satisfies SprintPlanViewState,
   });
   await workspace.revealLeaf(leaf);
+}
+
+/**
+ * The Gantt's fades on the plan's board (`ProjectGanttView.updateFades`): one is shown
+ * only where something is hidden behind it. At the top it hangs under the lowest pinned
+ * band — a stream's head while its tasks scroll under it, else a section's band, else
+ * the sprints' head; at the right and bottom while there is more to scroll to.
+ */
+function updateBoardFades(frame: HTMLElement, scroll: HTMLElement): void {
+  const { scrollTop, scrollLeft, scrollWidth, scrollHeight, clientWidth, clientHeight } = scroll;
+  // A pinned band is stuck while what follows it runs under it.
+  const stuck = (el: HTMLElement): boolean => {
+    const next = el.nextElementSibling;
+    return (
+      next instanceof HTMLElement &&
+      next.getBoundingClientRect().top < el.getBoundingClientRect().bottom - 0.5
+    );
+  };
+  let covered = false;
+  const mark = (selector: string): void => {
+    for (const el of Array.from(scroll.querySelectorAll<HTMLElement>(selector))) {
+      const on = !covered && stuck(el);
+      el.toggleClass("is-stuck", on);
+    }
+    covered ||= scroll.querySelector(`${selector}.is-stuck`) !== null;
+  };
+  mark(".axonite-projects-sboard-lane-head");
+  mark(".axonite-projects-sboard-section");
+  frame.toggleClass("is-clipped-top", scrollTop > 0 && !covered);
+  frame.toggleClass("is-clipped-right", scrollLeft + clientWidth < scrollWidth - 1);
+  frame.toggleClass("is-clipped-bottom", scrollTop + clientHeight < scrollHeight - 1);
 }

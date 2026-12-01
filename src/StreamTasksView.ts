@@ -22,6 +22,7 @@ import { ForecastBasisStore, renderBurndown } from "@/BurndownChart";
 import { burndownSprints } from "@/burndown";
 import { withPlannedSprints } from "@/sprintPlan";
 import { renderTaskOverview, sprintDates } from "@/TaskOverview";
+import { renderTaskCard } from "@/TaskCard";
 import { roundedPath, RouteEdge, RouteGrid, routeHops, routeLinks, RouteSpan } from "@/taskRoutes";
 import {
   formatEstimate,
@@ -36,7 +37,6 @@ import {
   prunePositions,
   sortPositionsByKey,
   StreamTask,
-  TASK_FLAG_COLORS,
   TASK_FLAG_ICONS,
   TASK_FLAG_LABELS,
   TASK_FLAGS,
@@ -44,7 +44,6 @@ import {
   TASK_STATUS_ICONS,
   TASK_STATUS_LABELS,
   TASK_STATUSES,
-  TaskFlag,
   TaskStatus,
   taskDependencyTargets,
   TaskLink,
@@ -52,17 +51,6 @@ import {
   TaskPlacement,
   TaskFilter,
   TaskPosition,
-  leadingPullRequest,
-  leadingReview,
-  PullRequest,
-  PULL_REQUEST_REVIEW_COLORS,
-  PULL_REQUEST_REVIEW_ICONS,
-  pullRequestReviewText,
-  pullRequestLabel,
-  PULL_REQUEST_STATUS_COLORS,
-  PULL_REQUEST_STATUS_ICONS,
-  PULL_REQUEST_STATUS_LABELS,
-  shortTitle,
   projectOnSprints,
   SprintGroup,
 } from "@/tasks";
@@ -1152,12 +1140,52 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
    * chips inert, as there is no note yet to move or change.
    */
   private renderCard(cell: HTMLElement, task: StreamTask, draft = false): void {
-    const card = cell.createDiv({ cls: "axonite-projects-task-card" });
-    card.addClass(`is-status-${task.status}`);
-    for (const flag of task.flags) card.addClass(`is-${flag}`);
-    card.style.setProperty("--axonite-task-status-color", TASK_STATUS_COLORS[task.status]);
+    // Only the broken link's arrow is red; both ends carry a ⚠ explaining it.
+    const conflicts = this.placement?.conflicts ?? [];
+    const waits = conflicts.filter((link) => link.to === task.path);
+    const awaited = conflicts.filter((link) => link.from === task.path);
+    const conflict =
+      waits.length > 0 || awaited.length > 0
+        ? [
+            "Зависимость нарушена:",
+            ...waits.map((link) => `ждёт «${this.taskTitle(link.from)}», а стоит не правее`),
+            ...awaited.map((link) => `«${this.taskTitle(link.to)}» ждёт её, а стоит не правее`),
+          ].join("\n")
+        : undefined;
+    const card = renderTaskCard(cell, task, {
+      personName: (path) => this.personTitle(path),
+      draft,
+      conflict,
+      renderTitle: (head) => this.renderCardTitle(head, task, draft),
+      renderEstimate: (meta) => this.renderEstimateField(meta, task),
+      onTitle: () => this.beginEdit({ kind: "title", path: task.path, value: task.title }),
+      onOpen: () => this.openNote(task.path),
+      onStatus: (event) => {
+        const menu = new Menu();
+        menu.setUseNativeMenu(false);
+        this.fillStatusMenu(menu, task);
+        menu.showAtMouseEvent(event);
+      },
+      onEstimate: () =>
+        this.beginEdit({
+          kind: "estimate",
+          path: task.path,
+          value: task.estimate === undefined ? "" : formatEstimate(task.estimate),
+        }),
+      onAssignee: (event) => {
+        const menu = new Menu();
+        menu.setUseNativeMenu(false);
+        this.fillAssigneeMenu(menu, task);
+        menu.showAtMouseEvent(event);
+      },
+      onFlags: (event) => {
+        const menu = new Menu();
+        menu.setUseNativeMenu(false);
+        this.fillFlagsMenu(menu, task);
+        menu.showAtMouseEvent(event);
+      },
+    });
     if (!draft) {
-      card.dataset.path = task.path;
       this.cardEls.set(task.path, card);
       if (this.selection.has(task.path)) card.addClass("is-selected");
       // ⌘ / Ctrl / Shift + click adds the task to the selection or takes it out — caught
@@ -1178,7 +1206,8 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       );
     }
 
-    const grip = card.createDiv({ cls: "axonite-projects-task-grip" });
+    const grip = createDiv({ cls: "axonite-projects-task-grip" });
+    card.prepend(grip);
     setIcon(grip, "grip-vertical");
     setTooltip(
       grip,
@@ -1191,107 +1220,6 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     if (draft || this.sprintsMode) grip.setAttribute("inert", "");
     else grip.addEventListener("pointerdown", (event) => this.beginMoveDrag(event, task));
 
-    // Верхняя строка — ключ трекера слева, значки справа; под ней — название во всю ширину.
-    const top = card.createDiv({ cls: "axonite-projects-task-top" });
-    if (task.trackerKey) {
-      const key = top.createEl("a", {
-        cls: "axonite-projects-task-key",
-        text: task.trackerKey,
-        href: task.trackerUrl ?? "#",
-      });
-      if (!task.trackerUrl) key.addEventListener("click", (event) => event.preventDefault());
-    }
-    if (task.pullRequests.length > 0) this.renderPullRequests(top, task);
-    if (!draft) {
-      const open = top.createEl("button", { cls: "axonite-projects-task-open clickable-icon" });
-      open.type = "button";
-      setIcon(open, "file-text");
-      setTooltip(open, "Открыть заметку");
-      open.addEventListener("click", () => this.openNote(task.path));
-    }
-
-    const head = card.createDiv({ cls: "axonite-projects-task-head" });
-    if (draft) {
-      const input = this.titleField(head, "draft", "Название задачи", {
-        enter: () => void this.commitDraft(input),
-        escape: () => this.closeEdit(),
-      });
-      input.value = this.edit?.kind === "draft" ? this.edit.value : "";
-      input.addEventListener("input", () => {
-        if (this.edit?.kind === "draft") this.edit.value = input.value;
-      });
-      input.addEventListener("blur", () => {
-        if (this.rebuilding || this.edit?.kind !== "draft") return;
-        if (input.value.trim().length > 0) void this.commitDraft(input, true);
-        else this.closeEdit();
-      });
-    } else if (this.edit?.kind === "title" && this.edit.path === task.path) {
-      const edit = this.edit;
-      const input = this.titleField(head, "title", "", {
-        enter: () => void this.commitTitle(task, input.value),
-        escape: () => this.closeEdit(),
-      });
-      input.value = edit.value;
-      input.addEventListener("input", () => (edit.value = input.value));
-      input.addEventListener("blur", () => {
-        if (!this.rebuilding && this.edit === edit) void this.commitTitle(task, input.value);
-      });
-    } else {
-      const title = head.createDiv({ cls: "axonite-projects-task-title", text: task.title });
-      setTooltip(title, task.title, { delay: 600 });
-      title.addEventListener("click", () =>
-        this.beginEdit({ kind: "title", path: task.path, value: task.title }),
-      );
-    }
-
-    const meta = card.createDiv({ cls: "axonite-projects-task-meta" });
-    if (draft) meta.setAttribute("inert", "");
-    this.renderStatusChip(meta, task);
-    this.renderEstimateChip(meta, task);
-    this.renderAssigneeChip(meta, task);
-    // Only the broken link's arrow is red; both ends carry a ⚠ explaining it.
-    const conflicts = this.placement?.conflicts ?? [];
-    const waits = conflicts.filter((link) => link.to === task.path);
-    const awaited = conflicts.filter((link) => link.from === task.path);
-    if (waits.length > 0 || awaited.length > 0) {
-      const warn = meta.createSpan({ cls: "axonite-projects-task-conflict" });
-      setIcon(warn, "triangle-alert");
-      setTooltip(
-        warn,
-        [
-          "Зависимость нарушена:",
-          ...waits.map((link) => `ждёт «${this.taskTitle(link.from)}», а стоит не правее`),
-          ...awaited.map((link) => `«${this.taskTitle(link.to)}» ждёт её, а стоит не правее`),
-        ].join("\n"),
-      );
-    }
-    const flags = meta.createEl("button", { cls: "axonite-projects-task-flags" });
-    flags.type = "button";
-    const shown: TaskFlag[] = task.flags.length > 0 ? task.flags : [];
-    for (const flag of shown) {
-      const icon = flags.createSpan({ cls: "axonite-projects-task-flag" });
-      setIcon(icon, TASK_FLAG_ICONS[flag]);
-      icon.style.color = TASK_FLAG_COLORS[flag];
-    }
-    if (task.localOnly)
-      setIcon(flags.createSpan({ cls: "axonite-projects-task-flag" }), "cloud-off");
-    if (shown.length === 0 && !task.localOnly) {
-      flags.addClass("is-empty");
-      setIcon(flags.createSpan({ cls: "axonite-projects-task-flag" }), "flag");
-    }
-    setTooltip(
-      flags,
-      [
-        ...shown.map((flag) => TASK_FLAG_LABELS[flag]),
-        ...(task.localOnly ? ["Не отправлять в трекер"] : []),
-      ].join(", ") || "Флаги",
-    );
-    flags.addEventListener("click", (event) => {
-      const menu = new Menu();
-      menu.setUseNativeMenu(false);
-      this.fillFlagsMenu(menu, task);
-      menu.showAtMouseEvent(event);
-    });
     if (draft) return;
 
     const port = card.createDiv({ cls: "axonite-projects-task-port is-out" });
@@ -1313,159 +1241,63 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     card.addEventListener("pointerleave", () => this.highlightLinks(task.path, false));
   }
 
-  /**
-   * The pull requests' mark, in the colour of the leading one's state
-   * ({@link leadingPullRequest}), followed by whose move the review is
-   * ({@link leadingReview}: an icon in its colour, the threads waiting for the author):
-   * a click opens the menu of them — each with its state's icon, `repo #N`, its review
-   * and the title cut short — and an item opens its page.
-   */
-  private renderPullRequests(top: HTMLElement, task: StreamTask): void {
-    const prs = task.pullRequests;
-    const button = top.createEl("button", { cls: "axonite-projects-task-prs clickable-icon" });
-    button.type = "button";
-    const leading = leadingPullRequest(prs);
-    const icon = button.createSpan({ cls: "axonite-projects-task-prs-icon" });
-    setIcon(icon, pullRequestIcon(leading));
-    if (leading?.status) icon.style.color = PULL_REQUEST_STATUS_COLORS[leading.status];
-    if (prs.length > 1)
-      button.createSpan({ cls: "axonite-projects-task-prs-count", text: `${prs.length}` });
-    const review = leadingReview(prs);
-    if (review) {
-      const mark = button.createSpan({
-        cls: `axonite-projects-task-review is-${review.state}`,
+  /** The title as an edit field — a draft's or a rename's; `false` — the plain title. */
+  private renderCardTitle(head: HTMLElement, task: StreamTask, draft: boolean): boolean {
+    if (draft) {
+      const input = this.titleField(head, "draft", "Название задачи", {
+        enter: () => void this.commitDraft(input),
+        escape: () => this.closeEdit(),
       });
-      mark.style.color = PULL_REQUEST_REVIEW_COLORS[review.state];
-      setIcon(
-        mark.createSpan({ cls: "axonite-projects-task-review-icon" }),
-        PULL_REQUEST_REVIEW_ICONS[review.state],
-      );
-      if (review.open) mark.createSpan({ text: `${review.open}` });
+      input.value = this.edit?.kind === "draft" ? this.edit.value : "";
+      input.addEventListener("input", () => {
+        if (this.edit?.kind === "draft") this.edit.value = input.value;
+      });
+      input.addEventListener("blur", () => {
+        if (this.rebuilding || this.edit?.kind !== "draft") return;
+        if (input.value.trim().length > 0) void this.commitDraft(input, true);
+        else this.closeEdit();
+      });
+      return true;
     }
-    const now = Date.now();
-    setTooltip(
-      button,
-      prs
-        .map((pr) => {
-          const state = pr.status ? ` — ${PULL_REQUEST_STATUS_LABELS[pr.status]}` : "";
-          const said = pr.review ? `\n    ${pullRequestReviewText(pr.review, now)}` : "";
-          return `${pullRequestLabel(pr.url)}${state}${said}`;
-        })
-        .join("\n"),
-    );
-    button.addEventListener("click", (event) => {
-      const menu = new Menu();
-      menu.setUseNativeMenu(false);
-      for (const pr of prs) {
-        menu.addItem((item) => {
-          const label = pullRequestLabel(pr.url);
-          const said = pr.review ? ` · ${pullRequestReviewText(pr.review, now)}` : "";
-          item
-            .setTitle(`${label}${said}${pr.title ? ` · ${shortTitle(pr.title)}` : ""}`)
-            .setIcon(pullRequestIcon(pr))
-            .onClick(() => window.open(pr.url));
-          if (pr.status) tintMenuIcon(item, PULL_REQUEST_STATUS_COLORS[pr.status]);
-        });
-      }
-      menu.showAtMouseEvent(event);
-    });
-  }
-
-  private renderStatusChip(meta: HTMLElement, task: StreamTask): void {
-    const chip = meta.createEl("button", { cls: "axonite-projects-task-chip is-status" });
-    chip.type = "button";
-    const icon = chip.createSpan({ cls: "axonite-projects-task-chip-icon" });
-    setIcon(icon, TASK_STATUS_ICONS[task.status]);
-    icon.style.color = TASK_STATUS_COLORS[task.status];
-    chip.createSpan({ text: TASK_STATUS_LABELS[task.status] });
-    const tracker = isTrackerTask(task);
-    if (tracker) chip.addClass("is-locked");
-    const unmapped = tracker && task.trackerUnmapped === true;
-    if (unmapped) {
-      chip.addClass("is-unmapped");
-      setIcon(chip.createSpan({ cls: "axonite-projects-task-chip-warn" }), "circle-help");
-    }
-    setTooltip(
-      chip,
-      tracker
-        ? `Статусом владеет трекер${task.trackerStatus ? `: ${task.trackerStatus}` : ""}` +
-            (unmapped ? "\nСтатус не сопоставлен — Настройки → Интеграции → Jira → Проекты" : "")
-        : "Статус",
-    );
-    chip.addEventListener("click", (event) => {
-      if (tracker) return;
-      const menu = new Menu();
-      menu.setUseNativeMenu(false);
-      this.fillStatusMenu(menu, task);
-      menu.showAtMouseEvent(event);
-    });
-  }
-
-  private renderEstimateChip(meta: HTMLElement, task: StreamTask): void {
-    if (this.edit?.kind === "estimate" && this.edit.path === task.path) {
+    if (this.edit?.kind === "title" && this.edit.path === task.path) {
       const edit = this.edit;
-      const input = meta.createEl("input", {
-        cls: "axonite-projects-task-input is-estimate",
-        attr: { type: "text", inputmode: "decimal", placeholder: "SP", "data-edit": "estimate" },
+      const input = this.titleField(head, "title", "", {
+        enter: () => void this.commitTitle(task, input.value),
+        escape: () => this.closeEdit(),
       });
       input.value = edit.value;
       input.addEventListener("input", () => (edit.value = input.value));
-      input.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" && !event.isComposing) {
-          event.preventDefault();
-          void this.commitEstimate(task, input.value);
-        } else if (event.key === "Escape") {
-          event.preventDefault();
-          this.closeEdit();
-        }
-      });
       input.addEventListener("blur", () => {
-        if (!this.rebuilding && this.edit === edit) void this.commitEstimate(task, input.value);
+        if (!this.rebuilding && this.edit === edit) void this.commitTitle(task, input.value);
       });
-      return;
+      return true;
     }
-    const chip = meta.createEl("button", { cls: "axonite-projects-task-chip is-estimate" });
-    chip.type = "button";
-    if (task.estimate === undefined) {
-      chip.addClass("is-unset");
-      chip.setText("? SP");
-    } else {
-      chip.setText(`${formatEstimate(task.estimate)} SP`);
-    }
-    setTooltip(chip, "Оценка в story points");
-    chip.addEventListener("click", () =>
-      this.beginEdit({
-        kind: "estimate",
-        path: task.path,
-        value: task.estimate === undefined ? "" : formatEstimate(task.estimate),
-      }),
-    );
+    return false;
   }
 
-  private renderAssigneeChip(meta: HTMLElement, task: StreamTask): void {
-    const chip = meta.createEl("button", { cls: "axonite-projects-task-chip is-assignee" });
-    chip.type = "button";
-    const name = this.personTitle(task.assigneePath) ?? task.assignee ?? null;
-    setIcon(chip.createSpan({ cls: "axonite-projects-task-chip-icon" }), "user");
-    if (name === null) chip.addClass("is-unset");
-    else chip.createSpan({ cls: "axonite-projects-task-chip-text", text: name });
-    const tracker = isTrackerTask(task);
-    if (tracker) chip.addClass("is-locked");
-    setTooltip(
-      chip,
-      tracker
-        ? "Исполнителем владеет трекер"
-        : name === null
-          ? "Исполнитель"
-          : `Исполнитель: ${name}`,
-    );
-    chip.addEventListener("click", (event) => {
-      if (tracker) return;
-      const menu = new Menu();
-      menu.setUseNativeMenu(false);
-      this.fillAssigneeMenu(menu, task);
-      menu.showAtMouseEvent(event);
+  /** The estimate as an edit field while it is edited; `false` — the chip. */
+  private renderEstimateField(meta: HTMLElement, task: StreamTask): boolean {
+    if (this.edit?.kind !== "estimate" || this.edit.path !== task.path) return false;
+    const edit = this.edit;
+    const input = meta.createEl("input", {
+      cls: "axonite-projects-task-input is-estimate",
+      attr: { type: "text", inputmode: "decimal", placeholder: "SP", "data-edit": "estimate" },
     });
+    input.value = edit.value;
+    input.addEventListener("input", () => (edit.value = input.value));
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.isComposing) {
+        event.preventDefault();
+        void this.commitEstimate(task, input.value);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        this.closeEdit();
+      }
+    });
+    input.addEventListener("blur", () => {
+      if (!this.rebuilding && this.edit === edit) void this.commitEstimate(task, input.value);
+    });
+    return true;
   }
 
   // --- Menus -------------------------------------------------------------------------
@@ -2592,9 +2424,4 @@ export async function openStreamTasksTab(workspace: Workspace, streamPath: strin
     state: { stream: streamPath } satisfies StreamTasksViewState,
   });
   await workspace.revealLeaf(leaf);
-}
-
-/** A pull request's icon: its state's, the plain one while the state is unknown. */
-function pullRequestIcon(pr: PullRequest | undefined): string {
-  return pr?.status ? PULL_REQUEST_STATUS_ICONS[pr.status] : "git-pull-request";
 }

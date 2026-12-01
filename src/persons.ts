@@ -1,5 +1,5 @@
 import { dayIndexOf, GanttRange, isWeekend } from "@/gantt";
-import { asIsoDate, asShare, KindDef, RawFrontmatter } from "@/model";
+import { asIsoDate, asNumber, asShare, KindDef, RawFrontmatter } from "@/model";
 
 /**
  * Persons and their absences — a project's third branch next to `Streams/` and `Teams/`:
@@ -47,6 +47,12 @@ export interface Person {
    * part-time guest from another team); 1 when unset. See `capacity.ts`.
    */
   capacity: number;
+  /**
+   * `sprint_points`: the person's norm — the story points they take in a whole sprint
+   * at a full share with no absence or duty. A sprint scales it by availability (see
+   * `personPoints` in `capacity.ts`); unset, the team's rate stands in for it.
+   */
+  sprintPoints?: number;
   /** `jira_account`: the person's Jira `accountId` — how a task's assignee finds them. */
   jiraAccount?: string;
   absences: Absence[];
@@ -101,6 +107,12 @@ function asTrimmedString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+/** A non-negative number of story points, else `undefined`. */
+function asPoints(value: unknown): number | undefined {
+  const number = asNumber(value);
+  return number !== undefined && number >= 0 ? number : undefined;
+}
+
 /** Parses a person note (`type: person`); `null` for anything else. Absences are filled by the repository. */
 export function parsePersonFrontmatter(
   fm: RawFrontmatter | undefined,
@@ -119,6 +131,7 @@ export function parsePersonFrontmatter(
     title: fullName.length > 0 ? fullName : (asTrimmedString(fm.title) ?? folder),
     email: asTrimmedString(fm.email)?.toLowerCase(),
     capacity: asShare(fm.capacity) ?? 1,
+    sprintPoints: asPoints(fm.sprint_points),
     jiraAccount: asTrimmedString(fm.jira_account),
     absences: [],
   };

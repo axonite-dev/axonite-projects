@@ -1,5 +1,5 @@
 import type { Stream } from "@/model";
-import type { PersonCapacity, Velocity } from "@/capacity";
+import { personPoints, type PersonCapacity, type PointsSource } from "@/capacity";
 import { Burndown, BurndownSprintInput, computeBurndown, ForecastBasis } from "@/burndown";
 import { compareTrackerKeys, PLAN_SPRINT_NONE, StreamTask, TaskSprint } from "@/tasks";
 import type { Sprint } from "@/teams";
@@ -218,8 +218,12 @@ export interface PlanStream {
 /** A participant's line of the plan. */
 export interface PlanPerson {
   capacity: PersonCapacity;
-  /** SP the person can take: person-days × the team's velocity; absent without a velocity. */
+  /** SP the person can take (see `personPoints`); absent when neither a norm nor a rate is known. */
   points?: number;
+  /** Where {@link points} come from. */
+  source?: PointsSource;
+  /** The norm scaled by availability, when the person has a norm. */
+  normPoints?: number;
   /** SP of the sprint's tasks assigned to them. */
   taken: number;
   unestimated: number;
@@ -235,6 +239,8 @@ export interface SprintPlan {
   unestimated: number;
   /** The sum of the streams' needs. */
   need: number;
+  /** What the sprint can take: the participants' SP summed; absent when nobody's is known. */
+  target?: number;
 }
 
 /** A stream with its tasks and need, as the screen reads them. */
@@ -260,7 +266,8 @@ const unestimatedOf = (tasks: readonly PlanTask[]): number =>
  * The plan of the sprint note `sprint`: each stream's tasks in it and its backlog, the
  * participants' load against what they can take, and the totals. `sprints` are the
  * project's sprint notes (to place the tasks), `capacity` the participants' lines of
- * the sprint, `velocity` the team's SP per person-day (`null` while too few sprints).
+ * the sprint, `rate` the team's SP per person-day — what a participant without a norm
+ * takes per person-day (absent while too few sprints).
  * The backlog lists the open tasks standing in no sprint or in an ended one first,
  * then the ones planned elsewhere.
  */
@@ -269,11 +276,10 @@ export function buildSprintPlan(
   streams: readonly PlanStreamInput[],
   sprints: readonly Sprint[],
   capacity: readonly PersonCapacity[],
-  velocity: Velocity | null,
+  rate: number | undefined,
   today: string,
 ): SprintPlan {
-  const pointsOf = (line: PersonCapacity): number | undefined =>
-    velocity ? line.days * velocity.median : undefined;
+  const pointsOf = (line: PersonCapacity): number | undefined => personPoints(line, rate)?.points;
   const all: PlanTask[] = [];
   const lines: PlanStream[] = streams.map(({ stream, tasks, need }) => {
     const inSprint: PlanTask[] = [];
@@ -309,10 +315,9 @@ export function buildSprintPlan(
     backlog.sort((a, b) => waiting(a) - waiting(b));
     all.push(...inSprint);
     let performersPoints: number | undefined;
-    if (stream.performerPaths.length > 0 && velocity) {
-      performersPoints = capacity
-        .filter((line) => stream.performerPaths.includes(line.person.path))
-        .reduce((sum, line) => sum + (pointsOf(line) ?? 0), 0);
+    const performers = capacity.filter((line) => stream.performerPaths.includes(line.person.path));
+    if (performers.some((line) => pointsOf(line) !== undefined)) {
+      performersPoints = performers.reduce((sum, line) => sum + (pointsOf(line) ?? 0), 0);
     }
     return {
       stream,
@@ -328,9 +333,12 @@ export function buildSprintPlan(
 
   const persons: PlanPerson[] = capacity.map((line) => {
     const tasks = all.filter((item) => item.task.assigneePath === line.person.path);
+    const own = personPoints(line, rate);
     return {
       capacity: line,
-      points: pointsOf(line),
+      points: own?.points,
+      source: own?.source,
+      normPoints: own?.normPoints,
       taken: points(tasks),
       unestimated: unestimatedOf(tasks),
       tasks,
@@ -351,5 +359,8 @@ export function buildSprintPlan(
     taken: points(all),
     unestimated: unestimatedOf(all),
     need: lines.reduce((sum, line) => sum + (line.need.need ?? 0), 0),
+    target: persons.some((person) => person.points !== undefined)
+      ? persons.reduce((sum, person) => sum + (person.points ?? 0), 0)
+      : undefined,
   };
 }

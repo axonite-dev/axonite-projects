@@ -123,6 +123,8 @@ import {
 import { BarLabel, createBarLabel, fitBarLabel } from "@/barLabel";
 import { openKindsManagerPopup } from "@/KindsManagerPopup";
 import { fillTeamMembersMenu } from "@/teamMembersMenu";
+import { renderGroupHeading } from "@/groupHeading";
+import { renderStreamIcons, renderStreamName } from "@/streamLabel";
 import {
   cloneGanttViewState,
   emptyGanttViewState,
@@ -3381,19 +3383,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     key: StreamPriority,
     closed: boolean,
   ): { header: HTMLElement; caption: HTMLElement } {
-    const header = section.createDiv({ cls: "axonite-projects-gantt-group" });
-    header.toggleClass("is-collapsed", closed);
-    header.setAttribute("aria-expanded", String(!closed));
-    const caption = header.createDiv({ cls: "axonite-projects-gantt-group-caption" });
-    // One icon in both states, turned by CSS — a chevron that rotates reads as the
-    // same control rather than as two different ones.
-    const chevron = caption.createSpan({ cls: "axonite-projects-gantt-group-chevron" });
-    setIcon(chevron, "chevron-down");
-    caption.createSpan({
-      cls: "axonite-projects-gantt-group-title",
-      text: STREAM_PRIORITY_LABELS[key],
-    });
-    setTooltip(caption, closed ? "Развернуть группу" : "Свернуть группу");
+    const { header, caption } = renderGroupHeading(section, STREAM_PRIORITY_LABELS[key], closed);
     header.addEventListener("click", () => this.toggleSection(key));
     return { header, caption };
   }
@@ -3451,21 +3441,20 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       } else {
         chevron.addClass("is-empty");
       }
-      const priorityIcon = label.createSpan({ cls: "axonite-projects-streams-priority-icon" });
-      setIcon(priorityIcon, STREAM_PRIORITY_ICONS[row.priority]);
-      priorityIcon.style.color = STREAM_PRIORITY_COLORS[row.priority];
-      priorityIcon.setAttribute("aria-label", `Приоритет: ${STREAM_PRIORITY_LABELS[row.priority]}`);
+    }
+    const { priorityIcon, statusIcon } = renderStreamIcons(
+      label,
+      isSubstream ? null : row.priority,
+      row.status,
+    );
+    // Both icons are pickers: a click opens the same list as the row menu's submenu.
+    if (priorityIcon) {
       this.makeIconPicker(
         priorityIcon,
         `Приоритет: ${STREAM_PRIORITY_LABELS[row.priority]}`,
         (menu) => this.fillPriorityMenu(menu, row),
       );
     }
-    const statusIcon = label.createSpan({ cls: "axonite-projects-streams-status-icon" });
-    setIcon(statusIcon, STREAM_STATUS_ICONS[row.status]);
-    statusIcon.style.color = STREAM_STATUS_COLORS[row.status];
-    statusIcon.setAttribute("aria-label", STREAM_STATUS_LABELS[row.status]);
-    // Both icons are pickers: a click opens the same list as the row menu's submenu.
     this.makeIconPicker(statusIcon, `Статус: ${STREAM_STATUS_LABELS[row.status]}`, (menu) =>
       this.fillStatusMenu(menu, row),
     );
@@ -3476,14 +3465,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     if (warn) setIcon(warn, "triangle-alert");
     // The owner, when there is one, goes under the title in small grey type — on a
     // substream, whose row is too low for two lines, in parentheses after the title.
-    const name = label.createDiv({ cls: "axonite-projects-streams-name" });
-    const title = name.createSpan({ cls: "axonite-projects-streams-title-text", text: row.title });
-    if (row.owner) {
-      name.createSpan({
-        cls: "axonite-projects-streams-owner",
-        text: isSubstream ? `(${row.owner})` : row.owner,
-      });
-    }
+    const { title } = renderStreamName(label, row.title, row.owner, isSubstream);
     // «+ подстрим» right of the title, shown on hover (see `styles.css`) — on a
     // top-level stream only: nesting is one level deep, a substream has no substreams.
     if (!isSubstream) {

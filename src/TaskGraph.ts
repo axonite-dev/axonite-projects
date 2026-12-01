@@ -1,12 +1,8 @@
-import { setIcon, setTooltip } from "obsidian";
+import { renderTaskCard, taskCardMarks, type TaskCardOptions } from "@/TaskCard";
 import {
   cellKey,
-  formatEstimate,
   placeTasks,
   StreamTask,
-  TASK_STATUS_COLORS,
-  TASK_STATUS_ICONS,
-  TASK_STATUS_LABELS,
   TaskLink,
   taskLinkKey,
   TaskPlacement,
@@ -15,7 +11,7 @@ import {
 import { roundedPath, RouteEdge, RouteGrid, routeHops, routeLinks } from "@/taskRoutes";
 
 /**
- * A read-only **graph of a stream's tasks** — compact cards on the tasks screen's grid
+ * A **graph of a stream's tasks** — the tasks screen's cards (`TaskCard.ts`) on its grid
  * (`placeTasks`: a task right of what it waits for, the stored rows and pins kept) with
  * the `depends_on` arrows routed through the corridors between them, as on the board
  * (`routeLinks`, hops included). Reusable: the host gives the tasks and decorates each
@@ -27,7 +23,7 @@ import { roundedPath, RouteEdge, RouteGrid, routeHops, routeLinks } from "@/task
 
 /** A card's size and the gaps between the grid's cells, px. */
 const CARD_WIDTH = 200;
-const CARD_HEIGHT = 58;
+const CARD_HEIGHT = 76;
 const COLUMN_GAP = 48;
 const ROW_GAP = 12;
 /** Room around the grid for the router's side lanes. */
@@ -45,6 +41,8 @@ export interface TaskGraphOptions {
   decorate?: (card: HTMLElement, task: StreamTask) => void;
   /** Called for every arrow: `true` marks it (drawn in the warning colour). */
   markLink?: (link: TaskLink) => boolean;
+  /** The card's handlers (the chips' clicks, «open»), per task; none — a read-only card. */
+  card?: (task: StreamTask) => Partial<TaskCardOptions>;
 }
 
 let graphCount = 0;
@@ -79,6 +77,18 @@ function compact(placement: TaskPlacement): TaskPlacement {
   };
 }
 
+/** Where a graph's cells stand on its board, px. */
+export interface GraphGeometry {
+  cardWidth: number;
+  cardHeight: number;
+  /** The left edge of a column. */
+  x: (slot: number) => number;
+  /** The top edge of a row. */
+  y: (row: number) => number;
+  width: number;
+  height: number;
+}
+
 /** Draws the graph of `tasks` into `parent`; returns the graph's scroll box. */
 export function renderTaskGraph(
   parent: HTMLElement,
@@ -90,9 +100,37 @@ export function renderTaskGraph(
   const placement = compact(placeTasks(tasks, options.positions ?? new Map()));
   const x = (slot: number): number => PAD_X + slot * (CARD_WIDTH + COLUMN_GAP);
   const y = (row: number): number => PAD_Y + row * (CARD_HEIGHT + ROW_GAP);
-  const width = x(placement.columnCount) - COLUMN_GAP + PAD_X;
-  const height = y(placement.rowCount) - ROW_GAP + PAD_Y;
   const board = scroll.createDiv({ cls: "axonite-projects-graph-board" });
+  drawTaskGraph(
+    board,
+    tasks,
+    placement,
+    {
+      cardWidth: CARD_WIDTH,
+      cardHeight: CARD_HEIGHT,
+      x,
+      y,
+      width: x(placement.columnCount) - COLUMN_GAP + PAD_X,
+      height: y(placement.rowCount) - ROW_GAP + PAD_Y,
+    },
+    options,
+  );
+  return scroll;
+}
+
+/**
+ * Draws `tasks` laid out by `placement` onto `board` (sized to `geometry`): the arrows
+ * routed through the corridors between the cells, then the cards. A marked arrow
+ * (`markLink`) is drawn in the warning colour instead of a conflict's red.
+ */
+export function drawTaskGraph(
+  board: HTMLElement,
+  tasks: readonly StreamTask[],
+  placement: TaskPlacement,
+  geometry: GraphGeometry,
+  options: TaskGraphOptions = {},
+): void {
+  const { cardWidth, cardHeight, x, y, width, height } = geometry;
   board.style.width = `${width}px`;
   board.style.height = `${height}px`;
 
@@ -123,11 +161,11 @@ export function renderTaskGraph(
   const grid: RouteGrid = {
     columns: Array.from({ length: placement.columnCount }, (_, slot) => ({
       start: x(slot),
-      end: x(slot) + CARD_WIDTH,
+      end: x(slot) + cardWidth,
     })),
     rows: Array.from({ length: placement.rowCount }, (_, row) => ({
       start: y(row),
-      end: y(row) + CARD_HEIGHT,
+      end: y(row) + cardHeight,
     })),
     occupied: new Set(placement.cells.keys()),
   };
@@ -146,10 +184,10 @@ export function renderTaskGraph(
       to: link.to,
       fromCell,
       toCell,
-      x1: x(fromCell.slot) + CARD_WIDTH,
-      y1: y(fromCell.row) + CARD_HEIGHT / 2,
+      x1: x(fromCell.slot) + cardWidth,
+      y1: y(fromCell.row) + cardHeight / 2,
       x2: x(toCell.slot) - 1,
-      y2: y(toCell.row) + CARD_HEIGHT / 2,
+      y2: y(toCell.row) + cardHeight / 2,
     };
   });
   const routes = edges.length > 0 ? routeLinks(grid, edges) : new Map();
@@ -168,8 +206,8 @@ export function renderTaskGraph(
     if (pred && (pred.status === "done" || pred.status === "canceled")) {
       path.classList.add("is-done");
     }
-    if (conflicts.has(key)) path.classList.add("is-violated");
     if (options.markLink?.(link)) path.classList.add("is-marked");
+    else if (conflicts.has(key)) path.classList.add("is-violated");
     path.dataset.from = link.from;
     path.dataset.to = link.to;
     svg.appendChild(path);
@@ -185,43 +223,26 @@ export function renderTaskGraph(
   };
 
   for (const task of tasks) {
+    if (!placement.slotOf.has(task.path)) continue;
     const slot = placement.slotOf.get(task.path) ?? 0;
     const row = placement.rowOf.get(task.path) ?? 0;
-    const card = board.createDiv({ cls: "axonite-projects-graph-card" });
-    card.style.left = `${x(slot)}px`;
-    card.style.top = `${y(row)}px`;
-    card.style.width = `${CARD_WIDTH}px`;
-    card.style.height = `${CARD_HEIGHT}px`;
-    card.style.setProperty("--axonite-task-status-color", TASK_STATUS_COLORS[task.status]);
-    card.addClass(`is-status-${task.status}`);
-    card.dataset.path = task.path;
-
-    const top = card.createDiv({ cls: "axonite-projects-graph-card-top" });
-    const status = top.createSpan({ cls: "axonite-projects-graph-card-status" });
-    setIcon(status, TASK_STATUS_ICONS[task.status]);
-    status.style.color = TASK_STATUS_COLORS[task.status];
-    setTooltip(status, TASK_STATUS_LABELS[task.status]);
-    if (task.trackerKey) {
-      top.createSpan({ cls: "axonite-projects-graph-card-key", text: task.trackerKey });
-    }
-    top.createSpan({ cls: "axonite-projects-graph-card-marks" });
-    const estimate = top.createSpan({ cls: "axonite-projects-graph-card-estimate" });
-    estimate.setText(task.estimate !== undefined ? formatEstimate(task.estimate) : "—");
-    estimate.toggleClass("is-missing", task.estimate === undefined);
-    const title = card.createDiv({ cls: "axonite-projects-graph-card-title", text: task.title });
-    const assignee = task.assigneePath ? options.personName?.(task.assigneePath) : undefined;
-    setTooltip(title, assignee ? `${task.title}\n${assignee}` : task.title, { delay: 400 });
-    if (assignee) {
-      card.createDiv({ cls: "axonite-projects-graph-card-assignee", text: assignee });
-    }
+    const cell = board.createDiv({ cls: "axonite-projects-graph-cell" });
+    cell.style.left = `${x(slot)}px`;
+    cell.style.top = `${y(row)}px`;
+    cell.style.width = `${cardWidth}px`;
+    cell.style.height = `${cardHeight}px`;
+    const card = renderTaskCard(cell, task, {
+      personName: (path) => (path ? (options.personName?.(path) ?? null) : null),
+      marks: true,
+      ...options.card?.(task),
+    });
     card.addEventListener("pointerenter", () => highlight(task.path, true));
     card.addEventListener("pointerleave", () => highlight(task.path, false));
     options.decorate?.(card, task);
   }
-  return scroll;
 }
 
 /** The place for a card's marks (icons after the key), as `renderTaskGraph` lays it out. */
 export function taskGraphMarks(card: HTMLElement): HTMLElement {
-  return card.querySelector<HTMLElement>(".axonite-projects-graph-card-marks") ?? card;
+  return taskCardMarks(card);
 }

@@ -13,8 +13,11 @@ import {
 } from "obsidian";
 import type AxoniteProjectsPlugin from "@/main";
 import {
+  commitmentOf,
   dutyDaysByEmail,
   forecastOf,
+  personPoints,
+  POINTS_SOURCE_TEXT,
   CHART_STAT_WINDOWS,
   formatAmount,
   median,
@@ -348,7 +351,7 @@ export class SprintCapacityModal extends Modal {
         text: found.explicit ? "В спринте нет участников." : "В команде пока нет участников.",
       });
     } else {
-      this.renderTable(contentEl, capacity, velocity?.median, found);
+      this.renderTable(contentEl, capacity, commitmentOf(history) ?? velocity?.median, found);
     }
     this.renderRosterNote(contentEl, found);
     this.renderMembersButton(contentEl, found);
@@ -372,18 +375,23 @@ export class SprintCapacityModal extends Modal {
   ): void {
     const { team } = found;
     const { dutyLoad } = team;
+    const points = capacity.persons.map((line) => personPoints(line, rate));
+    const showPoints = points.some((own) => own !== null);
     const table = parent.createEl("table", { cls: "axonite-projects-capacity-table" });
     const head = table.createTHead().insertRow();
     const headers = ["Сотрудник", "Отсутствия", "Дежурство", "Доля", "Чел-дни"];
-    if (rate !== undefined) headers.push("SP");
+    if (showPoints) headers.push("SP");
     for (const text of headers) head.createEl("th", { text });
     setTooltip(head.cells[2], `Дни дежурства × ${formatAmount(dutyLoad)} (duty_load команды)`);
     setTooltip(head.cells[3], "Доля времени в этом спринте");
-    if (rate !== undefined) {
-      setTooltip(head.cells[5], "Справочно: скорость команды между людьми не делится");
+    if (showPoints) {
+      setTooltip(
+        head.cells[5],
+        "Сколько человек берёт в этом спринте: правка спринта, иначе его норма × доступность, иначе чел-дни × ставка команды",
+      );
     }
     const body = table.createTBody();
-    for (const line of capacity.persons) {
+    capacity.persons.forEach((line, index) => {
       const row = body.insertRow();
       const name = row.insertCell();
       const link = name.createEl("a", { text: line.person.title, cls: "internal-link" });
@@ -426,8 +434,16 @@ export class SprintCapacityModal extends Modal {
       );
       this.shareCell(row, line.share, found, line.person);
       this.cell(row, formatAmount(line.days));
-      if (rate !== undefined) this.cell(row, String(Math.round(line.days * rate)));
-    }
+      const own = points[index];
+      if (showPoints) {
+        this.cell(
+          row,
+          own ? String(Math.round(own.points)) : "—",
+          !own,
+          own ? POINTS_SOURCE_TEXT[own.source] : undefined,
+        );
+      }
+    });
     const foot = table.createTFoot().insertRow();
     foot.insertCell().setText("Команда");
     const absences = capacity.persons.reduce((sum, line) => sum + line.absenceDays, 0);
@@ -436,7 +452,9 @@ export class SprintCapacityModal extends Modal {
     this.cell(foot, duty > 0 ? `−${formatAmount(duty)}` : "—");
     foot.insertCell();
     this.cell(foot, formatAmount(capacity.days));
-    if (rate !== undefined) this.cell(foot, String(Math.round(capacity.days * rate)));
+    if (showPoints) {
+      this.cell(foot, String(Math.round(points.reduce((sum, own) => sum + (own?.points ?? 0), 0))));
+    }
   }
 
   /**

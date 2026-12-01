@@ -77,6 +77,12 @@ export interface PersonCapacity {
   share: number;
   /** `(workdays − absenceDays − dutyLoss) × share`, never below zero. */
   days: number;
+  /** The absent workdays, day indices (ascending). */
+  absent: number[];
+  /** The on-call workdays the person is not absent on, day indices (ascending). */
+  duty: number[];
+  /** The roster's SP for this sprint, overriding the norm (see {@link personPoints}). */
+  points?: number;
 }
 
 /** A sprint's capacity: the members' lines and their sum. */
@@ -85,6 +91,8 @@ export interface SprintCapacity {
   start: number;
   end: number;
   workdays: number;
+  /** The workdays themselves, day indices (ascending). */
+  workdayList: number[];
   persons: PersonCapacity[];
   /** Person-days of the team. */
   days: number;
@@ -119,11 +127,11 @@ export function sprintCapacity(
   const end = dayIndexOf(sprint.end);
   const workdayList = workdaysOf(start, end);
   const workdays = new Set(workdayList);
-  const persons = participants.map(({ person, share, guest, comment }): PersonCapacity => {
+  const persons = participants.map(({ person, share, points, guest, comment }): PersonCapacity => {
     const absent = absentWorkdays(person, workdays);
     const onDuty = person.email ? dutyDays.get(person.email) : undefined;
-    let duty = 0;
-    for (const day of onDuty ?? []) if (workdays.has(day) && !absent.has(day)) duty++;
+    const dutyList = workdayList.filter((day) => onDuty?.has(day) && !absent.has(day));
+    const duty = dutyList.length;
     const dutyLoss = duty * dutyLoad;
     const available = Math.max(0, workdays.size - absent.size - dutyLoss);
     return {
@@ -136,12 +144,16 @@ export function sprintCapacity(
       dutyLoss,
       share,
       days: available * share,
+      absent: workdayList.filter((day) => absent.has(day)),
+      duty: dutyList,
+      points,
     };
   });
   return {
     start,
     end,
     workdays: workdays.size,
+    workdayList,
     persons,
     days: persons.reduce((sum, line) => sum + line.days, 0),
   };
@@ -182,6 +194,8 @@ export interface VelocityPoint {
   sprint: Sprint;
   /** `done_points / capacity_days`. */
   rate: number;
+  /** `planned_points / capacity_days` — what the team took per person-day; absent without a plan. */
+  commitRate?: number;
   /** Left out by hand (`velocity_exclude`). */
   excluded: boolean;
 }
@@ -204,6 +218,8 @@ export function velocityHistory(
     points.push({
       sprint,
       rate: sprint.donePoints / sprint.capacityDays,
+      commitRate:
+        sprint.plannedPoints !== undefined ? sprint.plannedPoints / sprint.capacityDays : undefined,
       excluded: sprint.velocityExclude,
     });
   }
@@ -306,6 +322,64 @@ export function velocityOf(history: readonly VelocityPoint[]): Velocity | null {
     low: sorted[Math.floor((n - 1) / 4)],
     high: sorted[Math.ceil((3 * (n - 1)) / 4)],
   };
+}
+
+/**
+ * What the team **takes** per person-day: the median of `planned_points / capacity_days`
+ * over the last {@link VELOCITY_HISTORY} non-excluded sprints that have a plan; `null`
+ * with fewer than {@link MIN_VELOCITY_HISTORY}. A team that takes more than it closes
+ * has this above its {@link velocityOf}.
+ */
+export function commitmentOf(history: readonly VelocityPoint[]): number | null {
+  const rates = history
+    .filter((point) => !point.excluded && point.commitRate !== undefined)
+    .slice(-VELOCITY_HISTORY)
+    .map((point) => point.commitRate as number);
+  if (rates.length < MIN_VELOCITY_HISTORY) return null;
+  return median([...rates].sort((a, b) => a - b));
+}
+
+/** Where a participant's SP for a sprint come from. */
+export type PointsSource = "sprint" | "norm" | "team";
+
+/** How each {@link PointsSource} is told in a tooltip. */
+export const POINTS_SOURCE_TEXT: Record<PointsSource, string> = {
+  sprint: "Задано на этот спринт",
+  norm: "Норма × доступность",
+  team: "Нормы нет: чел-дни × ставка команды",
+};
+
+/** A participant's SP for a sprint, see {@link personPoints}. */
+export interface PersonPoints {
+  points: number;
+  source: PointsSource;
+  /** The person's norm scaled by availability — what `sprint` overrides; absent without a norm. */
+  normPoints?: number;
+}
+
+/**
+ * What a participant takes in a sprint, in SP: the roster's number for the sprint when
+ * set (`sprint`); else the person's norm (`sprint_points`, a whole sprint at a full
+ * share) times their availability — `line.days / line.workdays`, the absences, the
+ * duty and the share taken out (`norm`); else their person-days at the team's `rate`
+ * per person-day (`team`). `null` when none of them is known.
+ */
+export function personPoints(line: PersonCapacity, rate: number | undefined): PersonPoints | null {
+  const norm = line.person.sprintPoints;
+  const normPoints =
+    norm !== undefined && line.workdays > 0 ? (norm * line.days) / line.workdays : undefined;
+  if (line.points !== undefined) return { points: line.points, source: "sprint", normPoints };
+  if (normPoints !== undefined) return { points: normPoints, source: "norm", normPoints };
+  if (rate !== undefined) return { points: line.days * rate, source: "team" };
+  return null;
+}
+
+/**
+ * The norm a person without one would get from the team's `rate` per person-day: a whole
+ * sprint of `workdays` at a full share — what the norm's field offers.
+ */
+export function suggestedNorm(workdays: number, rate: number | undefined): number | undefined {
+  return rate === undefined ? undefined : Math.round(workdays * rate);
 }
 
 /** The forecast of a sprint with `days` person-days, in points. */

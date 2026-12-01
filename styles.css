@@ -2256,6 +2256,16 @@
   white-space: nowrap;
 }
 
+.axonite-projects-gantt-group-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.axonite-projects-gantt-group-icon .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
 .axonite-projects-gantt-group-title {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5164,6 +5174,12 @@
   color: var(--text-muted);
 }
 
+.axonite-projects-plan-hint.is-small {
+  padding: 0;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-faint);
+}
+
 .axonite-projects-plan-muted {
   color: var(--text-muted);
 }
@@ -5207,7 +5223,12 @@
 }
 
 .axonite-projects-plan-gauge {
-  width: 180px;
+  width: 220px;
+}
+
+.axonite-projects-plan-gauge .axonite-projects-plan-meter {
+  height: 8px;
+  border-radius: 4px;
 }
 
 .axonite-projects-plan-summary-text {
@@ -5218,21 +5239,18 @@
   font-size: var(--font-ui-small);
 }
 
+.axonite-projects-plan-summary-text .axonite-projects-plan-target {
+  margin-left: calc(-1 * var(--size-4-2) + 0.25em);
+}
+
 .axonite-projects-plan-big {
   font-size: var(--font-ui-medium);
   font-weight: var(--font-semibold);
 }
 
 .axonite-projects-plan-big.is-over,
-.axonite-projects-plan-need.is-over,
-.axonite-projects-plan-stream-facts .is-over,
-.axonite-projects-plan-group-amount.is-over,
 .axonite-projects-plan-person-amount.is-over {
   color: var(--text-error);
-}
-
-.axonite-projects-plan-group-amount.is-short {
-  color: var(--color-orange);
 }
 
 .axonite-projects-plan-badge {
@@ -5242,24 +5260,18 @@
   color: var(--text-muted);
 }
 
-.axonite-projects-plan-switch {
+.axonite-projects-plan-ontime {
   margin-left: auto;
-  display: flex;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-s);
-  overflow: hidden;
   font-size: var(--font-ui-small);
-}
-
-.axonite-projects-plan-switch-option {
-  padding: var(--size-2-1) var(--size-4-2);
-  cursor: pointer;
   color: var(--text-muted);
 }
 
-.axonite-projects-plan-switch-option.is-active {
-  background: var(--background-modifier-hover);
-  color: var(--text-normal);
+.axonite-projects-plan-ontime .axonite-projects-plan-big {
+  color: var(--color-green);
+}
+
+.axonite-projects-plan-ontime.is-short .axonite-projects-plan-big {
+  color: var(--color-orange);
 }
 
 .axonite-projects-plan-meter {
@@ -5283,35 +5295,87 @@
   opacity: 0.4;
 }
 
+/* Two columns, each scrolling on its own: the streams, and the team with the pools. */
 .axonite-projects-plan-body {
   flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+
+/* The board's frame: the Gantt's edge fades (`updateBoardFades`), each shown only
+   while something is hidden behind it. */
+.axonite-projects-plan-frame {
+  --axonite-gantt-fade: 12px;
+  --axonite-gantt-fade-in: 120ms;
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+}
+
+.axonite-projects-plan-frame::before,
+.axonite-projects-plan-frame::after {
+  content: "";
+  position: absolute;
+  z-index: 7;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--axonite-gantt-fade-in) ease;
+}
+
+.axonite-projects-plan-frame::before {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--axonite-gantt-fade);
+  background: linear-gradient(to left, var(--background-primary), transparent);
+}
+
+.axonite-projects-plan-frame::after {
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: var(--axonite-gantt-fade);
+  background: linear-gradient(to top, var(--background-primary), transparent);
+}
+
+.axonite-projects-plan-frame.is-clipped-right::before,
+.axonite-projects-plan-frame.is-clipped-bottom::after,
+.axonite-projects-plan-frame.is-clipped-top .axonite-projects-sboard-head::after,
+.axonite-projects-sboard-lane-head.is-stuck::after {
+  opacity: 1;
+}
+
+/* Under the sprints' head and a stuck stream's head: the fade the Gantt hangs under its
+   header (a section's band has its own, `.axonite-projects-gantt-group::after`). */
+.axonite-projects-sboard-head::after,
+.axonite-projects-sboard-lane-head::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -13px;
+  height: 12px;
+  background: linear-gradient(to bottom, var(--background-primary), transparent);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--axonite-gantt-fade-in) ease;
+}
+
+.axonite-projects-plan-streams {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: auto;
 }
 
-.axonite-projects-plan-columns {
-  display: grid;
-  grid-template-columns: minmax(260px, 2fr) minmax(320px, 3fr);
-  gap: var(--size-4-4);
-  padding: var(--size-4-3);
-  align-items: start;
-}
-
-.axonite-projects-plan-needs,
-.axonite-projects-plan-sprint {
+.axonite-projects-plan-side {
+  flex: 0 0 320px;
+  overflow: auto;
+  padding: var(--size-4-2) var(--size-4-3) var(--size-4-4);
+  border-left: 1px solid var(--background-modifier-border);
   display: flex;
   flex-direction: column;
-  gap: var(--size-4-2);
-  min-height: 200px;
-  border-radius: var(--radius-m);
-  padding: var(--size-2-2);
-}
-
-.axonite-projects-plan-caption {
-  font-size: var(--font-ui-smaller);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-muted);
-  font-weight: var(--font-semibold);
+  gap: var(--size-4-3);
 }
 
 .is-drop-target {
@@ -5320,36 +5384,15 @@
   background: var(--background-modifier-hover);
 }
 
-.axonite-projects-plan-stream {
-  display: flex;
-  flex-direction: column;
-  gap: var(--size-2-2);
-  padding: var(--size-4-2);
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-m);
-}
-
-.axonite-projects-plan-stream-head {
-  display: flex;
-  align-items: center;
-  gap: var(--size-4-1);
-}
-
-.axonite-projects-plan-stream-title {
-  font-weight: var(--font-semibold);
-  cursor: pointer;
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.axonite-projects-plan-dates {
+  flex: 0 0 auto;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
   white-space: nowrap;
 }
 
-.axonite-projects-plan-stream-title:hover {
-  color: var(--text-accent);
-}
-
 .axonite-projects-plan-performers {
+  padding: 2px;
   color: var(--text-faint);
 }
 
@@ -5357,21 +5400,242 @@
   color: var(--text-accent);
 }
 
-.axonite-projects-plan-stream-facts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 var(--size-4-2);
+.axonite-projects-plan-amount {
+  margin-left: auto;
+  flex: 0 0 auto;
+  white-space: nowrap;
   font-size: var(--font-ui-small);
   color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
-.axonite-projects-plan-stream-facts > span {
+.axonite-projects-plan-amount-taken {
+  font-weight: var(--font-semibold);
+  color: var(--text-normal);
+}
+
+.axonite-projects-plan-amount.is-ok .axonite-projects-plan-amount-taken {
+  color: var(--color-green);
+}
+
+.axonite-projects-plan-amount.is-short .axonite-projects-plan-amount-taken {
+  color: var(--color-orange);
+}
+
+/* The board: every stream as a lane over the sprints' columns (SprintPlanView.renderBoard). */
+.axonite-projects-sboard {
+  position: relative;
+  min-height: 100%;
+  padding-bottom: var(--size-4-6);
+}
+
+.axonite-projects-sboard-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.axonite-projects-sboard-column {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px dashed var(--background-modifier-border);
+}
+
+.axonite-projects-sboard-column:first-child {
+  border-left: none;
+}
+
+.axonite-projects-sboard-column.is-target {
+  border: 1px solid color-mix(in srgb, var(--interactive-accent) 60%, transparent);
+  background: color-mix(in srgb, var(--interactive-accent) 6%, transparent);
+}
+
+.axonite-projects-sboard-column.is-drop-target {
+  outline: none;
+  background: color-mix(in srgb, var(--interactive-accent) 14%, transparent);
+}
+
+.axonite-projects-sboard-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  height: 42px;
+  background: var(--background-primary);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.axonite-projects-sboard-group {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  /* `clip`, not `hidden`: a scroll container would hold the sticky label to itself. */
+  overflow: clip;
   white-space: nowrap;
 }
 
-.axonite-projects-plan-stream-who {
+/* Sticky sideways: a group scrolled half past the left edge keeps its name in view,
+   pushed along by the group's own right edge. */
+.axonite-projects-sboard-group-label {
+  position: sticky;
+  left: 0;
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 4px 8px;
+}
+
+.axonite-projects-sboard-group-name {
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.axonite-projects-sboard-group-sub {
   font-size: var(--font-ui-smaller);
-  color: var(--text-faint);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.axonite-projects-sboard-group.is-target .axonite-projects-sboard-group-name,
+.axonite-projects-sboard-group.is-target .axonite-projects-sboard-group-sub {
+  color: var(--text-accent);
+}
+
+.axonite-projects-sboard-group-sub.is-over {
+  color: var(--text-error) !important;
+}
+
+/* The Gantt's section heading (`renderGroupHeading`), hung under the board's pinned
+   head instead of the chart's timeline. */
+.axonite-projects-gantt-group.axonite-projects-sboard-section {
+  --axonite-gantt-group-h: 24px;
+  --axonite-gantt-label: 100%;
+  --axonite-gantt-fold: 150ms;
+  top: 42px;
+  z-index: 2;
+}
+
+.axonite-projects-sboard-section .axonite-projects-plan-muted {
+  font-weight: normal;
+}
+
+/* What stays at the left edge while the board scrolls sideways. */
+.axonite-projects-sboard-sticky {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  width: fit-content;
+  max-width: 100%;
+}
+
+.axonite-projects-sboard-sticky {
+  padding: 0 var(--size-4-3);
+}
+
+.axonite-projects-sboard-lane {
+  position: relative;
+  z-index: 1;
+}
+
+/* The head runs across the whole board, like the section bands above it and a row of
+   the Gantt: an opaque band with the row's rules, the name cell pinned at its left. */
+.axonite-projects-sboard-lane-head {
+  /* Sticky under the sprints' head (42px) and the section band (24px) until the lane
+     ends, when the next stream's head takes its place. */
+  position: sticky;
+  top: calc(42px + 24px);
+  z-index: 3;
+  display: flex;
+  background-color: var(--background-primary);
+  border-top: 1px solid var(--background-modifier-border);
+  border-bottom: 1px solid var(--background-modifier-border-hover);
+}
+
+/* Right under a section band its own rule is enough. */
+.axonite-projects-sboard-section
+  + .axonite-projects-sboard-lane
+  > .axonite-projects-sboard-lane-head {
+  border-top: none;
+}
+
+.axonite-projects-sboard-lane-head:hover,
+.axonite-projects-sboard-lane-head:hover > .axonite-projects-sboard-lane-title {
+  background-image: linear-gradient(
+    var(--background-modifier-hover),
+    var(--background-modifier-hover)
+  );
+}
+
+.axonite-projects-sboard-lane.is-later {
+  opacity: 0.65;
+}
+
+.axonite-projects-sboard-lane.is-later:hover {
+  opacity: 1;
+}
+
+/* A lane's head is the Gantt's name cell (`.axonite-projects-gantt-label`: the kind
+   stripe, chevron, icons, title and owner), as wide as its content and pinned to the
+   left edge; the plan's own pieces follow the name. */
+.axonite-projects-gantt-label.axonite-projects-sboard-lane-title {
+  display: inline-flex;
+  width: fit-content;
+  max-width: min(100%, 760px);
+  height: 40px;
+  border-right: none;
+  border-bottom: none;
+  cursor: default;
+}
+
+.axonite-projects-sboard-lane-title > .axonite-projects-gantt-row-chevron {
+  cursor: pointer;
+}
+
+.axonite-projects-sboard-lane-title > .axonite-projects-streams-name {
+  flex: 0 1 auto;
+  cursor: pointer;
+}
+
+.axonite-projects-sboard-lane-title
+  > .axonite-projects-streams-name:hover
+  > .axonite-projects-streams-title-text {
+  color: var(--text-accent);
+}
+
+.axonite-projects-sboard-lane-title > .axonite-projects-streams-name ~ * {
+  flex: 0 0 auto;
+  margin-left: var(--size-4-2);
+}
+
+/* A stream's warnings, behind the triangle in its head. */
+.axonite-projects-plan-warn-btn {
+  color: var(--color-orange);
+}
+
+.axonite-projects-plan-warn-popup {
+  position: fixed;
+  z-index: var(--layer-menu);
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  max-width: min(360px, calc(100vw - 16px));
+  padding: var(--size-4-2) var(--size-4-3);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background-color: var(--background-primary);
+  box-shadow: var(--shadow-s);
+}
+
+.axonite-projects-plan-warn-popup .axonite-projects-plan-warn {
+  align-items: flex-start;
+}
+
+.axonite-projects-plan-warn-popup .axonite-projects-plan-warn .svg-icon {
+  flex: 0 0 auto;
+  margin-top: 2px;
 }
 
 .axonite-projects-plan-warn {
@@ -5388,114 +5652,166 @@
   height: 14px;
 }
 
-.axonite-projects-plan-backlog-toggle,
-.axonite-projects-plan-add-stream {
-  display: flex;
-  align-items: center;
-  gap: var(--size-2-2);
-  font-size: var(--font-ui-small);
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.axonite-projects-plan-backlog-toggle:hover,
-.axonite-projects-plan-add-stream:hover {
-  color: var(--text-normal);
-}
-
-.axonite-projects-plan-backlog-toggle .svg-icon,
-.axonite-projects-plan-add-stream .svg-icon {
-  width: 14px;
-  height: 14px;
-}
-
-.axonite-projects-plan-backlog,
-.axonite-projects-plan-group-list {
+/* The side panel's blocks. */
+.axonite-projects-plan-block {
   display: flex;
   flex-direction: column;
-}
-
-.axonite-projects-plan-group {
+  gap: var(--size-2-3);
+  padding: var(--size-4-2);
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-m);
-  padding: var(--size-2-2) var(--size-4-2);
 }
 
-.axonite-projects-plan-group-head {
+.axonite-projects-plan-block-head {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: var(--size-4-2);
-  padding: var(--size-2-1) 0;
 }
 
-.axonite-projects-plan-group-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: var(--font-semibold);
-}
-
-.axonite-projects-plan-group-amount {
-  flex: 0 0 auto;
-  white-space: nowrap;
+.axonite-projects-plan-block-head .axonite-projects-plan-muted {
   margin-left: auto;
-  font-size: var(--font-ui-small);
-  color: var(--text-muted);
-}
-
-.axonite-projects-plan-task {
-  display: flex;
-  align-items: center;
-  gap: var(--size-4-1);
-  min-height: 28px;
-  padding: 0 var(--size-2-2);
-  border-radius: var(--radius-s);
-  font-size: var(--font-ui-small);
-  cursor: grab;
-}
-
-.axonite-projects-plan-task:hover {
-  background: var(--background-modifier-hover);
-}
-
-.axonite-projects-plan-task.is-dragging {
-  opacity: 0.4;
-}
-
-.axonite-projects-plan-task-status {
-  display: inline-flex;
-  flex: 0 0 auto;
-}
-
-.axonite-projects-plan-task-status .svg-icon {
-  width: 14px;
-  height: 14px;
-}
-
-.axonite-projects-plan-task-key {
-  flex: 0 0 auto;
-  white-space: nowrap;
-  color: var(--text-muted);
-  font-family: var(--font-monospace);
   font-size: var(--font-ui-smaller);
 }
 
-.axonite-projects-plan-task-title {
+.axonite-projects-plan-block-title {
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-plan-person {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 3px var(--size-2-2);
+  border-radius: var(--radius-s);
+}
+
+.axonite-projects-plan-person:hover {
+  background: var(--background-modifier-hover);
+}
+
+.axonite-projects-plan-person-top {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  font-size: var(--font-ui-small);
+}
+
+.axonite-projects-plan-person-name {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: pointer;
 }
 
-.axonite-projects-plan-task-stream {
-  color: var(--text-faint);
+.axonite-projects-plan-person-name:hover {
+  color: var(--text-accent);
+}
+
+/* The days take half the row, the cells sharing it evenly. */
+.axonite-projects-plan-days {
+  flex: 0 0 50%;
+  display: flex;
+  gap: 1px;
+}
+
+.axonite-projects-plan-days > .axonite-projects-plan-day {
+  flex: 1 1 0;
+  min-width: 4px;
+}
+
+.axonite-projects-plan-day {
+  --axonite-plan-day-color: var(--color-green);
+  display: inline-block;
+  width: 6px;
+  height: 11px;
+  border-radius: 2px;
+  /* The light shades of the status colours: a full workday green (done), duty yellow
+     (paused), a weekend red (blocked); a day off is grey with a cross. */
+  background: color-mix(in srgb, var(--axonite-plan-day-color) 28%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--axonite-plan-day-color) 55%, transparent);
+}
+
+.axonite-projects-plan-day.is-week-start {
+  margin-left: 3px;
+}
+
+.axonite-projects-plan-day.is-weekend {
+  --axonite-plan-day-color: var(--color-red);
+}
+
+/* Off: grey with a small cross inside, in the border's colour, clear of the edges. */
+.axonite-projects-plan-day.is-absent {
+  --axonite-plan-day-color: var(--text-faint);
+  --axonite-plan-day-cross: color-mix(in srgb, var(--axonite-plan-day-color) 55%, transparent);
+  background:
+    linear-gradient(
+        to top right,
+        transparent calc(50% - 0.5px),
+        var(--axonite-plan-day-cross) calc(50% - 0.5px),
+        var(--axonite-plan-day-cross) calc(50% + 0.5px),
+        transparent calc(50% + 0.5px)
+      )
+      center / 4px 4px no-repeat,
+    linear-gradient(
+        to bottom right,
+        transparent calc(50% - 0.5px),
+        var(--axonite-plan-day-cross) calc(50% - 0.5px),
+        var(--axonite-plan-day-cross) calc(50% + 0.5px),
+        transparent calc(50% + 0.5px)
+      )
+      center / 4px 4px no-repeat,
+    color-mix(in srgb, var(--axonite-plan-day-color) 22%, transparent);
+}
+
+.axonite-projects-plan-day.is-duty {
+  --axonite-plan-day-color: var(--color-yellow);
+}
+
+.axonite-projects-plan-person-amount {
+  flex: 0 0 auto;
+  min-width: 4.5em;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.axonite-projects-plan-can {
+  cursor: pointer;
+  border-bottom: 1px dotted var(--text-muted);
+}
+
+.axonite-projects-plan-can.is-override {
+  color: var(--text-accent);
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-plan-person .axonite-projects-plan-meter {
+  height: 4px;
+}
+
+.axonite-projects-plan-person-bottom {
+  display: flex;
+  align-items: baseline;
+  gap: var(--size-4-1);
   font-size: var(--font-ui-smaller);
-  max-width: 30%;
+}
+
+.axonite-projects-plan-person-notes {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--text-muted);
+}
+
+.axonite-projects-plan-number {
+  width: 4.5em;
+  height: 22px;
+  padding: 0 var(--size-2-1);
+  font-size: var(--font-ui-small);
 }
 
 .axonite-projects-plan-tag {
@@ -5517,119 +5833,6 @@
   display: inline-flex;
   flex: 0 0 auto;
   color: var(--color-orange);
-}
-
-.axonite-projects-plan-task-estimate {
-  flex: 0 0 auto;
-  min-width: 2.5em;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  cursor: text;
-}
-
-.axonite-projects-plan-task-estimate input {
-  width: 3.5em;
-  height: 22px;
-  padding: 0 var(--size-2-1);
-  font-size: var(--font-ui-small);
-}
-
-.axonite-projects-plan-task-assignee {
-  flex: 0 0 auto;
-  width: 9em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.axonite-projects-plan-task-assignee:hover {
-  color: var(--text-normal);
-}
-
-.axonite-projects-plan-task-assignee.is-locked {
-  cursor: default;
-}
-
-.axonite-projects-plan-task-estimate.is-missing,
-.axonite-projects-plan-task-assignee.is-missing {
-  color: var(--text-faint);
-}
-
-.axonite-projects-plan-row-action {
-  flex: 0 0 auto;
-  padding: 2px;
-}
-
-.axonite-projects-plan-task .axonite-projects-plan-row-action {
-  opacity: 0;
-}
-
-.axonite-projects-plan-task:hover .axonite-projects-plan-row-action {
-  opacity: 1;
-}
-
-.axonite-projects-plan-draft {
-  flex: 1 1 auto;
-  height: 24px;
-  font-size: var(--font-ui-small);
-}
-
-.axonite-projects-plan-people {
-  flex: 0 0 auto;
-  max-height: 40%;
-  overflow: auto;
-  padding: var(--size-4-2) var(--size-4-3);
-  border-top: 1px solid var(--background-modifier-border);
-  display: flex;
-  flex-direction: column;
-  gap: var(--size-4-2);
-}
-
-.axonite-projects-plan-people-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: var(--size-4-2);
-}
-
-.axonite-projects-plan-person {
-  display: flex;
-  flex-direction: column;
-  gap: var(--size-2-2);
-  padding: var(--size-4-1) var(--size-4-2);
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-m);
-}
-
-.axonite-projects-plan-person.is-unassigned {
-  border-style: dashed;
-}
-
-.axonite-projects-plan-person-head {
-  display: flex;
-  align-items: baseline;
-  gap: var(--size-4-2);
-}
-
-.axonite-projects-plan-person-name {
-  font-weight: var(--font-semibold);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.axonite-projects-plan-person-amount {
-  flex: 0 0 auto;
-  white-space: nowrap;
-  margin-left: auto;
-  font-size: var(--font-ui-small);
-  font-variant-numeric: tabular-nums;
-}
-
-.axonite-projects-plan-person-notes {
-  font-size: var(--font-ui-smaller);
-  color: var(--text-muted);
 }
 
 .axonite-projects-capacity-plan {
@@ -5683,47 +5886,41 @@
   stroke-width: 2px;
 }
 
-.axonite-projects-graph-card {
+/* A cell of the graph holds a task's card (TaskCard.ts) — the tasks screen's look,
+   made compact: no grip, a one-line title, tighter gaps. */
+.axonite-projects-graph-board {
+  --axonite-task-top-h: 18px;
+  --axonite-task-head-h: calc(var(--font-ui-small) * var(--line-height-tight));
+  --axonite-task-meta-h: 20px;
+}
+
+.axonite-projects-graph-cell {
   position: absolute;
   z-index: 1;
-  box-sizing: border-box;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 4px 8px 4px 10px;
-  border: 1px solid var(--background-modifier-border);
-  border-left: 3px solid var(--axonite-task-status-color, var(--text-faint));
-  border-radius: var(--radius-s);
-  background: var(--background-primary);
-  font-size: var(--font-ui-smaller);
+}
+
+.axonite-projects-graph-cell > .axonite-projects-task-card {
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 4px;
+  padding: 5px 8px 5px 10px;
   overflow: hidden;
 }
 
-.axonite-projects-graph-card-top {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
+.axonite-projects-graph-cell .axonite-projects-task-head {
+  margin-top: 0;
 }
 
-.axonite-projects-graph-card-status {
-  display: inline-flex;
-  flex: 0 0 auto;
+.axonite-projects-graph-cell .axonite-projects-task-title {
+  -webkit-line-clamp: 1;
 }
 
-.axonite-projects-graph-card-status .svg-icon,
-.axonite-projects-graph-card-marks .svg-icon {
-  width: 12px;
-  height: 12px;
+.axonite-projects-graph-cell .axonite-projects-task-title.is-locked {
+  cursor: default;
 }
 
-.axonite-projects-graph-card-key {
-  flex: 0 0 auto;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.axonite-projects-graph-card-marks {
+.axonite-projects-task-marks {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -5731,82 +5928,47 @@
   min-width: 0;
 }
 
-.axonite-projects-graph-card-estimate {
-  flex: 0 0 auto;
-  white-space: nowrap;
-  font-weight: var(--font-semibold);
+.axonite-projects-task-marks .svg-icon {
+  width: 12px;
+  height: 12px;
 }
 
-.axonite-projects-graph-card-estimate.is-missing {
-  color: var(--text-faint);
-  font-weight: normal;
+.axonite-projects-task-marks + .axonite-projects-task-open {
+  margin-left: 0;
 }
 
-.axonite-projects-graph-card-title {
-  font-size: var(--font-ui-small);
-  line-height: 1.25;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+/* ---------- Граф задач в планировании спринта ---------- */
 
-.axonite-projects-graph-card-assignee {
-  color: var(--text-faint);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* ---------- Связи в планировании спринта ---------- */
-
-.axonite-projects-plan-graphs {
-  display: flex;
-  flex-direction: column;
-  gap: var(--size-4-3);
-  padding: var(--size-4-3);
-  min-height: 200px;
-}
-
-.axonite-projects-plan-hint.is-legend {
-  padding: 0;
-  font-size: var(--font-ui-small);
-}
-
-.axonite-projects-plan-graph {
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-m);
-  padding: var(--size-2-2) var(--size-4-2);
-}
-
-.axonite-projects-plan-graph .axonite-projects-plan-stream-title {
-  flex: 0 1 auto;
-}
-
-.axonite-projects-graph-card.is-taken {
-  border-color: var(--interactive-accent);
-  border-left-color: var(--axonite-task-status-color, var(--interactive-accent));
-  box-shadow: 0 0 0 1px var(--interactive-accent);
+/* Taken into the planned sprint: its column says so, the card stays as on the tasks screen. */
+.axonite-projects-graph-cell > .axonite-projects-task-card.is-taken {
   cursor: grab;
 }
 
-.axonite-projects-graph-card.is-outside {
-  opacity: 0.55;
+/* Not taken: the status colours stay, the card steps back. */
+.axonite-projects-graph-cell > .axonite-projects-task-card.is-outside {
+  opacity: 0.72;
   cursor: grab;
 }
 
-.axonite-projects-graph-card.is-outside:hover {
+.axonite-projects-graph-cell > .axonite-projects-task-card.is-outside:hover {
   opacity: 1;
 }
 
-.axonite-projects-graph-card.is-dragging {
+/* An open task of the running sprint — the tail that may move into the planned one. */
+.axonite-projects-graph-cell > .axonite-projects-task-card.is-dragging {
   opacity: 0.3;
 }
 
-.axonite-projects-graph-card .axonite-projects-plan-tag {
+.axonite-projects-graph-cell .axonite-projects-plan-tag {
   max-width: 70px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.axonite-projects-graph-cell .axonite-projects-plan-number {
+  width: 3.5em;
+  height: 18px;
 }
 
 .axonite-projects-plan-graph-action {

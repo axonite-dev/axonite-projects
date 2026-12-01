@@ -99,9 +99,11 @@ import type { JiraPeriodPlan } from "@/jiraPeriods";
 import {
   addRosterRow,
   emptyTable,
+  findRosterRow,
   parseRoster,
   resolveRoster,
   RosterTable,
+  setRosterPoints,
   SprintParticipant,
   writeRoster,
 } from "@/sprintRoster";
@@ -504,6 +506,34 @@ export class ProjectsRepository {
       if (table.problem) throw new Error(`Таблица «Участники»: ${table.problem}`);
       edit(table, linkTo);
       return writeRoster(content, table);
+    });
+  }
+
+  /**
+   * Sets what `person` takes in the sprint at `sprintPath` — the roster's «SP» cell;
+   * `null` blanks it (the person's norm holds). The first edit fixes `seed` (the team's
+   * members) into the note; a person not in the roster is left alone.
+   */
+  async setSprintPersonPoints(
+    sprintPath: string,
+    seed: readonly SprintParticipant[],
+    person: Person,
+    points: number | null,
+  ): Promise<void> {
+    const resolve = this.linkResolver(sprintPath);
+    await this.updateSprintRoster(sprintPath, seed, (table) => {
+      const row = findRosterRow(table, person, resolve);
+      if (row) setRosterPoints(table, row, points);
+    });
+  }
+
+  /** Writes a person's `sprint_points` — their SP norm for a whole sprint; `null` removes it. */
+  async setPersonSprintPoints(path: string, points: number | null): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) throw new Error(`Заметка сотрудника не найдена: ${path}`);
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      if (points === null) delete fm.sprint_points;
+      else fm.sprint_points = Math.round(points * 10) / 10;
     });
   }
 
