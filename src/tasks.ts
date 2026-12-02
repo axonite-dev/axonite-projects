@@ -151,6 +151,12 @@ export interface StreamTask {
   planSprint?: string;
   /** Vault path of the note `plan_sprint` resolves to. Filled by the repository. */
   planSprintPath: string | null;
+  /**
+   * `group`: the name of the visual group the task is in — local, never pulled over nor
+   * pushed. The boards keep a group's tasks together and draw a cloud behind them (see
+   * {@link gatherGroups}, `taskGroups.ts`).
+   */
+  group?: string;
 }
 
 /** `plan_sprint: none` — the task is planned into no sprint, whatever the tracker says. */
@@ -231,6 +237,7 @@ export function parseTaskFrontmatter(
     trackerSprint: parseTaskSprint(fm),
     planSprint: parsePlanSprint(fm.plan_sprint),
     planSprintPath: null,
+    group: asTrimmedString(fm.group),
   };
 }
 
@@ -679,6 +686,105 @@ export function placeTasks(
   };
 }
 
+// --- Groups -----------------------------------------------------------------------------
+
+/** A task's cell on a grid. */
+export interface TaskCell {
+  slot: number;
+  row: number;
+}
+
+/**
+ * The rows that keep every group's tasks together (`groupOf`: a task's group, none for a
+ * task in no group): in each column a group's tasks stand one under another, from the
+ * group's topmost row on the whole grid — so the group's columns line up and its tasks
+ * make one block — the tasks of no group below it in that column moving down as far as
+ * they must, those above it staying. Columns never change, so neither do the conflicts.
+ * The order inside a group's run is the rows' order; groups anchored on one row go by
+ * name. Without groups the cells come back as they were.
+ */
+export function gatherGroups(
+  cells: ReadonlyMap<string, TaskCell>,
+  groupOf: (path: string) => string | undefined,
+): Map<string, TaskCell> {
+  const anchor = new Map<string, number>();
+  for (const [path, cell] of cells) {
+    const group = groupOf(path);
+    if (group !== undefined) anchor.set(group, Math.min(anchor.get(group) ?? Infinity, cell.row));
+  }
+  const out = new Map<string, TaskCell>();
+  for (const [path, cell] of cells) out.set(path, { ...cell });
+  if (anchor.size === 0) return out;
+
+  const columns = new Map<number, string[]>();
+  for (const [path, cell] of cells) {
+    const column = columns.get(cell.slot) ?? [];
+    column.push(path);
+    columns.set(cell.slot, column);
+  }
+  const rowOf = (path: string): number => cells.get(path)?.row ?? 0;
+  for (const column of columns.values()) {
+    if (!column.some((path) => groupOf(path) !== undefined)) continue;
+    column.sort((a, b) => rowOf(a) - rowOf(b) || a.localeCompare(b));
+    // A group's run sorts just before the row it is anchored on.
+    const items: { key: number; name: string; paths: string[] }[] = [];
+    const runs = new Map<string, { key: number; name: string; paths: string[] }>();
+    for (const path of column) {
+      const group = groupOf(path);
+      if (group === undefined) {
+        items.push({ key: rowOf(path), name: "", paths: [path] });
+        continue;
+      }
+      const run = runs.get(group);
+      if (run) run.paths.push(path);
+      else {
+        const next = { key: (anchor.get(group) ?? 0) - 0.5, name: group, paths: [path] };
+        runs.set(group, next);
+        items.push(next);
+      }
+    }
+    items.sort((a, b) => a.key - b.key || a.name.localeCompare(b.name));
+    let cursor = 0;
+    for (const item of items) {
+      const start = Math.max(cursor, item.name ? Math.ceil(item.key) : item.key);
+      item.paths.forEach((path, i) => {
+        const cell = out.get(path);
+        if (cell) cell.row = start + i;
+      });
+      cursor = start + item.paths.length;
+    }
+  }
+  return out;
+}
+
+/** `placement` with its rows gathered by the tasks' groups (see {@link gatherGroups}). */
+export function gatherPlacement(
+  placement: TaskPlacement,
+  tasks: readonly StreamTask[],
+): TaskPlacement {
+  const groupOf = new Map(
+    tasks.flatMap((task) => (task.group !== undefined ? [[task.path, task.group] as const] : [])),
+  );
+  if (![...placement.slotOf.keys()].some((path) => groupOf.has(path))) return placement;
+  const cells = new Map<string, TaskCell>();
+  for (const [path, slot] of placement.slotOf) {
+    cells.set(path, { slot, row: placement.rowOf.get(path) ?? 0 });
+  }
+  const gathered = gatherGroups(cells, (path) => groupOf.get(path));
+  const rowOf = new Map<string, number>();
+  const byCell = new Map<string, string>();
+  for (const [path, cell] of gathered) {
+    rowOf.set(path, cell.row);
+    byCell.set(cellKey(cell.slot, cell.row), path);
+  }
+  return {
+    ...placement,
+    rowOf,
+    cells: byCell,
+    rowCount: Math.max(0, ...[...rowOf.values()].map((row) => row + 1)),
+  };
+}
+
 // --- Projection on sprints ------------------------------------------------------------
 
 /** A group of columns of the sprints' projection: one sprint, or the tasks in none. */
@@ -765,15 +871,19 @@ export function projectOnSprints(
     (link) => (slotOf.get(link.to) ?? 0) <= (slotOf.get(link.from) ?? 0),
   );
   return {
-    placement: {
-      slotOf,
-      rowOf,
-      cells,
-      columnCount: cursor,
-      rowCount: Math.max(0, ...[...rowOf.values()].map((row) => row + 1)),
-      links: placement.links,
-      conflicts,
-    },
+    // The projection moves tasks between columns and rows: a group is gathered anew.
+    placement: gatherPlacement(
+      {
+        slotOf,
+        rowOf,
+        cells,
+        columnCount: cursor,
+        rowCount: Math.max(0, ...[...rowOf.values()].map((row) => row + 1)),
+        links: placement.links,
+        conflicts,
+      },
+      tasks,
+    ),
     groups,
   };
 }

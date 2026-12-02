@@ -63,6 +63,7 @@ import { openStreamTasksTab } from "@/StreamTasksView";
 import { renderGroupHeading } from "@/groupHeading";
 import { attachFilterPopup } from "@/StreamsFilterPopup";
 import { drawTaskGraph, taskGraphMarks } from "@/TaskGraph";
+import { GROUPED_ROW_GAP } from "@/taskGroups";
 import type { TaskCardOptions } from "@/TaskCard";
 import { tintMenuIcon } from "@/menuIcons";
 import { BoardGroup, BoardLane, layoutSprintBoard } from "@/sprintBoard";
@@ -878,7 +879,11 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
           item.waitsFor.map((pred) => `${pred.path}\n${item.task.path}`),
         ),
       );
-      const y = (row: number): number => BOARD_PAD_Y + row * (CARD_H + CARD_GAP_Y);
+      // A lane with groups gets wider gaps between its rows: room for the clouds' names.
+      const grouped = items.some((item) => item.task.group !== undefined);
+      const gapY = grouped ? GROUPED_ROW_GAP : CARD_GAP_Y;
+      const top = grouped ? GROUPED_ROW_GAP : BOARD_PAD_Y;
+      const y = (row: number): number => top + row * (CARD_H + gapY);
       const graph = el.createDiv({ cls: "axonite-projects-graph-board is-compact" });
       drawTaskGraph(
         graph,
@@ -890,7 +895,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
           x: board.x,
           y,
           width: board.width,
-          height: y(lane.placement.rowCount) - CARD_GAP_Y + BOARD_PAD_Y,
+          height: y(lane.placement.rowCount) - gapY + top,
         },
         {
           personName: (path) => this.personName(loaded, path),

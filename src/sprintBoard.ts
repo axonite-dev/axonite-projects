@@ -1,4 +1,12 @@
-import { cellKey, placeTasks, StreamTask, TaskPlacement, TaskPosition } from "@/tasks";
+import {
+  cellKey,
+  gatherGroups,
+  placeTasks,
+  StreamTask,
+  TaskCell,
+  TaskPlacement,
+  TaskPosition,
+} from "@/tasks";
 
 /**
  * The **sprint board** of the plan screen: every stream's tasks on one grid whose
@@ -92,17 +100,23 @@ export function layoutSprintBoard(
       const local = slots.get(key)?.indexOf(slot) ?? 0;
       slotOf.set(task.path, (firstOf.get(key) ?? 0) + Math.max(0, local));
     }
-    // Rows squeezed to the occupied ones; a column holds one base slot, so cells stay unique.
-    const used = [
-      ...new Set([...slotOf.keys()].map((path) => placement.rowOf.get(path) ?? 0)),
-    ].sort((a, b) => a - b);
+    // A group's tasks kept together on the board's columns (see `gatherGroups`); a
+    // column holds one base slot, so the cells stay unique.
+    const groupOf = new Map(lane.tasks.map((task) => [task.path, task.group]));
+    const placed = new Map<string, TaskCell>();
+    for (const [path, slot] of slotOf) {
+      placed.set(path, { slot, row: placement.rowOf.get(path) ?? 0 });
+    }
+    const gathered = gatherGroups(placed, (path) => groupOf.get(path));
+    // Rows squeezed to the occupied ones.
+    const used = [...new Set([...gathered.values()].map((cell) => cell.row))].sort((a, b) => a - b);
     const rowIndex = new Map(used.map((row, i) => [row, i]));
     const rowOf = new Map<string, number>();
     const cells = new Map<string, string>();
-    for (const [path, slot] of slotOf) {
-      const row = rowIndex.get(placement.rowOf.get(path) ?? 0) ?? 0;
+    for (const [path, cell] of gathered) {
+      const row = rowIndex.get(cell.row) ?? 0;
       rowOf.set(path, row);
-      cells.set(cellKey(slot, row), path);
+      cells.set(cellKey(cell.slot, row), path);
     }
     const links = placement.links.filter((link) => slotOf.has(link.from) && slotOf.has(link.to));
     return {

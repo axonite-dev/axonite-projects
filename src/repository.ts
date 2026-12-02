@@ -1655,6 +1655,14 @@ export class ProjectsRepository {
     });
   }
 
+  /** Writes a task's `group` (the name of its visual group); `null` removes the field. */
+  async setTaskGroup(path: string, group: string | null): Promise<void> {
+    await this.updateTask(path, (fm) => {
+      if (group === null) delete fm.group;
+      else fm.group = group;
+    });
+  }
+
   /** Writes a task's `flags`; an empty list removes the field. */
   async setTaskFlags(path: string, flags: readonly TaskFlag[]): Promise<void> {
     await this.updateTask(path, (fm) => {

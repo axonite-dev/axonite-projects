@@ -8,6 +8,7 @@ import {
   TaskPlacement,
   TaskPosition,
 } from "@/tasks";
+import { cloudPads, drawGroupClouds, GROUPED_CLOUD_PAD, groupClouds } from "@/taskGroups";
 import { roundedPath, RouteEdge, RouteGrid, routeHops, routeLinks } from "@/taskRoutes";
 
 /**
@@ -156,7 +157,39 @@ export function drawTaskGraph(
   marker.appendChild(head);
   defs.appendChild(marker);
   svg.appendChild(defs);
+
+  // The groups' clouds under the arrows and the cards, their names over the arrows.
+  const clouds = groupClouds(tasks, placement);
+  let names: SVGSVGElement | undefined;
+  if (clouds.length > 0) {
+    const layer = document.createElementNS(svgNs, "svg");
+    names = document.createElementNS(svgNs, "svg");
+    for (const el of [layer, names]) {
+      el.classList.add("axonite-projects-group-svg");
+      el.setAttribute("width", String(width));
+      el.setAttribute("height", String(height));
+    }
+    board.appendChild(layer);
+    const gapX = x(1) - x(0) - cardWidth;
+    drawGroupClouds(
+      layer,
+      clouds,
+      {
+        box: (cell) => ({
+          left: x(cell.slot),
+          top: y(cell.row),
+          right: x(cell.slot) + cardWidth,
+          bottom: y(cell.row) + cardHeight,
+        }),
+        padX: Math.min(GROUPED_CLOUD_PAD, gapX / 2 - 2),
+        ...cloudPads(y(1) - y(0) - cardHeight),
+        radius: 10,
+      },
+      names,
+    );
+  }
   board.appendChild(svg);
+  if (names) board.appendChild(names);
 
   const grid: RouteGrid = {
     columns: Array.from({ length: placement.columnCount }, (_, slot) => ({

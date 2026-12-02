@@ -6077,3 +6077,71 @@
 .axonite-projects-mcp-agent-mark.is-busy .svg-icon {
   animation: axonite-projects-spin 0.8s linear infinite;
 }
+
+/* Визуальные группы задач (поле `group`): облачко под карточками — объединение их
+   ячеек со скруглёнными углами (taskGroups.ts), мягкая заливка цвета группы без
+   обводки; название — в верхнем поле облачка над левой верхней задачей, в слое поверх
+   стрелок, с ореолом цвета облачка. Пока у стрима есть группы, строки доски стоят
+   шире (`GROUPED_ROW_GAP`): место под названия. */
+.axonite-projects-tasks-board.has-groups {
+  row-gap: 30px;
+  padding-top: 30px;
+  padding-bottom: 30px;
+}
+
+.axonite-projects-tasks-board.has-groups.is-sprints {
+  padding-top: 0;
+}
+
+.axonite-projects-tasks-groups,
+.axonite-projects-tasks-group-labels,
+.axonite-projects-group-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.axonite-projects-tasks-groups {
+  z-index: 0;
+}
+
+.axonite-projects-tasks-group-labels {
+  z-index: 2;
+}
+
+.axonite-projects-tasks-scroll {
+  --axonite-group-bg: var(--background-secondary);
+}
+
+.axonite-projects-group-cloud {
+  fill: color-mix(in srgb, var(--axonite-group-color) 11%, transparent);
+}
+
+.theme-dark .axonite-projects-group-cloud {
+  fill: color-mix(in srgb, var(--axonite-group-color) 16%, transparent);
+}
+
+.axonite-projects-group-label {
+  fill: var(--axonite-group-color);
+  font-family: var(--font-interface);
+  font-weight: var(--font-semibold);
+  dominant-baseline: central;
+  paint-order: stroke;
+  stroke: color-mix(
+    in srgb,
+    var(--axonite-group-color) 11%,
+    var(--axonite-group-bg, var(--background-primary))
+  );
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+
+.theme-dark .axonite-projects-group-label {
+  stroke: color-mix(
+    in srgb,
+    var(--axonite-group-color) 16%,
+    var(--axonite-group-bg, var(--background-primary))
+  );
+}

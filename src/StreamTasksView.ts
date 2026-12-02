@@ -23,6 +23,15 @@ import { burndownSprints } from "@/burndown";
 import { withPlannedSprints } from "@/sprintPlan";
 import { renderTaskOverview, sprintDates } from "@/TaskOverview";
 import { renderTaskCard } from "@/TaskCard";
+import {
+  clearGroupClouds,
+  cloudPads,
+  GROUPED_CLOUD_PAD,
+  drawGroupClouds,
+  groupClouds,
+  groupNames,
+} from "@/taskGroups";
+import { GroupNameModal } from "@/GroupNameModal";
 import { roundedPath, RouteEdge, RouteGrid, routeHops, routeLinks, RouteSpan } from "@/taskRoutes";
 import {
   formatEstimate,
@@ -31,6 +40,7 @@ import {
   cellsAfterMove,
   conflictsAt,
   filterTasks,
+  gatherPlacement,
   newConflictsAt,
   placeTasks,
   dropPositions,
@@ -143,6 +153,8 @@ const PORT_SNAP = 20;
 const AUTOSCROLL_EDGE = 28;
 /** How far (px) a press on the board's empty space travels before it draws a selection frame. */
 const MARQUEE_SLOP = 4;
+/** The radius of a cloud's corners. */
+const CLOUD_RADIUS = 12;
 
 /** What the card of a task being created shows: a new local task, `draft`, nothing set. */
 const DRAFT_TASK: StreamTask = {
@@ -276,6 +288,12 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   private scrollEl: HTMLElement | null = null;
   private boardEl: HTMLElement | null = null;
   private linksEl: SVGSVGElement | null = null;
+  /** The groups' clouds, under the cards. */
+  private groupsEl: SVGSVGElement | null = null;
+  /** The groups' names, over the arrows. */
+  private groupLabelsEl: SVGSVGElement | null = null;
+  /** While tasks are moved: the placeholders standing in the cells they would take. */
+  private movePlaceholders: Map<string, HTMLElement> | null = null;
   private cardEls = new Map<string, HTMLElement>();
   /** The grid's cells by `cellKey`. */
   private cellEls = new Map<string, HTMLElement>();
@@ -565,6 +583,8 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.scrollEl = null;
     this.boardEl = null;
     this.linksEl = null;
+    this.groupsEl = null;
+    this.groupLabelsEl = null;
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.disposeBurndown?.();
@@ -630,6 +650,20 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     const board = scroll.createDiv({ cls: "axonite-projects-tasks-board" });
     this.boardEl = board;
     this.applyZoom();
+    // The groups' clouds first, so the cells paint over them.
+    const groups = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    groups.classList.add("axonite-projects-tasks-groups");
+    board.appendChild(groups);
+    this.groupsEl = groups;
+    const names = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    names.classList.add("axonite-projects-tasks-group-labels");
+    board.appendChild(names);
+    this.groupLabelsEl = names;
+    // A stream with groups gets wider gaps between its rows: room for the clouds' names.
+    board.toggleClass(
+      "has-groups",
+      this.visible.some((task) => task.group !== undefined),
+    );
     // Ctrl / Cmd + wheel — and a trackpad's pinch, which arrives as one — zooms about
     // the pointer.
     scroll.addEventListener(
@@ -1346,6 +1380,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       submenu.setUseNativeMenu(false);
       this.fillAssigneeMenu(submenu, task);
     });
+    this.fillGroupMenu(menu, task);
     if (this.isPinned(task.path)) {
       menu.addItem((item) =>
         item
@@ -1365,6 +1400,91 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         .onClick(() => void this.run(() => this.repository.deleteTask(task, this.tasks))),
     );
     menu.showAtMouseEvent(event);
+  }
+
+  /**
+   * The card menu's group items, for the selection when the card is in it, else for the
+   * card alone: «Сгруппировать» — the stream's groups and «Новая группа…» (straight the
+   * name's prompt while there is none) — and «Убрать из группы».
+   */
+  private fillGroupMenu(menu: Menu, task: StreamTask): void {
+    const paths = this.selection.has(task.path) ? [...this.selection] : [task.path];
+    const targets = this.tasks.filter((candidate) => paths.includes(candidate.path));
+    if (targets.length === 0) return;
+    const names = groupNames(this.tasks);
+    const ask = (): void =>
+      new GroupNameModal(
+        this.app,
+        targets.length,
+        (name) => void this.setGroup(targets, name),
+      ).open();
+    const title = targets.length > 1 ? `Сгруппировать (${targets.length})` : "Сгруппировать";
+    menu.addItem((item) => {
+      item.setTitle(names.length > 0 ? title : `${title}…`).setIcon("group");
+      if (names.length === 0) {
+        item.onClick(ask);
+        return;
+      }
+      const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
+      submenu.setUseNativeMenu(false);
+      for (const name of names) {
+        submenu.addItem((sub) =>
+          sub
+            .setTitle(name)
+            .setChecked(targets.every((target) => target.group === name))
+            .onClick(() => void this.setGroup(targets, name)),
+        );
+      }
+      submenu.addSeparator();
+      submenu.addItem((sub) => sub.setTitle("Новая группа…").setIcon("plus").onClick(ask));
+    });
+    if (targets.some((target) => target.group !== undefined)) {
+      menu.addItem((item) =>
+        item
+          .setTitle("Убрать из группы")
+          .setIcon("ungroup")
+          .onClick(() => void this.setGroup(targets, null)),
+      );
+    }
+  }
+
+  /**
+   * Puts the tasks into the group `name` (`null` — out of their groups). On the board a
+   * new group's tasks are gathered into one block at once (`gatherPlacement`; a step of
+   * the layout's history); the sprints' projection gathers them as it draws.
+   */
+  private async setGroup(targets: readonly StreamTask[], name: string | null): Promise<void> {
+    const changed = targets.filter((task) => (task.group ?? null) !== name);
+    if (changed.length === 0) return;
+    if (name !== null && !this.sprintsMode) {
+      const paths = new Set(changed.map((task) => task.path));
+      const visible = this.visible.map((task) =>
+        paths.has(task.path) ? { ...task, group: name } : task,
+      );
+      this.savePositions(
+        prunePositions(this.tasks, this.gatheredPositions(visible, this.positions)),
+      );
+    }
+    for (const task of changed) {
+      if (!(await this.run(() => this.repository.setTaskGroup(task.path, name)))) break;
+    }
+  }
+
+  /**
+   * The positions with the rows of `visible` gathered by their groups (see
+   * `gatherPlacement`): the columns and pins stay.
+   */
+  private gatheredPositions(
+    visible: readonly StreamTask[],
+    positions: ReadonlyMap<string, TaskPosition>,
+  ): Map<string, TaskPosition> {
+    const placement = gatherPlacement(placeTasks(visible, positions), visible);
+    const next = new Map(positions);
+    for (const task of visible) {
+      const row = placement.rowOf.get(task.path);
+      if (row !== undefined) next.set(task.path, { ...next.get(task.path), row });
+    }
+    return next;
   }
 
   private fillStatusMenu(menu: Menu, task: StreamTask): void {
@@ -1607,6 +1727,70 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
    * row's and column's cells, and the cells a card or a placeholder stands in.
    */
   private routeGrid(): RouteGrid {
+    const { columns, rows } = this.gridSpans();
+    const occupied = new Set<string>();
+    for (const [key, el] of this.cellEls) {
+      for (const child of Array.from(el.children)) {
+        const cls = child.classList;
+        if (
+          (cls.contains("axonite-projects-task-card") && !cls.contains("is-moving")) ||
+          cls.contains("axonite-projects-task-placeholder")
+        ) {
+          occupied.add(key);
+          break;
+        }
+      }
+    }
+    return { columns, rows, occupied };
+  }
+
+  /** The columns' and rows' spans in the board's units, measured on the first row's and column's cells. */
+  private gridSpans(): { columns: RouteSpan[]; rows: RouteSpan[] } {
+    return this.styledSpans() ?? this.measuredSpans();
+  }
+
+  /**
+   * The grid's spans from its CSS — the tracks, the gaps, the padding — in the board's own
+   * units. Unlike the cells' client boxes these do not change with the zoom, so neither
+   * does a route chosen on them (two corridors near a tie no longer swap as the scale
+   * moves). `null` when the tracks cannot be read.
+   */
+  private styledSpans(): { columns: RouteSpan[]; rows: RouteSpan[] } | null {
+    const board = this.boardEl as HTMLElement;
+    const style = getComputedStyle(board);
+    const tracks = (value: string): number[] =>
+      value
+        .split(/\s+/)
+        .map((part) => parseFloat(part))
+        .filter((size) => Number.isFinite(size));
+    const widths = tracks(style.gridTemplateColumns);
+    const heights = tracks(style.gridTemplateRows);
+    // The projection's first track is the sprints' heads.
+    const heads = this.sprintsMode ? 1 : 0;
+    if (widths.length < this.gridSize.columns || heights.length < this.gridSize.rows + heads) {
+      return null;
+    }
+    const columnGap = parseFloat(style.columnGap) || 0;
+    const rowGap = parseFloat(style.rowGap) || 0;
+    const columns: RouteSpan[] = [];
+    let x = parseFloat(style.paddingLeft) || 0;
+    for (let slot = 0; slot < this.gridSize.columns; slot++) {
+      columns.push({ start: x, end: x + widths[slot] });
+      x += widths[slot] + columnGap;
+    }
+    const rows: RouteSpan[] = [];
+    let y = parseFloat(style.paddingTop) || 0;
+    for (let track = 0; track < heads; track++) y += heights[track] + rowGap;
+    for (let row = 0; row < this.gridSize.rows; row++) {
+      const height = heights[row + heads];
+      rows.push({ start: y, end: y + height });
+      y += height + rowGap;
+    }
+    return { columns, rows };
+  }
+
+  /** The grid's spans measured on the first row's and column's cells. */
+  private measuredSpans(): { columns: RouteSpan[]; rows: RouteSpan[] } {
     const board = this.boardEl as HTMLElement;
     const origin = board.getBoundingClientRect();
     const scale = this.boardScale();
@@ -1628,20 +1812,60 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         end: (rect.bottom - origin.top) / scale,
       });
     }
-    const occupied = new Set<string>();
-    for (const [key, el] of this.cellEls) {
-      for (const child of Array.from(el.children)) {
-        const cls = child.classList;
-        if (
-          (cls.contains("axonite-projects-task-card") && !cls.contains("is-moving")) ||
-          cls.contains("axonite-projects-task-placeholder")
-        ) {
-          occupied.add(key);
-          break;
-        }
-      }
+    return { columns, rows };
+  }
+
+  /**
+   * (Re)draws the groups' clouds from where the cards stand now — a moved task where its
+   * placeholder stands — so during a move they follow the cards.
+   */
+  private layoutGroups(): void {
+    const svg = this.groupsEl;
+    const labels = this.groupLabelsEl ?? undefined;
+    const board = this.boardEl;
+    if (!svg || !board) return;
+    for (const layer of [svg, labels]) {
+      layer?.setAttribute("width", String(board.scrollWidth));
+      layer?.setAttribute("height", String(board.scrollHeight));
     }
-    return { columns, rows, occupied };
+    const grouped = this.visible.filter((task) => task.group !== undefined);
+    if (grouped.length === 0) {
+      clearGroupClouds(svg, labels);
+      return;
+    }
+    const keyOfCell = new Map([...this.cellEls].map(([key, el]) => [el, key]));
+    const slotOf = new Map<string, number>();
+    const rowOf = new Map<string, number>();
+    const cells = new Map<string, string>();
+    for (const [path, card] of this.cardEls) {
+      const stand = this.movePlaceholders?.get(path) ?? card;
+      const key = stand.parentElement ? keyOfCell.get(stand.parentElement) : undefined;
+      if (key === undefined) continue;
+      const [slot, row] = key.split(":").map(Number);
+      slotOf.set(path, slot);
+      rowOf.set(path, row);
+      cells.set(key, path);
+    }
+    const { columns, rows } = this.gridSpans();
+    const gap = parseFloat(getComputedStyle(board).rowGap) || 12;
+    drawGroupClouds(
+      svg,
+      groupClouds(grouped, { slotOf, rowOf, cells }),
+      {
+        box: (cell) => {
+          const column = columns[cell.slot];
+          const line = rows[cell.row];
+          return column && line
+            ? { left: column.start, top: line.start, right: column.end, bottom: line.end }
+            : { left: 0, top: 0, right: 0, bottom: 0 };
+        },
+        padX: GROUPED_CLOUD_PAD,
+        // The computed gap is in the board's own units already (before its zoom).
+        ...cloudPads(gap),
+        radius: CLOUD_RADIUS,
+      },
+      labels,
+    );
   }
 
   private createArrow(): SVGPathElement {
@@ -1655,6 +1879,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     const svg = this.linksEl;
     const board = this.boardEl;
     if (!svg || !board) return;
+    this.layoutGroups();
     svg.setAttribute("width", String(board.scrollWidth));
     svg.setAttribute("height", String(board.scrollHeight));
     for (const old of Array.from(
@@ -1677,6 +1902,9 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     };
     const drawn: { link: TaskLink; from: HTMLElement; to: HTMLElement; d?: string }[] = [];
     const routed: RouteEdge[] = [];
+    // The routed arrows' ends from the grid's spans, not the cards' client boxes: those
+    // shift by fractions of a pixel with the zoom, which could swap a route.
+    const grid = this.routeGrid();
     for (const link of this.links) {
       const fromEl = elOf(link.from);
       const toEl = elOf(link.to);
@@ -1691,19 +1919,23 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         entry.d = curvePath(from.right, from.mid, to.left - 1, to.mid, from.half + 6);
         continue;
       }
+      const fromColumn = grid.columns[fromCell.slot];
+      const fromRow = grid.rows[fromCell.row];
+      const toColumn = grid.columns[toCell.slot];
+      const toRow = grid.rows[toCell.row];
       routed.push({
         id: taskLinkKey(link),
         from: link.from,
         to: link.to,
         fromCell,
         toCell,
-        x1: from.right,
-        y1: from.mid,
-        x2: to.left - 1,
-        y2: to.mid,
+        x1: fromColumn ? fromColumn.end : from.right,
+        y1: fromRow ? (fromRow.start + fromRow.end) / 2 : from.mid,
+        x2: (toColumn ? toColumn.start : to.left) - 1,
+        y2: toRow ? (toRow.start + toRow.end) / 2 : to.mid,
       });
     }
-    const routes = routed.length > 0 ? routeLinks(this.routeGrid(), routed) : new Map();
+    const routes = routed.length > 0 ? routeLinks(grid, routed) : new Map();
     // Clear of the corners, so a hop never runs into a bend.
     const hops = routeHops(routes, HOP_RADIUS, ROUTE_RADIUS + HOP_RADIUS + 1);
     for (const { link, from: fromEl, to: toEl, d: plain } of drawn) {
@@ -1802,7 +2034,11 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   private sortByKey(): void {
     const placement = this.placement;
     if (!placement) return;
-    const next = sortPositionsByKey(this.visible, this.positions, placement);
+    // Sorted, then the groups gathered again.
+    const next = this.gatheredPositions(
+      this.visible,
+      sortPositionsByKey(this.visible, this.positions, placement),
+    );
     this.savePositions(prunePositions(this.tasks, next));
     this.render();
   }
@@ -2088,6 +2324,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       placeholders.set(path, placeholder);
     }
     this.floating = new Map([...ghosts].map(([path, ghost]) => [path, ghost.el]));
+    this.movePlaceholders = placeholders;
     board.addClass("is-moving");
 
     let last = { x: event.clientX, y: event.clientY };
@@ -2190,6 +2427,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       if (raf) cancelAnimationFrame(raf);
       for (const { el } of ghosts.values()) el.remove();
       this.floating = null;
+      this.movePlaceholders = null;
       this.dragConflictKeys = null;
       board.removeClass("is-moving");
       this.dragging = false;

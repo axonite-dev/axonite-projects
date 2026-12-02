@@ -18,7 +18,9 @@
  * apart. Tasks linked to nothing are stacked vertically — the horizontal is time —
  * right under what their column holds (from the top in an empty one), each in the
  * leftmost column of a linked task of its tracker sprint (else the first), by sprint,
- * status (done first), then `created`. Pure logic — the view stores what
+ * status (done first), then `created` — a task of a visual group in the leftmost column
+ * of its group's linked tasks instead. At the end every group's tasks are gathered into
+ * one block (`gatherGroups`). Pure logic — the view stores what
  * {@link autoLayoutPositions} returns.
  */
 
@@ -28,6 +30,7 @@ import {
   type TaskPosition,
   type TaskStatus,
   compareSprints,
+  gatherGroups,
   placeTasks,
 } from "./tasks";
 
@@ -196,25 +199,36 @@ export function layoutCells(
     if (key === null) continue;
     sprintColumn.set(key, Math.min(sprintColumn.get(key) ?? Infinity, cell.slot));
   }
+  // A visual group's unlinked tasks join its linked ones: the leftmost column of those,
+  // else the column the group's first unlinked task takes.
+  const groupColumn = new Map<string, number>();
+  for (const [path, cell] of out) {
+    const group = byPath.get(path)?.group;
+    if (group === undefined) continue;
+    groupColumn.set(group, Math.min(groupColumn.get(group) ?? Infinity, cell.slot));
+  }
   const loose = single
     .map((path) => byPath.get(path))
     .filter((task): task is StreamTask => task !== undefined)
     .sort(
       (a, b) =>
         compareLooseSprints(a, b) ||
+        (a.group ?? "").localeCompare(b.group ?? "") ||
         STATUS_ORDER[a.status] - STATUS_ORDER[b.status] ||
         byCreated(a, b),
     );
   const nextRow = new Map<number, number>();
   for (const task of loose) {
     const key = sprintKey(task);
-    const slot = key === null ? 0 : (sprintColumn.get(key) ?? 0);
+    const own = task.group === undefined ? undefined : groupColumn.get(task.group);
+    const slot = own ?? (key === null ? 0 : (sprintColumn.get(key) ?? 0));
+    if (task.group !== undefined && own === undefined) groupColumn.set(task.group, slot);
     const taken = columnBottom.get(slot);
     const row = nextRow.get(slot) ?? (taken === undefined ? 0 : taken + 1 + GROUP_GAP);
     out.set(task.path, { slot, row });
     nextRow.set(slot, row + 1);
   }
-  return out;
+  return gatherGroups(out, (path) => byPath.get(path)?.group);
 }
 
 /** Virtual tasks (of long links) have ids no vault path has. */

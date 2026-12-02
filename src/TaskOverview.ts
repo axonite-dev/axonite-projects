@@ -9,6 +9,7 @@ import {
   taskLinkKey,
   TaskPlacement,
 } from "@/tasks";
+import { drawGroupClouds, groupClouds } from "@/taskGroups";
 import { roundedPath, RouteEdge, RouteGrid, RouteHops, routeHops, routeLinks } from "@/taskRoutes";
 
 /**
@@ -38,6 +39,9 @@ const BOX_PAD_Y = 12;
 /** The bends' and hops' radii, in the layout's units. */
 const ROUTE_RADIUS = 10;
 const HOP_RADIUS = 4;
+/** How far a group's cloud reaches past its squares on every side (under half the rows' gap), and its corners' radius, in the layout's units. */
+const CLOUD_PAD = ROW_GAP / 2 - 1;
+const CLOUD_RADIUS = 8;
 /** The largest scale: a short stream is not blown up. */
 const MAX_SCALE = 1;
 
@@ -204,6 +208,29 @@ export function renderTaskOverview(
     svg.appendChild(defs);
     // The squares and their arrows, under the heads.
     const field = canvas.createDiv({ cls: "axonite-projects-overview-field" });
+    // The groups' clouds under the arrows and the squares — no names: the overview is
+    // too small for them.
+    const clouds = groupClouds(tasks, placement);
+    if (clouds.length > 0) {
+      const layer = document.createElementNS(svgNs, "svg");
+      layer.classList.add("axonite-projects-group-svg");
+      layer.setAttribute("width", String(width * scale));
+      layer.setAttribute("height", String(height * scale));
+      field.appendChild(layer);
+      drawGroupClouds(layer, clouds, {
+        box: (cell) => ({
+          left: x(cell.slot) * scale,
+          top: y(cell.row) * scale,
+          right: (x(cell.slot) + SQUARE) * scale,
+          bottom: (y(cell.row) + SQUARE) * scale,
+        }),
+        padX: CLOUD_PAD * scale,
+        padTop: CLOUD_PAD * scale,
+        padBottom: CLOUD_PAD * scale,
+        radius: CLOUD_RADIUS * scale,
+        labelSize: 0,
+      });
+    }
     field.appendChild(svg);
     const lines = new Map<string, SVGPathElement[]>();
     const note = (path: string, line: SVGPathElement): void => {

@@ -97,6 +97,9 @@ interface Segment {
   alt?: { net: string; leg: Leg };
 }
 
+/** Costs of two corridors closer than this are a tie (the first considered wins). */
+const COST_TIE = 0.5;
+
 /** A turn of a route: down a column gap's lane, or along a horizontal corridor's lane. */
 type Leg = { corridor: Corridor; net: string };
 
@@ -256,7 +259,8 @@ export function routeLinks(
       const detour = Math.max(0, lo - y) + Math.max(0, y - hi);
       const load = new Set(track.segments.map((seg) => seg.net)).size;
       const cost = detour * 2 + Math.abs(y - mean) * 0.1 + load * 12 + penalty;
-      if (cost < bestCost) {
+      // A near tie keeps the first: a fraction of a pixel must not swap the corridor.
+      if (cost < bestCost - COST_TIE) {
         bestCost = cost;
         best = track;
       }
