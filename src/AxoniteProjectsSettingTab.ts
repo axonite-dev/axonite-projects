@@ -290,8 +290,9 @@ export class AxoniteProjectsSettingTab extends PluginSettingTab {
   /**
    * «Интеграции», one group like the MCP agents': every external service the plugin
    * can talk to, with its logo and what it provides — the configured ones first (a
-   * green tick), then the rest, each part by title; the gear opens the service's
-   * screen (`IntegrationModal`).
+   * green tick and a switch — switched off, the row is faded and the service is not
+   * asked for anything), then the rest, each part by title; the gear opens the
+   * service's screen (`IntegrationModal`).
    */
   private displayIntegrations(containerEl: HTMLElement): void {
     const add = settingGroup(containerEl, "Интеграции");
@@ -299,7 +300,9 @@ export class AxoniteProjectsSettingTab extends PluginSettingTab {
     const byTitle = (a: IntegrationDef, b: IntegrationDef): number =>
       a.title.localeCompare(b.title);
     const defs = INTEGRATION_IDS.map((id) => INTEGRATIONS[id]);
-    const ready = defs.filter((def) => this.plugin.integrationAuth(def.id) !== null).sort(byTitle);
+    const ready = defs
+      .filter((def) => this.plugin.integrationCredentials(def.id) !== null)
+      .sort(byTitle);
     const rest = defs.filter((def) => !ready.includes(def)).sort(byTitle);
 
     for (const def of [...ready, ...rest]) {
@@ -316,9 +319,24 @@ export class AxoniteProjectsSettingTab extends PluginSettingTab {
           });
         }
         if (ready.includes(def)) {
-          const tick = setting.controlEl.createSpan({ cls: "axonite-projects-integration-ready" });
-          setIcon(tick, "check");
-          setTooltip(tick, "Настроена");
+          const disabled = this.plugin.integrationDisabled(def.id);
+          setting.settingEl.toggleClass("is-disabled", disabled);
+          if (!disabled) {
+            const tick = setting.controlEl.createSpan({
+              cls: "axonite-projects-integration-ready",
+            });
+            setIcon(tick, "check");
+            setTooltip(tick, "Настроена");
+          }
+          setting.addToggle((toggle) =>
+            toggle
+              .setValue(!disabled)
+              .setTooltip(disabled ? "Отключена — включить" : "Включена — отключить")
+              .onChange(async (value) => {
+                await this.plugin.setIntegrationEnabled(def.id, value);
+                this.display();
+              }),
+          );
         }
         setting.addExtraButton((button) =>
           button

@@ -3101,7 +3101,7 @@
 
 /* В покое облако видно только при наведении на строку; загрузка, галочка и ошибка видны
    всегда. `visibility`, а не `display`: название не сдвигается, когда значок появляется. */
-.axonite-projects-gantt-duty-state:not(.is-syncing, .is-done, .is-error) {
+.axonite-projects-gantt-duty-state:not(.is-syncing, .is-done, .is-error, .is-off) {
   visibility: hidden;
 }
 
@@ -3131,6 +3131,14 @@
 
 .axonite-projects-gantt-duty-state.is-error {
   color: var(--text-error);
+}
+
+/* Интеграция отключена в настройках: значок виден всегда — данные заморожены, — но
+   неяркий и не нажимается. */
+.axonite-projects-gantt-duty-state.is-off,
+.axonite-projects-gantt-duty-state.is-off:hover {
+  color: var(--text-faint);
+  cursor: default;
 }
 
 /* Интеграции в настройках и на экране интеграции: что она умеет — плашки, рядом её
@@ -3166,6 +3174,11 @@
 .axonite-projects-integration-logo .svg-icon {
   width: var(--icon-m);
   height: var(--icon-m);
+}
+
+/* An integration switched off in the settings: its logo and name faded. */
+.axonite-projects-integration.is-disabled .setting-item-info {
+  opacity: 0.5;
 }
 
 .axonite-projects-integration-ready {

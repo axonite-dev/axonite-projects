@@ -64,7 +64,7 @@ import {
   weekSegments,
 } from "@/gantt";
 import { DutyCacheEntry, dutyCacheKey, dutyRuns, DutyShift, DutySource } from "@/duty";
-import { INTEGRATIONS } from "@/integrations";
+import { IntegrationId, INTEGRATIONS } from "@/integrations";
 import { projectGanttIcon } from "@/ganttIcon";
 import { projectIconId } from "@/projectIcon";
 import { openProjectReportTab, PROJECT_REPORT_ICON } from "@/ProjectReportView";
@@ -658,6 +658,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       teamPath: string,
       sprintPath: string,
     ) => void,
+    /** Whether an integration is switched off in the settings — its tracks are then frozen. */
+    private readonly integrationDisabled: (id: IntegrationId) => boolean,
+    /** Opens «Сменить источник…» of a duty track: another schedule, of any integration. */
+    private readonly changeDutySource: (track: PeriodTrack) => void,
   ) {
     super(leaf);
     // A static view, not a navigable file view: no back/forward history entries.
@@ -2312,17 +2316,25 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     state.addEventListener("click", (event) => {
       // The title's own click opens the track note.
       event.stopPropagation();
-      void this.refreshDuty(source, schedule);
+      if (!this.integrationDisabled(source)) void this.refreshDuty(source, schedule);
     });
     label.addEventListener("contextmenu", (event) => {
       event.preventDefault();
       const menu = new Menu();
       menu.setUseNativeMenu(false);
+      if (!this.integrationDisabled(source)) {
+        menu.addItem((item) =>
+          item
+            .setTitle("Обновить дежурства")
+            .setIcon("refresh-cw")
+            .onClick(() => void this.refreshDuty(source, schedule)),
+        );
+      }
       menu.addItem((item) =>
         item
-          .setTitle("Обновить дежурства")
-          .setIcon("refresh-cw")
-          .onClick(() => void this.refreshDuty(source, schedule)),
+          .setTitle("Сменить источник…")
+          .setIcon("arrow-left-right")
+          .onClick(() => this.changeDutySource(track)),
       );
       menu.addItem((item) =>
         item
@@ -2375,18 +2387,20 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     state.addEventListener("click", (event) => {
       // The title's own click opens the track note.
       event.stopPropagation();
-      void this.refreshJiraTrack(track.path);
+      if (!this.integrationDisabled("jira")) void this.refreshJiraTrack(track.path);
     });
     label.addEventListener("contextmenu", (event) => {
       event.preventDefault();
       const menu = new Menu();
       menu.setUseNativeMenu(false);
-      menu.addItem((item) =>
-        item
-          .setTitle("Обновить из Jira")
-          .setIcon("refresh-cw")
-          .onClick(() => void this.refreshJiraTrack(track.path)),
-      );
+      if (!this.integrationDisabled("jira")) {
+        menu.addItem((item) =>
+          item
+            .setTitle("Обновить из Jira")
+            .setIcon("refresh-cw")
+            .onClick(() => void this.refreshJiraTrack(track.path)),
+        );
+      }
       menu.addItem((item) =>
         item
           .setTitle("Открыть шкалу")
@@ -2402,8 +2416,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const last = this.jiraTrackState(trackPath);
     const feedback = this.dutyFeedback.get(jiraTrackKey(trackPath));
     const failed = last?.error !== undefined;
-    el.removeClass("is-syncing", "is-done", "is-error");
-    if (feedback === "loading") {
+    el.removeClass("is-syncing", "is-done", "is-error", "is-off");
+    if (this.integrationDisabled("jira")) {
+      el.addClass("is-off");
+      setIcon(el, "cloud-off");
+      setTooltip(el, "Jira отключена в настройках плагина — периоды не обновляются.");
+    } else if (feedback === "loading") {
       el.addClass("is-syncing");
       setIcon(el, "loader-2");
       setTooltip(el, "Jira · обновляю…");
@@ -2414,7 +2432,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     } else if (failed) {
       el.addClass("is-error");
       setIcon(el, "alert-triangle");
-      setTooltip(el, `Jira: ${last.error}\nНажмите, чтобы повторить.`);
+      setTooltip(el, `${errorText("Jira", last.error ?? "")}\nНажмите, чтобы повторить.`);
     } else {
       setIcon(el, "cloud");
       setTooltip(
@@ -2462,8 +2480,16 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const sourceLabel = INTEGRATIONS[source].title;
     const feedback = this.dutyFeedback.get(dutyCacheKey(source, schedule));
     const failed = entry?.error !== undefined;
-    el.removeClass("is-syncing", "is-done", "is-error");
-    if (feedback === "loading") {
+    el.removeClass("is-syncing", "is-done", "is-error", "is-off");
+    if (this.integrationDisabled(source)) {
+      el.addClass("is-off");
+      setIcon(el, "cloud-off");
+      setTooltip(
+        el,
+        `${sourceLabel} отключена в настройках плагина — смены не обновляются` +
+          (entry?.fetchedAt ? `, показаны на ${formatDutyMoment(entry.fetchedAt)}.` : "."),
+      );
+    } else if (feedback === "loading") {
       el.addClass("is-syncing");
       setIcon(el, "loader-2");
       setTooltip(el, `${sourceLabel} · обновляю…`);
@@ -2474,7 +2500,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     } else if (failed) {
       el.addClass("is-error");
       setIcon(el, "alert-triangle");
-      setTooltip(el, `${sourceLabel}: ${entry.error}\nНажмите, чтобы повторить.`);
+      setTooltip(el, `${errorText(sourceLabel, entry.error ?? "")}\nНажмите, чтобы повторить.`);
     } else {
       setIcon(el, "cloud");
       setTooltip(
@@ -5144,4 +5170,13 @@ function ganttProjectOfLeaf(leaf: WorkspaceLeaf): string {
   const view = leaf.view;
   if (view instanceof ProjectGanttView && view.project.length > 0) return view.project;
   return readProject(leaf.getViewState().state);
+}
+
+/**
+ * A sync error as a track's tooltip says it: prefixed with the service, unless the
+ * message names it already («интеграция OpsGenie не настроена …»), then capitalised.
+ */
+function errorText(service: string, error: string): string {
+  if (!error.includes(service)) return `${service}: ${error}`;
+  return error.charAt(0).toUpperCase() + error.slice(1);
 }

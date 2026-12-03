@@ -57,7 +57,7 @@ import { projectToolbarPanelExtension } from "@/ProjectToolbarPanel";
 import { CreateAbsenceModal } from "@/CreateAbsenceModal";
 import { CreatePeriodModal } from "@/CreatePeriodModal";
 import { CreateTrackModal } from "@/CreateTrackModal";
-import { NewPeriod } from "@/periods";
+import { NewPeriod, PeriodTrack } from "@/periods";
 import { CreatePersonModal } from "@/CreatePersonModal";
 import { NewAbsence, NewPerson, Person } from "@/persons";
 import { streamLinkIconExtension, streamLinkIconProcessor } from "@/StreamLinkIcon";
@@ -654,6 +654,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
           (trackPath) => this.syncJiraPeriods(false, trackPath),
           (projectFolder, teamPath, sprintPath) =>
             this.openSprintCapacity(projectFolder, teamPath, sprintPath),
+          (id) => this.integrationDisabled(id),
+          (track) => this.openChangeDutySource(track),
         ),
     );
     // Экран задач стрима — центральная вкладка, по одной на стрим; вход из панели
@@ -1496,13 +1498,21 @@ export default class AxoniteProjectsPlugin extends Plugin {
       const from = new Date(today.getTime() - DUTY_SYNC_PAST_DAYS * 86_400_000);
       const to = new Date(today.getTime() + DUTY_SYNC_FUTURE_DAYS * 86_400_000);
       const failed: string[] = [];
+      let skipped = 0;
       for (const [key, { source, schedule }] of schedules) {
         const previous = this.dutyCache[key];
+        // Switched off in the settings: not asked, and not an error — the shifts stay.
+        if (this.integrationDisabled(source)) {
+          skipped++;
+          if (previous?.error !== undefined) {
+            this.dutyCache[key] = { fetchedAt: previous.fetchedAt, shifts: previous.shifts };
+          }
+          continue;
+        }
         try {
           const def = INTEGRATIONS[source];
           const auth = this.integrationAuth(source);
-          if (!auth)
-            throw new Error(`интеграция ${def.title} не настроена (Настройки → Интеграции)`);
+          if (!auth) throw new Error(this.integrationMissing(source));
           if (!def.duties) throw new Error(`${def.title} не предоставляет дежурства`);
           const shifts = await def.duties.fetchShifts(schedule, from, to, auth);
           this.dutyCache[key] = { fetchedAt: new Date().toISOString(), shifts };
@@ -1522,7 +1532,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
       if (notify) {
         new Notice(
           failed.length === 0
-            ? `Axonite Projects: дежурства обновлены (расписаний — ${schedules.size}).`
+            ? `Axonite Projects: дежурства обновлены (расписаний — ${schedules.size - skipped}` +
+                (skipped > 0 ? `, отключённых интеграций — ${skipped}).` : ").")
             : `Axonite Projects: не удалось обновить дежурства.\n${failed.join("\n")}`,
         );
       }
@@ -1555,10 +1566,16 @@ export default class AxoniteProjectsPlugin extends Plugin {
         for (const track of project.periodTracks) {
           if (!track.jiraBoard) continue;
           if (onlyTrack !== undefined && track.path !== onlyTrack) continue;
+          // Jira switched off in the settings: not asked, and not an error.
+          if (this.integrationDisabled("jira")) {
+            const last = this.jiraPeriodsState.get(track.path);
+            if (last?.error !== undefined) this.jiraPeriodsState.set(track.path, { at: last.at });
+            continue;
+          }
           tracks++;
           try {
             const auth = this.integrationAuth("jira");
-            if (!auth) throw new Error("интеграция Jira не настроена (Настройки → Интеграции)");
+            if (!auth) throw new Error(this.integrationMissing("jira"));
             const provider = INTEGRATIONS.jira.sprints;
             if (!provider) throw new Error("Jira не предоставляет спринты");
             const sprints = await provider.fetchSprints(track.jiraBoard, auth);
@@ -1784,9 +1801,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
           const auth = this.integrationAuth("jira");
           const provider = INTEGRATIONS.jira.tasks;
           if (!auth || !provider) {
-            linked.forEach((stream) =>
-              fail(stream, new Error("интеграция Jira не настроена (Настройки → Интеграции)")),
-            );
+            linked.forEach((stream) => fail(stream, new Error(this.integrationMissing("jira"))));
             continue;
           }
           // A few epics at once: each one's requests are mostly waiting for Jira.
@@ -2204,7 +2219,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
     const auth = this.integrationAuth("jira");
     const provider = INTEGRATIONS.jira.tasks;
     if (!auth || !provider) {
-      if (notify) new Notice("Axonite Projects: интеграция Jira не настроена.");
+      if (notify) new Notice(`Axonite Projects: ${this.integrationMissing("jira")}.`);
       return null;
     }
     let projects: Project[];
@@ -2339,9 +2354,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
   ): Promise<Sprint[]> {
     const def = INTEGRATIONS.jira;
     const auth = this.integrationAuth("jira");
-    if (!auth || !def.velocity) {
-      throw new Error("интеграция Jira не настроена (Настройки → Интеграции)");
-    }
+    if (!auth || !def.velocity) throw new Error(this.integrationMissing("jira"));
     const jiraSprints = await def.velocity.fetchVelocity(board, auth, CAPACITY_SNAPSHOT_DEPTH);
     const matched = new Set<string>();
     for (const { sprint, jira } of matchVelocitySprints(team.sprints, jiraSprints)) {
@@ -2380,7 +2393,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       const auth = this.integrationAuth(track.source);
       if (!auth || !def.duties) {
         throw new Error(
-          `для снимка капасити нужны дежурства ${def.title}, но интеграция не настроена`,
+          `для снимка капасити нужны дежурства ${def.title}: ${this.integrationMissing(track.source)}`,
         );
       }
       schedules.push(await def.duties.fetchShifts(track.schedule, from, to, auth));
@@ -2439,6 +2452,45 @@ export default class AxoniteProjectsPlugin extends Plugin {
    * email; `null` while it is not set up (no secret, an empty one, or no site).
    */
   integrationAuth(id: IntegrationId): IntegrationAuth | null {
+    return this.settings.integrations[id].disabled ? null : this.integrationCredentials(id);
+  }
+
+  /** Whether the integration `id` is switched off in the settings. */
+  integrationDisabled(id: IntegrationId): boolean {
+    return this.settings.integrations[id].disabled === true;
+  }
+
+  /** Why the integration `id` gives no `integrationAuth`: switched off, or not set up. */
+  integrationMissing(id: IntegrationId): string {
+    const { title } = INTEGRATIONS[id];
+    return this.integrationDisabled(id)
+      ? `интеграция ${title} отключена (Настройки → Интеграции)`
+      : `интеграция ${title} не настроена (Настройки → Интеграции)`;
+  }
+
+  /**
+   * Switches the integration `id` on or off; switched on, what it feeds is synced at
+   * once instead of at the next round.
+   */
+  async setIntegrationEnabled(id: IntegrationId, enabled: boolean): Promise<void> {
+    const settings = this.settings.integrations[id];
+    if (enabled) delete settings.disabled;
+    else settings.disabled = true;
+    await this.saveSettings();
+    this.refreshViews();
+    if (!enabled) return;
+    const def = INTEGRATIONS[id];
+    if (def.duties) void this.syncDuties();
+    if (def.sprints) void this.syncJiraPeriods();
+    if (def.velocity) void this.syncVelocity();
+    if (def.tasks || def.reviews) void this.syncStreamTasks();
+  }
+
+  /**
+   * The integration's credentials whether or not it is switched on — what its screen
+   * and the settings' list show; `null` while it is not set up.
+   */
+  integrationCredentials(id: IntegrationId): IntegrationAuth | null {
     const settings = this.settings.integrations[id];
     const storage = (this.app as Partial<App>).secretStorage;
     if (!storage) return null;
@@ -2537,6 +2589,28 @@ export default class AxoniteProjectsPlugin extends Plugin {
       projectFolder ?? this.activeProjectFolder(),
       (project, title, source, schedule) => this.createDuty(project, title, source, schedule),
     ).open();
+  }
+
+  /**
+   * «Сменить источник…» of a duty track: the duty prompt with its source and schedule
+   * picked; the pick is written into the track note, whose change sets off its sync.
+   */
+  private openChangeDutySource(track: PeriodTrack): void {
+    if (!track.source || !track.schedule) return;
+    new CreateDutyModal(this.app, this, [], null, async () => false, {
+      title: track.title,
+      source: track.source,
+      schedule: track.schedule,
+      onSubmit: async (source, schedule) => {
+        try {
+          await this.repository.setDutySource(track.path, source, schedule);
+        } catch (error) {
+          new Notice(`Axonite Projects: ${error instanceof Error ? error.message : String(error)}`);
+          return false;
+        }
+        return true;
+      },
+    }).open();
   }
 
   /** Creates the duty track and fetches its shifts right away, so the row lands filled. */

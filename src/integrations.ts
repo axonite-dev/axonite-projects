@@ -36,6 +36,11 @@ export const CAPABILITY_LABELS: Record<IntegrationCapability, string> = {
 
 /** An integration's settings, as `data.json` keeps them. */
 export interface IntegrationSettings {
+  /**
+   * Switched off in the settings: its key (or sign-in) is kept, but nothing is asked of
+   * the service — `integrationAuth` reads it as not set up; what was synced stays.
+   */
+  disabled?: boolean;
   /** Name of the API key in Obsidian's secret storage; empty when not set. */
   secret: string;
   /** API region, for the services that have more than one (OpsGenie). */

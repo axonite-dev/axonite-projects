@@ -284,7 +284,12 @@ export class CreateTrackModal extends Modal {
     if (!auth) {
       this.boards = [];
       this.pickBoard(null);
-      this.showBoardNote(`${def.title} ещё не настроена — нажмите на шестерёнку.`, true);
+      this.showBoardNote(
+        this.plugin.integrationDisabled(this.integration)
+          ? `${def.title} отключена в настройках плагина (Интеграции).`
+          : `${def.title} ещё не настроена — нажмите на шестерёнку.`,
+        true,
+      );
       return;
     }
     if (this.boards.length === 0) this.showBoardNote("Загружаю доски…", false);

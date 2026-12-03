@@ -1029,6 +1029,12 @@ export class SprintCapacityModal extends Modal {
   private renderJira(parent: HTMLElement, team: Team): void {
     const footer = new Setting(parent).setClass("axonite-projects-capacity-jira");
     const auth = this.plugin.integrationAuth("jira");
+    if (!auth && this.plugin.integrationDisabled("jira")) {
+      footer
+        .setName("Jira отключена")
+        .setDesc("Без неё считаются только человеко-дни. Включается в настройках плагина.");
+      return;
+    }
     if (!auth) {
       footer
         .setName("Jira не настроена")

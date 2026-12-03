@@ -968,6 +968,19 @@ export class ProjectsRepository {
     );
   }
 
+  /**
+   * Points a duty track at another schedule — of the same integration or another one:
+   * writes its `source` and `schedule`, so its title, place and periods stay.
+   */
+  async setDutySource(path: string, source: DutySource, schedule: string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) throw new Error(`Заметка шкалы не найдена: ${path}`);
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      fm.source = source;
+      fm.schedule = schedule;
+    });
+  }
+
   /** Writes a period note's `start` / `end` (`YYYY-MM-DD`, inclusive). */
   async setPeriodDates(path: string, start: string, end: string): Promise<void> {
     const file = this.app.vault.getAbstractFileByPath(path);

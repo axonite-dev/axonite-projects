@@ -243,7 +243,7 @@ export class IntegrationModal extends Modal {
   }
 
   private async loadStatuses(key: string, list: HTMLElement): Promise<void> {
-    const auth = this.plugin.integrationAuth(this.id);
+    const auth = this.plugin.integrationCredentials(this.id);
     const provider = INTEGRATIONS[this.id].tasks;
     const note = list.createDiv({ cls: "setting-item-description", text: "Загружаю статусы…" });
     if (!auth || !provider) {
@@ -303,7 +303,7 @@ export class IntegrationModal extends Modal {
   /** Offers the check only once a key (and, for a site-hosted service, the site) is set. */
   private syncCheck(): void {
     if (!this.checkButton) return;
-    const ready = this.plugin.integrationAuth(this.id) !== null;
+    const ready = this.plugin.integrationCredentials(this.id) !== null;
     this.checkButton.setDisabled(!ready);
     const def = INTEGRATIONS[this.id];
     const missing = def.account
@@ -312,7 +312,10 @@ export class IntegrationModal extends Modal {
         ? "Вход не выполнен, ключ не задан."
         : "Ключ не задан.";
     const set = this.plugin.integrationSignedIn(this.id) ? "Вход выполнен." : "Ключ задан.";
-    this.setStatus(ready ? set : missing, false);
+    const off = this.plugin.integrationDisabled(this.id)
+      ? " Интеграция отключена в настройках — данные не обновляются."
+      : "";
+    this.setStatus((ready ? set : missing) + off, false);
   }
 
   private setStatus(text: string, error: boolean): void {
@@ -322,7 +325,7 @@ export class IntegrationModal extends Modal {
 
   /** Asks the service for what the integration provides, so a wrong key shows here. */
   private async check(): Promise<void> {
-    const auth = this.plugin.integrationAuth(this.id);
+    const auth = this.plugin.integrationCredentials(this.id);
     const { duties, velocity, reviews } = INTEGRATIONS[this.id];
     if (!auth || (!duties && !velocity && !reviews)) return;
     this.checkButton?.setDisabled(true);

@@ -5,19 +5,34 @@ import { DutySchedule, dutyIntegrations, IntegrationId, INTEGRATIONS } from "@/i
 import { IntegrationModal } from "@/IntegrationModal";
 
 /**
+ * The source of an existing duty track being changed: its current source and schedule,
+ * picked in advance, and what to do with the new pick.
+ */
+export interface DutySourceChange {
+  /** The track's title — the prompt's heading. */
+  title: string;
+  source: IntegrationId;
+  schedule: string;
+  onSubmit: (source: IntegrationId, schedule: string) => Promise<boolean>;
+}
+
+/**
  * «Добавить дежурство»: connects a schedule of an integration offering duties to a
  * project as a duty track. The source's schedules are loaded from the service, so
  * nothing is copied by hand; a source not set up yet offers «Настроить» (its screen,
  * `IntegrationModal`), and the schedules are loaded again once it closes. The track's
  * title starts as the schedule's name.
+ *
+ * With `change` it is «Сменить источник…» of an existing track instead: no project or
+ * title, the current source and schedule picked, and the pick handed to `change`.
  */
 export class CreateDutyModal extends Modal {
-  private projectDropdown!: DropdownComponent;
+  private projectDropdown: DropdownComponent | null = null;
   private sourceDropdown!: DropdownComponent;
   private sourceSetting!: Setting;
   private scheduleDropdown!: DropdownComponent;
   private scheduleSetting!: Setting;
-  private titleInput!: TextComponent;
+  private titleInput: TextComponent | null = null;
   private createButton!: ButtonComponent;
   private schedules: DutySchedule[] = [];
   /** The title follows the picked schedule until the user types their own. */
@@ -37,24 +52,29 @@ export class CreateDutyModal extends Modal {
       source: IntegrationId,
       schedule: string,
     ) => Promise<boolean>,
+    private readonly change?: DutySourceChange,
   ) {
     super(app);
   }
 
   onOpen(): void {
     const { contentEl } = this;
-    this.setTitle("Новое дежурство");
+    const change = this.change;
+    this.setTitle(change ? `Источник дежурства «${change.title}»` : "Новое дежурство");
 
-    new Setting(contentEl).setName("Проект").addDropdown((dropdown) => {
-      this.projectDropdown = dropdown;
-      this.projects.forEach((project, index) => dropdown.addOption(String(index), project.name));
-      const preselected = this.projects.findIndex((p) => p.folder === this.projectFolder);
-      dropdown.setValue(String(preselected >= 0 ? preselected : 0));
-    });
+    if (!change) {
+      new Setting(contentEl).setName("Проект").addDropdown((dropdown) => {
+        this.projectDropdown = dropdown;
+        this.projects.forEach((project, index) => dropdown.addOption(String(index), project.name));
+        const preselected = this.projects.findIndex((p) => p.folder === this.projectFolder);
+        dropdown.setValue(String(preselected >= 0 ? preselected : 0));
+      });
+    }
 
     this.sourceSetting = new Setting(contentEl).setName("Источник").addDropdown((dropdown) => {
       this.sourceDropdown = dropdown;
       for (const def of dutyIntegrations()) dropdown.addOption(def.id, def.title);
+      if (change) dropdown.setValue(change.source);
       dropdown.onChange(() => void this.loadSchedules());
     });
     this.sourceSetting.addButton((button) =>
@@ -75,21 +95,28 @@ export class CreateDutyModal extends Modal {
       dropdown.onChange(() => this.syncTitle());
     });
 
-    new Setting(contentEl).setName("Название").addText((text) => {
-      this.titleInput = text;
-      text.onChange(() => {
-        this.titleTouched = true;
-        this.syncButton();
+    if (change) {
+      contentEl.createEl("p", {
+        cls: "setting-item-description",
+        text: "Название, место на Ганте и заметка дорожки остаются прежними; смены загрузятся из нового источника.",
       });
-      text.inputEl.addEventListener("keydown", (event) => {
-        if (event.key === "Enter") void this.submit();
+    } else {
+      new Setting(contentEl).setName("Название").addText((text) => {
+        this.titleInput = text;
+        text.onChange(() => {
+          this.titleTouched = true;
+          this.syncButton();
+        });
+        text.inputEl.addEventListener("keydown", (event) => {
+          if (event.key === "Enter") void this.submit();
+        });
       });
-    });
+    }
 
     new Setting(contentEl).addButton((button) => {
       this.createButton = button;
       button
-        .setButtonText("Подключить")
+        .setButtonText(change ? "Сменить" : "Подключить")
         .setCta()
         .onClick(() => void this.submit());
     });
@@ -125,7 +152,9 @@ export class CreateDutyModal extends Modal {
     this.syncButton();
     if (!auth) {
       this.setScheduleHint(
-        `${INTEGRATIONS[source].title} ещё не настроен — нажмите «Настроить».`,
+        this.plugin.integrationDisabled(source)
+          ? `${INTEGRATIONS[source].title} отключена в настройках плагина (Интеграции).`
+          : `${INTEGRATIONS[source].title} ещё не настроен — нажмите «Настроить».`,
         true,
       );
       return;
@@ -155,7 +184,15 @@ export class CreateDutyModal extends Modal {
       );
     }
     this.scheduleDropdown.setDisabled(false);
-    this.scheduleDropdown.setValue(this.schedules[0].id);
+    // Changing a track's source: its current schedule stays picked while the source has it.
+    const current =
+      this.change?.source === source
+        ? this.schedules.find(
+            (schedule) =>
+              schedule.id === this.change?.schedule || schedule.name === this.change?.schedule,
+          )
+        : undefined;
+    this.scheduleDropdown.setValue((current ?? this.schedules[0]).id);
     this.setScheduleHint("", false);
     this.syncTitle();
   }
@@ -166,15 +203,26 @@ export class CreateDutyModal extends Modal {
   }
 
   private syncTitle(): void {
-    if (!this.titleTouched) this.titleInput.setValue(this.selectedSchedule()?.name ?? "");
+    if (this.titleInput && !this.titleTouched) {
+      this.titleInput.setValue(this.selectedSchedule()?.name ?? "");
+    }
     this.syncButton();
   }
 
   private isValid(): boolean {
+    const schedule = this.selectedSchedule();
+    if (this.change) {
+      // Nothing to change while the current source and schedule are picked.
+      return (
+        schedule !== undefined &&
+        (this.source() !== this.change.source ||
+          (schedule.id !== this.change.schedule && schedule.name !== this.change.schedule))
+      );
+    }
     return (
-      this.projects[Number(this.projectDropdown.getValue())] !== undefined &&
-      this.selectedSchedule() !== undefined &&
-      this.titleInput.getValue().trim() !== ""
+      this.projects[Number(this.projectDropdown?.getValue())] !== undefined &&
+      schedule !== undefined &&
+      (this.titleInput?.getValue().trim() ?? "") !== ""
     );
   }
 
@@ -183,14 +231,22 @@ export class CreateDutyModal extends Modal {
   }
 
   private async submit(): Promise<void> {
-    const project = this.projects[Number(this.projectDropdown.getValue())];
+    const project = this.projects[Number(this.projectDropdown?.getValue())];
     const schedule = this.selectedSchedule();
-    if (this.submitting || !this.isValid() || !project || !schedule) return;
+    if (this.submitting || !this.isValid() || !schedule) return;
+    if (!this.change && !project) return;
     this.submitting = true;
     this.syncButton();
     try {
-      const title = this.titleInput.getValue().trim();
-      if (await this.onSubmit(project, title, this.source(), schedule.id)) this.close();
+      const done = this.change
+        ? await this.change.onSubmit(this.source(), schedule.id)
+        : await this.onSubmit(
+            project,
+            this.titleInput?.getValue().trim() ?? "",
+            this.source(),
+            schedule.id,
+          );
+      if (done) this.close();
     } finally {
       this.submitting = false;
       this.syncButton();

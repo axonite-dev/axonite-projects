@@ -71,6 +71,7 @@ async function requestJson(service: string, params: RequestUrlParam): Promise<un
       const error = asObject(asArray(json?.errors)[0]);
       const detail =
         asText(json?.message) ??
+        asText(json?.error) ??
         asText(asArray(json?.errorMessages)[0]) ??
         asText(error?.detail) ??
         asText(error?.title) ??
