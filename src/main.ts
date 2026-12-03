@@ -137,6 +137,7 @@ import {
 } from "@/duty";
 import type { Sprint, Team } from "@/teams";
 import {
+  DayOuts,
   defaultIntegrationSettings,
   IntegrationAuth,
   IntegrationId,
@@ -149,9 +150,12 @@ import { CreateDutyModal } from "@/CreateDutyModal";
 import { planJiraPeriods } from "@/jiraPeriods";
 import {
   HIBOB_FUTURE_DAYS,
+  HIBOB_HOLIDAYS_HOURS,
   HIBOB_MISS_RETRY_DAYS,
   HIBOB_PAST_DAYS,
+  holidayDays,
   outDays,
+  planProjectHolidays,
   planOutAbsences,
   PersonAbsencePlan,
   planPersonAbsences,
@@ -211,6 +215,13 @@ interface PersistedData {
    * (`YYYY-MM-DD`): not asked again for `HIBOB_MISS_RETRY_DAYS`.
    */
   hibobForbidden?: Record<string, string>;
+  /**
+   * HiBob's holidays of each project as of the last sync, by the project note's path →
+   * `YYYY-MM-DD` days: the base against which only HiBob's changes reach `holidays:`.
+   */
+  hibobHolidays?: Record<string, string[]>;
+  /** When the holidays were last read in full (ISO time): they are read once a day. */
+  hibobHolidaysAt?: string;
 }
 
 /** Each integration's stored settings over its defaults, so a new integration starts unset. */
@@ -308,6 +319,10 @@ export default class AxoniteProjectsPlugin extends Plugin {
   private hibobMisses: Record<string, string> = {};
   /** See {@link PersistedData.hibobForbidden}. */
   private hibobForbidden: Record<string, string> = {};
+  /** See {@link PersistedData.hibobHolidays}. */
+  private hibobHolidays: Record<string, string[]> = {};
+  /** See {@link PersistedData.hibobHolidaysAt}. */
+  private hibobHolidaysAt: string | null = null;
   /** The last HiBob absences' sync: when, and its error (a partial one too); `null` before the first. */
   hibobState: { at: Date; error?: string; note?: string } | null = null;
   /** Each person's last HiBob sync, by person note: when, its error, a note (not found, no rights). */
@@ -895,6 +910,14 @@ export default class AxoniteProjectsPlugin extends Plugin {
           (entry): entry is [string, string] => typeof entry[1] === "string",
         ),
       );
+      this.hibobHolidays = Object.fromEntries(
+        Object.entries(asObject(data.hibobHolidays) ?? {}).flatMap(([path, days]) =>
+          Array.isArray(days)
+            ? [[path, days.filter((day): day is string => typeof day === "string")]]
+            : [],
+        ),
+      );
+      this.hibobHolidaysAt = typeof data.hibobHolidaysAt === "string" ? data.hibobHolidaysAt : null;
       // Sanitizing drops fields the current schema no longer has (`sortBy`/`sortDir`
       // of the removed date column, say). Rewrite the file when that actually changed
       // something, so stale keys go away instead of lingering until the next toolbar
@@ -934,6 +957,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
       trackerPrStamps: this.trackerPrStamps,
       hibobMisses: this.hibobMisses,
       hibobForbidden: this.hibobForbidden,
+      hibobHolidays: this.hibobHolidays,
+      ...(this.hibobHolidaysAt ? { hibobHolidaysAt: this.hibobHolidaysAt } : {}),
     };
     await this.saveData(data);
   }
@@ -1797,11 +1822,49 @@ export default class AxoniteProjectsPlugin extends Plugin {
         }
         // Their requests are refused: who is out over the coming week instead.
         const fallback = new Set(matched.filter((id) => this.hibobForbidden[id] !== undefined));
-        const outs = fallback.size > 0 ? await provider.fetchOuts(auth, outDays(today)) : new Map();
+        // The projects' holidays come from the same who-is-out calls, once a day.
+        const holidaysDue =
+          !forced &&
+          (notify ||
+            this.hibobHolidaysAt === null ||
+            Date.now() - Date.parse(this.hibobHolidaysAt) >= HIBOB_HOLIDAYS_HOURS * 3_600_000);
+        const absenceDays = fallback.size > 0 ? outDays(today) : [];
+        const calendarDays = holidaysDue && matched.length > 0 ? holidayDays(today) : [];
+        const asked = [...new Set([...absenceDays, ...calendarDays])];
+        const read = asked.length > 0 ? await provider.fetchOuts(auth, asked) : new Map();
+        const pick = <T>(days: string[], of: (day: DayOuts) => T): Map<string, T> =>
+          new Map(
+            days.flatMap((day): [string, T][] => {
+              const outsOfDay = read.get(day);
+              return outsOfDay ? [[day, of(outsOfDay)]] : [];
+            }),
+          );
+        const outs = pick(absenceDays, (day) => day.requests);
+        const holidays = pick(calendarDays, (day) => day.holidays);
         this.setHibobLoading([...this.hibobLoading], false);
         void this.savePersisted();
         let written = 0;
+        let holidaysAdded = 0;
+        let holidaysRemoved = 0;
         for (const project of projects) {
+          if (holidays.size > 0) {
+            const plan = planProjectHolidays(
+              project.calendar.holidays,
+              this.hibobHolidays[project.path] ?? [],
+              holidays,
+              [...new Set(project.persons.flatMap((person) => person.hibobId ?? []))],
+            );
+            this.hibobHolidays[project.path] = plan.base;
+            if (plan.added + plan.removed > 0) {
+              await this.repository.setProjectCalendar(project.path, {
+                holidays: plan.holidays,
+                workingDays: project.calendar.workingDays,
+              });
+              holidaysAdded += plan.added;
+              holidaysRemoved += plan.removed;
+              written++;
+            }
+          }
           const kinds = new PolicyKinds(project.absenceKinds.map((kind) => ({ ...kind })));
           const plans: { person: Person; plan: PersonAbsencePlan }[] = [];
           for (const person of project.persons) {
@@ -1828,6 +1891,16 @@ export default class AxoniteProjectsPlugin extends Plugin {
             written += await this.repository.applyPersonAbsences(project, person, plan);
           }
         }
+        if (holidays.size > 0) {
+          const kept = new Set(projects.map((project) => project.path));
+          for (const path of Object.keys(this.hibobHolidays)) {
+            if (!kept.has(path)) delete this.hibobHolidays[path];
+          }
+          // A day unread is asked again next round.
+          if (holidays.size === calendarDays.length)
+            this.hibobHolidaysAt = new Date().toISOString();
+          void this.savePersisted();
+        }
         if (written > 0) this.refreshViews();
         if (errors.size > 0) {
           console.error("Axonite Projects: отсутствия из HiBob", errors);
@@ -1839,6 +1912,9 @@ export default class AxoniteProjectsPlugin extends Plugin {
                 `нет прав на заявки ${fallback.size} сотрудников — их отсутствия только за две недели назад и неделю вперёд` +
                   (outs.size === 0 ? ", и их не удалось прочитать" : ""),
               ]
+            : []),
+          ...(holidays.size < calendarDays.length
+            ? [`праздники не прочитаны за ${calendarDays.length - holidays.size} дн.`]
             : []),
           ...(unmatched > 0 ? [`не найдено в HiBob сотрудников — ${unmatched}`] : []),
         ];
@@ -1871,6 +1947,11 @@ export default class AxoniteProjectsPlugin extends Plugin {
         if (!notify) return;
         const parts = [
           written > 0 ? `заметок изменено — ${written}` : "всё уже актуально",
+          ...(holidaysAdded + holidaysRemoved > 0
+            ? [
+                `праздников в календарях проектов: добавлено ${holidaysAdded}, убрано ${holidaysRemoved}`,
+              ]
+            : []),
           ...notes,
           ...(errors.size > 0
             ? [`не прочитаны отсутствия ${errors.size} сотрудников: ${[...errors.values()][0]}`]

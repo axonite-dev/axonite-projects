@@ -1,9 +1,9 @@
 import { asArray, asObject, asText, Json, mapLimit } from "@/apiJson";
 import type {
   AbsencesProvider,
+  DayOuts,
   EmployeeMatch,
   IntegrationAuth,
-  OutEntry,
   TimeOffRequest,
 } from "@/integrations";
 import { McpSession } from "@/mcpClient";
@@ -191,30 +191,39 @@ export const hibobAbsences: AbsencesProvider = {
 
   /**
    * `time-off_whoIsOutAI` per day — HiBob's «Outs» permission, which lets an employee
-   * see who is away where the requests themselves are refused.
+   * see who is away where the requests themselves are refused. Its `events` are the
+   * company calendars' days off of every employee (`isHoliday`, a `dateRange`), each on
+   * the calendar of the employee's site.
    */
   async fetchOuts(auth, days) {
     const mcp = session(auth);
-    const outs = new Map<string, OutEntry[]>();
+    const outs = new Map<string, DayOuts>();
     await mapLimit(days, TIME_OFF_CONCURRENCY, async (day) => {
       try {
         const answer = asObject(await mcp.callTool("time-off_whoIsOutAI", { today: day }));
-        outs.set(
-          day,
-          asArray(answer?.requests).flatMap((raw) => {
-            const item = asObject(raw);
-            const employeeId = asText(item?.employeeId);
-            if (!item || !employeeId) return [];
-            const policyType = asText(item.policyTypeReservedName) ?? asText(item.policyType);
-            return [
-              {
-                employeeId,
-                policyType,
-                policy: asText(item.policyTypeDisplayName) ?? policyType ?? "Отсутствие",
-              },
-            ];
-          }),
-        );
+        const holidays = asArray(answer?.events).flatMap((raw) => {
+          const item = asObject(raw);
+          const employeeId = asText(item?.employeeId);
+          if (!item || !employeeId || item.isHoliday === false) return [];
+          const range = asObject(item.dateRange);
+          const start = (asText(range?.startDate) ?? day).slice(0, 10);
+          const end = (asText(range?.endDate) ?? start).slice(0, 10);
+          return [{ employeeId, name: asText(item.name) ?? "Праздник", start, end }];
+        });
+        const requests = asArray(answer?.requests).flatMap((raw) => {
+          const item = asObject(raw);
+          const employeeId = asText(item?.employeeId);
+          if (!item || !employeeId) return [];
+          const policyType = asText(item.policyTypeReservedName) ?? asText(item.policyType);
+          return [
+            {
+              employeeId,
+              policyType,
+              policy: asText(item.policyTypeDisplayName) ?? policyType ?? "Отсутствие",
+            },
+          ];
+        });
+        outs.set(day, { requests, holidays });
       } catch (error) {
         console.warn(`Axonite Projects: кто отсутствует ${day} в HiBob`, error);
       }

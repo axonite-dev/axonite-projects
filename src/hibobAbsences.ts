@@ -1,5 +1,5 @@
 import { dayIndexOf, isoOfDayIndex } from "@/gantt";
-import type { OutEntry, TimeOffRequest } from "@/integrations";
+import type { HolidayEntry, OutEntry, TimeOffRequest } from "@/integrations";
 import type { KindDef } from "@/model";
 import type { Absence, NewAbsence } from "@/persons";
 import { KIND_COLOR_NAMES } from "@/settings";
@@ -31,6 +31,16 @@ export const HIBOB_OUT_DAYS = 7;
 
 /** How many days before today the who-is-out fallback reads as well. */
 export const HIBOB_OUT_PAST_DAYS = 14;
+
+/**
+ * How many days from today the holidays are read for the projects' work calendars — one
+ * who-is-out call per weekday, once a day; the past is read only as far as
+ * `HIBOB_OUT_PAST_DAYS`, a holiday once written staying in the note.
+ */
+export const HIBOB_HOLIDAY_DAYS = 90;
+
+/** How often the holidays are read, hours: the calendars hardly change. */
+export const HIBOB_HOLIDAYS_HOURS = 24;
 
 /** The `hibob_request` prefix of an absence pieced together from who-is-out days. */
 export const OUT_REQUEST_PREFIX = "out:";
@@ -154,12 +164,77 @@ export function planPersonAbsences(
  * from `today` on (`YYYY-MM-DD`): weekends are not asked.
  */
 export function outDays(today: number): string[] {
+  return weekdays(today - HIBOB_OUT_PAST_DAYS, today + HIBOB_OUT_DAYS);
+}
+
+/**
+ * The weekdays whose holidays are read — `HIBOB_OUT_PAST_DAYS` back and
+ * `HIBOB_HOLIDAY_DAYS` from `today` on: a holiday on a weekend changes nothing.
+ */
+export function holidayDays(today: number): string[] {
+  return weekdays(today - HIBOB_OUT_PAST_DAYS, today + HIBOB_HOLIDAY_DAYS);
+}
+
+/** The weekdays of `[from, to)` (day indices) as `YYYY-MM-DD`. */
+function weekdays(from: number, to: number): string[] {
   const days: string[] = [];
-  for (let day = today - HIBOB_OUT_PAST_DAYS; day < today + HIBOB_OUT_DAYS; day++) {
+  for (let day = from; day < to; day++) {
     const weekday = new Date(day * 86_400_000).getUTCDay();
     if (weekday !== 0 && weekday !== 6) days.push(isoOfDayIndex(day));
   }
   return days;
+}
+
+/** What the holidays from HiBob do to a project's `holidays:`. */
+export interface HolidayPlan {
+  /** The project's holidays after the sync, day indices. */
+  holidays: Set<number>;
+  /** HiBob's holidays as of this sync — the next one's base, `YYYY-MM-DD`, sorted. */
+  base: string[];
+  added: number;
+  removed: number;
+}
+
+/**
+ * A project's holidays brought in step with HiBob. One calendar serves the whole
+ * project while HiBob keeps one per site, so a day read is HiBob's holiday when more
+ * than half of the project's employees (`employeeIds`, HiBob ids) have a company-calendar
+ * day off on it. Against the `base` — HiBob's holidays as of the last sync — only what
+ * HiBob changed is applied, so a day added or removed by hand stays as it is: a day that
+ * became HiBob's holiday is added, one that stopped being one is removed. Days not read
+ * (`holidays` holds only those read) keep their base; with no employee nothing changes.
+ */
+export function planProjectHolidays(
+  current: ReadonlySet<number>,
+  base: readonly string[],
+  holidays: ReadonlyMap<string, readonly HolidayEntry[]>,
+  employeeIds: readonly string[],
+): HolidayPlan {
+  const ids = new Set(employeeIds);
+  const result = new Set(current);
+  const nextBase = new Set(base.filter((day) => !holidays.has(day)));
+  let added = 0;
+  let removed = 0;
+  if (ids.size === 0) return { holidays: result, base: [...base].sort(), added, removed };
+  const before = new Set(base);
+  for (const [day, entries] of holidays) {
+    const off = new Set(
+      entries
+        .filter((entry) => ids.has(entry.employeeId) && entry.start <= day && day <= entry.end)
+        .map((entry) => entry.employeeId),
+    );
+    const holiday = off.size * 2 > ids.size;
+    const index = dayIndexOf(day);
+    if (holiday) nextBase.add(day);
+    if (holiday && !before.has(day) && !result.has(index)) {
+      result.add(index);
+      added++;
+    } else if (!holiday && before.has(day) && result.has(index)) {
+      result.delete(index);
+      removed++;
+    }
+  }
+  return { holidays: result, base: [...nextBase].sort(), added, removed };
 }
 
 /**

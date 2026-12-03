@@ -317,6 +317,23 @@ export interface OutEntry {
   policy: string;
 }
 
+/**
+ * A company-calendar day off of one employee on a day of who-is-out — a holiday of the
+ * calendar the employee is on (`YYYY-MM-DD`, inclusive).
+ */
+export interface HolidayEntry {
+  employeeId: string;
+  name: string;
+  start: string;
+  end: string;
+}
+
+/** Who is out on one day: the time off taken, and the company calendars' days off. */
+export interface DayOuts {
+  requests: OutEntry[];
+  holidays: HolidayEntry[];
+}
+
 /** The `absences` capability: the employees' time off, feeding the persons' absence notes. */
 export interface AbsencesProvider {
   /** The signed-in account's name — the check of the sign-in. */
@@ -345,11 +362,12 @@ export interface AbsencesProvider {
   }>;
   /**
    * Who is out on each of `days` (`YYYY-MM-DD`) — a list read with other permissions
-   * than the requests, for the employees whose requests are `forbidden`; a day whose
-   * list could not be read is left out. The per-day calls run while every such
-   * employee waits for all of them.
+   * than the requests, for the employees whose requests are `forbidden`, with the
+   * employees' company-calendar days off (the projects' holidays); a day whose list could
+   * not be read is left out. The per-day calls run while every such employee waits for
+   * all of them.
    */
-  fetchOuts(auth: IntegrationAuth, days: readonly string[]): Promise<Map<string, OutEntry[]>>;
+  fetchOuts(auth: IntegrationAuth, days: readonly string[]): Promise<Map<string, DayOuts>>;
 }
 
 /**
