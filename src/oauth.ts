@@ -19,6 +19,11 @@ export interface OAuthServer {
   tokenUrl: string;
   /** Space-separated scopes. */
   scope: string;
+  /**
+   * The resource the token is for (RFC 8707), sent with the authorization and token
+   * requests — an MCP server's address, for an authorization server that asks for it.
+   */
+  resource?: string;
 }
 
 /** The tokens of a signed-in account, as the secret storage keeps them (as JSON). */
@@ -207,6 +212,7 @@ export async function signInWithBrowser(
       state,
       code_challenge: await codeChallenge(verifier),
       code_challenge_method: "S256",
+      ...(server.resource ? { resource: server.resource } : {}),
     }).toString();
     if (signal?.aborted) throw new Error("вход отменён");
     window.open(authorize.toString());
@@ -224,6 +230,7 @@ export async function signInWithBrowser(
           redirect_uri: redirectUri,
           client_id: clientId,
           code_verifier: verifier,
+          ...(server.resource ? { resource: server.resource } : {}),
         },
         false,
       ),
@@ -252,7 +259,12 @@ export async function refreshTokens(
   const answer = await post(
     server,
     server.tokenUrl,
-    { grant_type: "refresh_token", refresh_token: tokens.refreshToken, client_id: clientId },
+    {
+      grant_type: "refresh_token",
+      refresh_token: tokens.refreshToken,
+      client_id: clientId,
+      ...(server.resource ? { resource: server.resource } : {}),
+    },
     false,
   );
   return readTokens(server, answer, tokens.refreshToken);

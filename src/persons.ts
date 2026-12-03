@@ -27,6 +27,11 @@ export interface Absence {
   start?: string;
   /** Last day, inclusive, `YYYY-MM-DD`. */
   end?: string;
+  /**
+   * `hibob_request`: the id of the HiBob time-off request the absence was made from —
+   * HiBob owns its dates and kind (see `hibobAbsences.ts`), so the Gantt draws it locked.
+   */
+  hibobRequest?: string;
 }
 
 /** A person note with their absences (sorted by start). */
@@ -56,6 +61,8 @@ export interface Person {
   sprintPoints?: number;
   /** `jira_account`: the person's Jira `accountId` — how a task's assignee finds them. */
   jiraAccount?: string;
+  /** `hibob_id`: the person's HiBob employee id — whose time off becomes their absences. */
+  hibobId?: string;
   absences: Absence[];
 }
 
@@ -134,6 +141,7 @@ export function parsePersonFrontmatter(
     capacity: asShare(fm.capacity) ?? 1,
     sprintPoints: asPoints(fm.sprint_points),
     jiraAccount: asTrimmedString(fm.jira_account),
+    hibobId: asTrimmedString(fm.hibob_id),
     absences: [],
   };
 }
@@ -156,6 +164,7 @@ export function parseAbsenceFrontmatter(
     kind: asTrimmedString(fm.kind),
     start: dated ? start : undefined,
     end: dated ? end : undefined,
+    hibobRequest: asTrimmedString(fm.hibob_request),
   };
 }
 
@@ -179,6 +188,8 @@ export interface NewAbsence {
   kind: string | null;
   start: string;
   end: string;
+  /** `hibob_request`, for an absence made from a HiBob time-off request. */
+  hibobRequest?: string;
 }
 
 /** Serializes a new absence note: flat frontmatter, an empty body. */
@@ -190,6 +201,7 @@ export function serializeAbsenceNote(absence: NewAbsence, personLink: string): s
     ...(absence.kind === null ? [] : [`kind: ${JSON.stringify(absence.kind)}`]),
     `start: ${absence.start}`,
     `end: ${absence.end}`,
+    ...(absence.hibobRequest ? [`hibob_request: ${JSON.stringify(absence.hibobRequest)}`] : []),
     "---",
     "",
   ].join("\n");
@@ -230,6 +242,40 @@ export function absenceSegments(absences: readonly Absence[], range: GanttRange)
   return segments;
 }
 
+/** An absence segment placed in a lane of its person's row. */
+export interface LanedAbsence extends AbsenceSegment {
+  /** 0 — the row's first lane, top to bottom. */
+  lane: number;
+}
+
+/**
+ * Lays a person's absence segments out in lanes, so that overlapping ones — the same
+ * leave from two sources, say a hand-made note and HiBob's — stand one under another
+ * instead of one over another: by start, each in the first lane free on its first day;
+ * on the same start a hand-made one comes before one from HiBob. Returns the segments
+ * with their lanes and how many lanes the row needs (at least 1).
+ */
+export function absenceLanes(segments: readonly AbsenceSegment[]): {
+  laned: LanedAbsence[];
+  lanes: number;
+} {
+  const order = [...segments].sort(
+    (a, b) =>
+      a.offset - b.offset ||
+      Number(a.absence.hibobRequest !== undefined) - Number(b.absence.hibobRequest !== undefined) ||
+      b.days - a.days,
+  );
+  /** Each lane's first free offset. */
+  const free: number[] = [];
+  const laned = order.map((segment) => {
+    let lane = free.findIndex((from) => from <= segment.offset);
+    if (lane < 0) lane = free.push(0) - 1;
+    free[lane] = segment.offset + segment.days;
+    return { ...segment, lane };
+  });
+  return { laned, lanes: Math.max(free.length, 1) };
+}
+
 /**
  * The first day, from `today` on, that is neither off by the project's `calendar`
  * (a weekend, a holiday) nor covered by one of `absences` — where a quick one-day
@@ -246,7 +292,10 @@ export function firstFreeWorkday(
       : [{ start: dayIndexOf(absence.start), end: dayIndexOf(absence.end) }],
   );
   let day = today;
-  while (isDayOff(day, calendar) || taken.some((window) => window.start <= day && day <= window.end)) {
+  while (
+    isDayOff(day, calendar) ||
+    taken.some((window) => window.start <= day && day <= window.end)
+  ) {
     day++;
   }
   return day;

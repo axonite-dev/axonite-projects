@@ -106,6 +106,7 @@ import {
   Absence,
   absenceLabel,
   AbsenceSegment,
+  absenceLanes,
   absenceSegments,
   firstFreeWorkday,
   Person,
@@ -332,6 +333,34 @@ function formatDutyMoment(iso: string): string {
 
 /** How long a duty's icon shows the outcome of a refresh before it rests again. */
 const DUTY_FEEDBACK_MS = 1500;
+
+/** The {@link ProjectGanttView.dutyFeedback} key of the absences' sync from HiBob. */
+const ABSENCES_SYNC_KEY = "hibob-absences";
+
+/** The {@link ProjectGanttView.dutyFeedback} key of one person's sync from HiBob. */
+function personSyncKey(path: string): string {
+  return `hibob-person:${path}`;
+}
+
+/** The absences' sync from an HR service (HiBob), as the absences heading shows and starts it. */
+export interface AbsenceSyncPort {
+  /** Whether the service is signed in — the heading offers the sync only then. */
+  available(): boolean;
+  /** The last sync, or `null` before the first one this session. */
+  state(): { at: Date; error?: string; note?: string } | null;
+  /** Syncs every project's absences; the plugin redraws the views when notes change. */
+  sync(): Promise<void>;
+  /** Whether a sync under way (from anywhere) still waits for the person's data. */
+  loading(personPath: string): boolean;
+  /** Whether a sync is under way. */
+  busy(): boolean;
+  /** Subscribes to the sync's per-person progress; returns the unsubscribe. */
+  onLoading(listener: () => void): () => void;
+  /** A person's last sync, or `null` before their first this session. */
+  personState(personPath: string): { at: Date; error?: string; note?: string } | null;
+  /** Syncs one person's absences, asking again what a round would skip. */
+  syncPerson(personPath: string): Promise<void>;
+}
 
 /** The {@link ProjectGanttView.dutyFeedback} key of a track fed from a Jira board. */
 function jiraTrackKey(trackPath: string): string {
@@ -664,6 +693,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     private readonly integrationDisabled: (id: IntegrationId) => boolean,
     /** Opens «Сменить источник…» of a duty track: another schedule, of any integration. */
     private readonly changeDutySource: (track: PeriodTrack) => void,
+    /** The absences' sync from HiBob, shown on the absences heading. */
+    private readonly absenceSync: AbsenceSyncPort,
   ) {
     super(leaf);
     // A static view, not a navigable file view: no back/forward history entries.
@@ -709,6 +740,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.opened = true;
     // Dropped automatically when the view unloads (Component.register).
     this.register(this.registerHost(this));
+    // The absences' sync tells its progress person by person: spinners repaint in place.
+    this.register(this.absenceSync.onLoading(() => this.paintAbsenceLoading()));
     this.registerInterval(window.setInterval(() => this.tickNow(), NOW_TICK_MS));
     this.rebuild();
   }
@@ -2875,8 +2908,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     caption.createSpan({ cls: "axonite-projects-gantt-group-title", text: "Отсутствия" });
     setTooltip(caption, closed ? "Развернуть группу" : "Свернуть группу");
     // The heading's actions, at the right edge of the names column — where a stream's
-    // «+» sits: a quick absence, then the kinds manager. Their clicks stay off the
-    // heading, which would fold the section.
+    // «+» sits: a quick absence, the sync from HiBob (while signed in), then the kinds
+    // manager. Their clicks stay off the heading, which would fold the section.
     const actions = caption.createSpan({ cls: "axonite-projects-gantt-group-actions" });
     const add = actions.createSpan({ cls: "clickable-icon" });
     setIcon(add, "plus");
@@ -2885,6 +2918,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       event.stopPropagation();
       this.openQuickAbsenceMenu(add);
     });
+    if (this.absenceSync.available()) this.renderAbsenceSyncState(actions);
     const settings = actions.createSpan({ cls: "clickable-icon" });
     setIcon(settings, "settings");
     setTooltip(settings, "Типы отсутствий");
@@ -2895,6 +2929,162 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     header.addEventListener("click", () => this.toggleAbsences());
     this.absencesEls = { section, header, caption, rows: [], cancelFold: null };
     if (!closed) this.renderPersonRows(section, people, range);
+  }
+
+  /**
+   * The sync icon among the absences heading's actions, left of the gear — a duty icon's
+   * twin (same element and {@link dutyFeedback}): a click syncs the absences from HiBob,
+   * the icon showing a spinner, then a tick or the error, which stay in sight without the
+   * hover. Its click stays off the heading, which would fold.
+   */
+  private renderAbsenceSyncState(actions: HTMLElement): void {
+    const state = actions.createSpan({ cls: "axonite-projects-gantt-duty-state" });
+    state.dataset.dutyKey = ABSENCES_SYNC_KEY;
+    this.paintAbsenceSyncState(state);
+    state.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!this.integrationDisabled("hibob")) void this.refreshAbsences();
+    });
+  }
+
+  /**
+   * A person row's sync icon, the duty icon's twin: the cloud at rest (shown on the row's
+   * hover) with the person's last sync, a spinner while a sync waits for their data, a
+   * tick for a moment after one asked from here, a warning with the error; `cloud-off`
+   * while HiBob is switched off. A click syncs this person alone.
+   */
+  private paintPersonSync(el: HTMLElement): void {
+    const path = el.dataset.syncPerson ?? "";
+    const last = this.absenceSync.personState(path);
+    const feedback = this.dutyFeedback.get(personSyncKey(path));
+    const failed = last?.error !== undefined;
+    const note = last?.note ? `\n${last.note.charAt(0).toUpperCase()}${last.note.slice(1)}.` : "";
+    el.removeClass("is-syncing", "is-done", "is-error", "is-off");
+    if (this.integrationDisabled("hibob")) {
+      el.addClass("is-off");
+      setIcon(el, "cloud-off");
+      setTooltip(el, "HiBob отключён в настройках плагина — отсутствия не обновляются.");
+    } else if (feedback === "loading" || this.absenceSync.loading(path)) {
+      el.addClass("is-syncing");
+      setIcon(el, "loader-2");
+      setTooltip(el, "HiBob · загружаю отсутствия…");
+    } else if (feedback === "done" && !failed) {
+      el.addClass("is-done");
+      setIcon(el, "check");
+      setTooltip(el, "HiBob · обновлено" + note);
+    } else if (failed) {
+      el.addClass("is-error");
+      setIcon(el, "alert-triangle");
+      setTooltip(el, `${errorText("HiBob", last.error ?? "")}\nНажмите, чтобы повторить.`);
+    } else {
+      setIcon(el, "cloud");
+      setTooltip(
+        el,
+        (last
+          ? `HiBob · обновлено ${formatDutyMoment(last.at.toISOString())}`
+          : "HiBob · ещё не загружено") +
+          note +
+          "\nНажмите, чтобы обновить.",
+      );
+    }
+  }
+
+  /** Syncs one person's absences on demand, showing the progress on their row's icon. */
+  private async refreshPerson(path: string): Promise<void> {
+    const key = personSyncKey(path);
+    if (this.dutyFeedback.get(key) === "loading") return;
+    const repaint = (): void => {
+      this.contentEl
+        .querySelectorAll<HTMLElement>(".axonite-projects-gantt-person-sync")
+        .forEach((el) => {
+          if (el.dataset.syncPerson === path) this.paintPersonSync(el);
+        });
+    };
+    this.dutyFeedback.set(key, "loading");
+    repaint();
+    try {
+      await this.absenceSync.syncPerson(path);
+    } finally {
+      this.dutyFeedback.set(key, "done");
+      repaint();
+      window.setTimeout(() => {
+        if (this.dutyFeedback.get(key) !== "done") return;
+        this.dutyFeedback.delete(key);
+        repaint();
+      }, DUTY_FEEDBACK_MS);
+    }
+  }
+
+  /** Repaints the person rows' spinners and the heading's sync icon as the sync goes. */
+  private paintAbsenceLoading(): void {
+    this.contentEl
+      .querySelectorAll<HTMLElement>(".axonite-projects-gantt-person-sync")
+      .forEach((el) => this.paintPersonSync(el));
+    this.contentEl
+      .querySelectorAll<HTMLElement>(".axonite-projects-gantt-duty-state")
+      .forEach((el) => {
+        if (el.dataset.dutyKey === ABSENCES_SYNC_KEY) this.paintAbsenceSyncState(el);
+      });
+  }
+
+  /** Paints the absences' sync icon: spinner, tick, warning with the error, or the resting cloud. */
+  private paintAbsenceSyncState(el: HTMLElement): void {
+    const last = this.absenceSync.state();
+    const feedback = this.dutyFeedback.get(ABSENCES_SYNC_KEY);
+    const failed = last?.error !== undefined;
+    el.removeClass("is-syncing", "is-done", "is-error", "is-off");
+    if (this.integrationDisabled("hibob")) {
+      el.addClass("is-off");
+      setIcon(el, "cloud-off");
+      setTooltip(el, "HiBob отключён в настройках плагина — отсутствия не обновляются.");
+    } else if (feedback === "loading" || this.absenceSync.busy()) {
+      el.addClass("is-syncing");
+      setIcon(el, "loader-2");
+      setTooltip(el, "HiBob · обновляю отсутствия…");
+    } else if (feedback === "done" && !failed) {
+      el.addClass("is-done");
+      setIcon(el, "check");
+      setTooltip(el, "HiBob · отсутствия обновлены");
+    } else if (failed) {
+      el.addClass("is-error");
+      setIcon(el, "alert-triangle");
+      setTooltip(el, `${errorText("HiBob", last.error ?? "")}\nНажмите, чтобы повторить.`);
+    } else {
+      setIcon(el, "cloud");
+      setTooltip(
+        el,
+        last
+          ? `Отсутствия из HiBob · обновлено ${formatDutyMoment(last.at.toISOString())}` +
+              (last.note ? `\n${last.note.charAt(0).toUpperCase()}${last.note.slice(1)}.` : "") +
+              "\nНажмите, чтобы обновить."
+          : "Отсутствия из HiBob\nНажмите, чтобы обновить.",
+      );
+    }
+  }
+
+  /** Syncs the absences from HiBob on demand, showing the progress on the heading's icon. */
+  private async refreshAbsences(): Promise<void> {
+    if (this.dutyFeedback.get(ABSENCES_SYNC_KEY) === "loading") return;
+    const repaint = (): void => {
+      this.contentEl
+        .querySelectorAll<HTMLElement>(".axonite-projects-gantt-duty-state")
+        .forEach((el) => {
+          if (el.dataset.dutyKey === ABSENCES_SYNC_KEY) this.paintAbsenceSyncState(el);
+        });
+    };
+    this.dutyFeedback.set(ABSENCES_SYNC_KEY, "loading");
+    repaint();
+    try {
+      await this.absenceSync.sync();
+    } finally {
+      this.dutyFeedback.set(ABSENCES_SYNC_KEY, "done");
+      repaint();
+      window.setTimeout(() => {
+        if (this.dutyFeedback.get(ABSENCES_SYNC_KEY) !== "done") return;
+        this.dutyFeedback.delete(ABSENCES_SYNC_KEY);
+        repaint();
+      }, DUTY_FEEDBACK_MS);
+    }
   }
 
   /**
@@ -3012,6 +3202,20 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       setIcon(icon, "user");
       icon.style.color = "var(--text-muted)";
       label.createSpan({ cls: "axonite-projects-streams-title-text", text: person.title });
+      if (this.absenceSync.available()) {
+        // At the right edge, under the heading's actions: the person's HiBob sync icon —
+        // the duty icon's look (see paintPersonSync).
+        const sync = label.createSpan({
+          cls: "axonite-projects-gantt-duty-state axonite-projects-gantt-person-sync",
+        });
+        sync.dataset.syncPerson = person.path;
+        this.paintPersonSync(sync);
+        sync.addEventListener("click", (event) => {
+          // The name's own click opens the person note.
+          event.stopPropagation();
+          if (!this.integrationDisabled("hibob")) void this.refreshPerson(person.path);
+        });
+      }
       const teams = this.teams
         .filter((team) => team.memberPaths.includes(person.path))
         .map((team) => team.title);
@@ -3046,7 +3250,13 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
           track.removeClass("is-hovered");
         });
       }
-      for (const { absence } of segments) this.renderAbsenceBar(track, person, absence, range);
+      // Overlapping absences stand one under another, the row as tall as its lanes.
+      const { laned, lanes } = absenceLanes(segments);
+      label.style.setProperty("--axonite-gantt-lanes", String(lanes));
+      track.style.setProperty("--axonite-gantt-lanes", String(lanes));
+      for (const { absence, lane } of laned) {
+        this.renderAbsenceBar(track, person, absence, range, lane);
+      }
       // The empty part of the track adds an absence, like an unscheduled stream's track
       // schedules it; a press on a bar is the bar's own gesture.
       track.addEventListener("pointerdown", (event) => {
@@ -3066,21 +3276,28 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     person: Person,
     absence: Absence,
     range: GanttRange,
+    lane = 0,
   ): void {
     if (absence.start === undefined || absence.end === undefined) return;
     const dayWidth = GANTT_SCALE_DEFS[this.state.scale].dayWidth;
     const bar: Bar = { start: dayIndexOf(absence.start), end: dayIndexOf(absence.end) };
     const kindLabel = absenceLabel(absence, this.absenceKinds);
     const kind = this.absenceKinds.find((candidate) => candidate.key === absence.kind);
+    // An absence from HiBob is HiBob's: its dates and kind come back with the next sync.
+    const locked = absence.hibobRequest !== undefined;
     const el = track.createDiv({ cls: "axonite-projects-gantt-bar is-absence" });
+    el.toggleClass("is-locked", locked);
+    el.style.setProperty("--axonite-gantt-lane", String(lane));
     el.style.setProperty(
       "--axonite-gantt-bar-color",
       kind?.color ? resolveKindColor(kind.color) : "var(--text-faint)",
     );
-    const startHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-start" });
+    const startHandle = locked
+      ? null
+      : el.createDiv({ cls: "axonite-projects-gantt-handle is-start" });
     const label = createBarLabel(el, kindLabel, resolveKindIcon(kind?.icon));
     this.absenceBarLabels.push({ bar: el, label });
-    const endHandle = el.createDiv({ cls: "axonite-projects-gantt-handle is-end" });
+    const endHandle = locked ? null : el.createDiv({ cls: "axonite-projects-gantt-handle is-end" });
     const band = (shown: Bar): { offset: number; days: number } => ({
       offset: shown.start - range.start,
       days: shown.end - shown.start + 1,
@@ -3091,7 +3308,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       // The bar says what the absence is; the dates are in its tooltip only.
       setTooltip(
         el,
-        `${person.title} · ${kindLabel}\n${isoOfDayIndex(shown.start)} — ${isoOfDayIndex(shown.end)} (${shown.end - shown.start + 1} дн.)`,
+        `${person.title} · ${kindLabel}\n${isoOfDayIndex(shown.start)} — ${isoOfDayIndex(shown.end)} (${shown.end - shown.start + 1} дн.)` +
+          (locked ? "\nИз HiBob" : ""),
       );
       this.centerBarLabel(el, label);
     };
@@ -3112,6 +3330,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
           .setIcon("file-text")
           .onClick(() => this.openStream(absence.path)),
       );
+      if (locked) {
+        menu.showAtMouseEvent(event);
+        return;
+      }
       menu.addItem((item) => {
         item.setTitle("Тип").setIcon(absenceKindIcon(kind));
         if (kind) tintMenuIcon(item, resolveKindColor(kind.color));
@@ -3129,6 +3351,13 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       });
       menu.showAtMouseEvent(event);
     });
+    if (locked) {
+      el.addEventListener("click", () => {
+        this.showSprintBand(null);
+        this.openStream(absence.path);
+      });
+      return;
+    }
     el.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
       event.preventDefault();

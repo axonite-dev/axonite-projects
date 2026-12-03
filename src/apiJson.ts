@@ -29,7 +29,7 @@ const RATE_LIMIT_RETRIES = 3;
 const RATE_LIMIT_MAX_WAIT = 10_000;
 
 /** A response header by name, whatever the case the runtime gives it in. */
-function header(headers: Record<string, string>, name: string): string | undefined {
+export function header(headers: Record<string, string>, name: string): string | undefined {
   const key = Object.keys(headers).find((each) => each.toLowerCase() === name);
   return key === undefined ? undefined : headers[key];
 }

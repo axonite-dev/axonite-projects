@@ -1,5 +1,6 @@
 import type { DutyShift } from "@/duty";
 import { githubReviews } from "@/github";
+import { HIBOB_MCP_URL, hibobAbsences } from "@/hibob";
 import { jiraSprints, jiraTasks, jiraVelocity } from "@/jira";
 import type { LinkServiceGlyph } from "@/linkServices";
 import type { OAuthServer } from "@/oauth";
@@ -14,17 +15,24 @@ import type { PullRequest, PullRequestReview } from "@/pullRequests";
  * periods of a track, see `jiraPeriods.ts`), `velocity` (the points of a team's
  * closed sprints, see `capacity.ts`), `tasks` (the issues of a stream's epic as its
  * task notes, see `trackerTasks.ts`) and `reviews` (whose move it is on the tasks' open
- * pull requests, see `github.ts`). The settings tab lists them all, with their capabilities
+ * pull requests, see `github.ts`) and `absences` (the persons' time off as their absence
+ * notes, see `hibobAbsences.ts`). The settings tab lists them all, with their capabilities
  * and state; each is configured on its own screen (`IntegrationModal`). The credentials
  * live in Obsidian's secret storage — the settings keep only the secret's name.
  */
 
-export const INTEGRATION_IDS = ["opsgenie", "rootly", "jira", "github"] as const;
+export const INTEGRATION_IDS = ["opsgenie", "rootly", "jira", "github", "hibob"] as const;
 
 export type IntegrationId = (typeof INTEGRATION_IDS)[number];
 
 /** What an integration can provide. */
-export type IntegrationCapability = "duties" | "sprints" | "velocity" | "tasks" | "reviews";
+export type IntegrationCapability =
+  | "duties"
+  | "sprints"
+  | "velocity"
+  | "tasks"
+  | "reviews"
+  | "absences";
 
 export const CAPABILITY_LABELS: Record<IntegrationCapability, string> = {
   duties: "Дежурства",
@@ -32,6 +40,7 @@ export const CAPABILITY_LABELS: Record<IntegrationCapability, string> = {
   velocity: "Итоги спринтов",
   tasks: "Задачи",
   reviews: "Ревью PR",
+  absences: "Отсутствия",
 };
 
 /** An integration's settings, as `data.json` keeps them. */
@@ -262,6 +271,87 @@ export interface ReviewsProvider {
   ): Promise<{ reviews: Map<string, PullRequestReview | null>; errors: Map<string, string> }>;
 }
 
+/** A person the `absences` capability is asked to find among the service's employees. */
+export interface EmployeeQuery {
+  /** The caller's key for the person (the person note's path). */
+  key: string;
+  /** «Имя Фамилия». */
+  name: string;
+  /** Lower-cased, when the person note has one. */
+  email?: string;
+}
+
+/** An employee of the service a person was matched to. */
+export interface EmployeeMatch {
+  id: string;
+  email?: string;
+  displayName?: string;
+}
+
+/** A time-off request of an employee, as the service has it. */
+export interface TimeOffRequest {
+  /** Stable id of the request — what the absence note knows it by. */
+  id: string;
+  employeeId: string;
+  /** First day, `YYYY-MM-DD`. */
+  start: string;
+  /** Last day, inclusive, `YYYY-MM-DD`. */
+  end: string;
+  /** Lower case: `approved`, `pending`, `declined`, `canceled`, … */
+  status: string;
+  /** The policy's id at the service (`Holiday`, `Sick`, `type3`). */
+  policyType?: string;
+  /** The policy's display name («Annual leave») — what the absence kind is matched by. */
+  policy: string;
+  /** `all_day`, `morning`, `afternoon` — a half day, when the service tells it. */
+  startPortion?: string;
+  endPortion?: string;
+}
+
+/** An employee out on a day, as a who-is-out list tells it: no request, no dates. */
+export interface OutEntry {
+  employeeId: string;
+  /** The policy's id at the service, when told. */
+  policyType?: string;
+  /** The policy's display name. */
+  policy: string;
+}
+
+/** The `absences` capability: the employees' time off, feeding the persons' absence notes. */
+export interface AbsencesProvider {
+  /** The signed-in account's name — the check of the sign-in. */
+  whoAmI(auth: IntegrationAuth): Promise<string>;
+  /** The employees the persons are, by the query's `key`; a person not found is left out. */
+  findEmployees(
+    auth: IntegrationAuth,
+    persons: readonly EmployeeQuery[],
+  ): Promise<Map<string, EmployeeMatch>>;
+  /**
+   * The time-off requests of each employee overlapping `[from, to]` (`YYYY-MM-DD`), in
+   * every status; an employee the account may not see the time off of is in `forbidden`,
+   * one whose requests could not be read for another reason is in `errors`.
+   */
+  fetchTimeOff(
+    auth: IntegrationAuth,
+    employeeIds: readonly string[],
+    from: string,
+    to: string,
+    /** Called as each employee's answer (or failure) comes in; `forbidden` when refused. */
+    onEmployee?: (employeeId: string, forbidden: boolean) => void,
+  ): Promise<{
+    requests: Map<string, TimeOffRequest[]>;
+    forbidden: Set<string>;
+    errors: Map<string, string>;
+  }>;
+  /**
+   * Who is out on each of `days` (`YYYY-MM-DD`) — a list read with other permissions
+   * than the requests, for the employees whose requests are `forbidden`; a day whose
+   * list could not be read is left out. The per-day calls run while every such
+   * employee waits for all of them.
+   */
+  fetchOuts(auth: IntegrationAuth, days: readonly string[]): Promise<Map<string, OutEntry[]>>;
+}
+
 /**
  * An integration's logo in the settings: a colored mark split into its sub-paths,
  * each with its own fill, drawn in `viewBox` (default `0 0 24 24`, Simple Icons').
@@ -284,6 +374,8 @@ export interface IntegrationDef {
   account: boolean;
   /** Signing in through the browser instead of an API key (desktop only), when the service allows it. */
   oauth?: OAuthServer;
+  /** Signed in only through the browser (`oauth`): the screen asks for no API key. */
+  keyless?: boolean;
   /** The `duties` capability, when the integration has it. */
   duties?: DutyProvider;
   /** The `sprints` capability, when the integration has it. */
@@ -294,6 +386,8 @@ export interface IntegrationDef {
   tasks?: TasksProvider;
   /** The `reviews` capability, when the integration has it. */
   reviews?: ReviewsProvider;
+  /** The `absences` capability, when the integration has it. */
+  absences?: AbsencesProvider;
 }
 
 export const INTEGRATIONS: Record<IntegrationId, IntegrationDef> = {
@@ -401,6 +495,37 @@ export const INTEGRATIONS: Record<IntegrationId, IntegrationDef> = {
     account: false,
     reviews: githubReviews,
   },
+  hibob: {
+    id: "hibob",
+    title: "HiBob",
+    // Not in Simple Icons: a lower-case «b» in the brand's coral.
+    logo: {
+      glyphs: [
+        {
+          d: "M4 2.5A1.5 1.5 0 0 1 5.5 1h1A1.5 1.5 0 0 1 8 2.5v6.17A7 7 0 1 1 4 15V2.5zM11 11a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
+          fill: "#F2545B",
+        },
+      ],
+    },
+    description:
+      "Отпуска и больничные сотрудников из HiBob — как их отсутствия на Ганте и в капасити спринтов.",
+    keyHint: "",
+    regions: false,
+    account: false,
+    // HiBob's MCP server and its own sign-in, with the person's own permissions: the
+    // token is the MCP server's alone (the REST API refuses it), so the data is read by
+    // calling its tools (`hibob.ts`). No API key — a service user is for HiBob's admins.
+    oauth: {
+      service: "HiBob",
+      registerUrl: "https://mcp.hibob.com/oauth/register",
+      authorizeUrl: "https://mcp.hibob.com/oauth/authorize",
+      tokenUrl: "https://mcp.hibob.com/oauth/token",
+      scope: "mcp:tools:read mcp:tools:execute",
+      resource: HIBOB_MCP_URL,
+    },
+    keyless: true,
+    absences: hibobAbsences,
+  },
 };
 
 /** The capabilities an integration offers, in display order. */
@@ -411,6 +536,7 @@ export function capabilitiesOf(def: IntegrationDef): IntegrationCapability[] {
   if (def.velocity) capabilities.push("velocity");
   if (def.tasks) capabilities.push("tasks");
   if (def.reviews) capabilities.push("reviews");
+  if (def.absences) capabilities.push("absences");
   return capabilities;
 }
 
@@ -436,5 +562,6 @@ export function defaultIntegrationSettings(): Record<IntegrationId, IntegrationS
     rootly: { secret: "" },
     jira: { secret: "", site: "", email: "" },
     github: { secret: "" },
+    hibob: { secret: "" },
   };
 }

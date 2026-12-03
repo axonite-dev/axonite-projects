@@ -97,6 +97,7 @@ import { serializeDays, WorkCalendar } from "@/calendar";
 import { parseSubstreamMirror, substreamEntryKey, substreamMirrorText } from "@/substreamLog";
 import { BackfillSprint, sprintRunning, teamParticipants } from "@/capacity";
 import type { JiraPeriodPlan } from "@/jiraPeriods";
+import type { PersonAbsencePlan } from "@/hibobAbsences";
 import {
   addRosterRow,
   emptyTable,
@@ -1834,6 +1835,49 @@ export class ProjectsRepository {
     await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
       fm.jira_account = account;
     });
+  }
+
+  /** Writes a person's `hibob_id` (their HiBob employee id). */
+  async setPersonHibobId(path: string, id: string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return;
+    await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+      fm.hibob_id = /^\d{1,15}$/.test(id) ? Number(id) : id;
+    });
+  }
+
+  /**
+   * Applies the HiBob sync's plan to a person's absences (see `hibobAbsences.ts`):
+   * creates the new notes, rewrites the dates and kind of the changed ones, trashes the
+   * removed ones. Returns how many notes it wrote or trashed.
+   */
+  async applyPersonAbsences(
+    project: Project,
+    person: Person,
+    plan: PersonAbsencePlan,
+  ): Promise<number> {
+    let written = 0;
+    for (const absence of plan.create) {
+      await this.createAbsence(project, person, absence);
+      written++;
+    }
+    for (const update of plan.update) {
+      const file = this.app.vault.getAbstractFileByPath(update.path);
+      if (!(file instanceof TFile)) continue;
+      await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+        fm.start = update.start;
+        fm.end = update.end;
+        if (update.kind) fm.kind = update.kind;
+      });
+      written++;
+    }
+    for (const path of plan.remove) {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      if (!(file instanceof TFile)) continue;
+      await this.app.fileManager.trashFile(file);
+      written++;
+    }
+    return written;
   }
 
   /** Moves a task note to the trash and drops the links of the stream's other tasks to it. */

@@ -47,8 +47,18 @@ export class IntegrationModal extends Modal {
 
     if (def.oauth && Platform.isDesktopApp) this.renderSignIn(contentEl);
 
-    const key = new Setting(contentEl).setName("Ключ API").setDesc(def.keyHint);
-    if (this.app.secretStorage === undefined) {
+    if (def.keyless && !Platform.isDesktopApp) {
+      contentEl.createEl("p", {
+        cls: "mod-warning",
+        text: `Вход в ${def.title} есть только в настольной версии Obsidian.`,
+      });
+    }
+    const key = def.keyless
+      ? null
+      : new Setting(contentEl).setName("Ключ API").setDesc(def.keyHint);
+    if (!key) {
+      // Signed in only through the browser: no API key to ask for.
+    } else if (this.app.secretStorage === undefined) {
       key.setDesc("Нужен Obsidian 1.11.4 или новее: ключ хранится в его хранилище секретов.");
     } else {
       key.addComponent((el) =>
@@ -132,8 +142,12 @@ export class IntegrationModal extends Modal {
       setting.setDesc(
         note ??
           (signedIn
-            ? "Вход выполнен — запросы идут от вашего аккаунта, ключ API не нужен."
-            : `Войдите своим аккаунтом ${title} в браузере — тогда ключ API не нужен.`),
+            ? INTEGRATIONS[this.id].keyless
+              ? "Вход выполнен — запросы идут от вашего аккаунта, с вашими правами."
+              : "Вход выполнен — запросы идут от вашего аккаунта, ключ API не нужен."
+            : INTEGRATIONS[this.id].keyless
+              ? `Войдите своим аккаунтом ${title} в браузере.`
+              : `Войдите своим аккаунтом ${title} в браузере — тогда ключ API не нужен.`),
       );
       setting.descEl.toggleClass("mod-warning", error);
       button.setButtonText(this.signIn ? "Отменить" : signedIn ? "Выйти" : "Войти");
@@ -297,6 +311,10 @@ export class IntegrationModal extends Modal {
     if (INTEGRATIONS[this.id].reviews && this.plugin.integrationAuth(this.id)) {
       void this.plugin.syncStreamTasks();
     }
+    // The persons' time off, right after signing in rather than within the hour.
+    if (INTEGRATIONS[this.id].absences && this.plugin.integrationAuth(this.id)) {
+      void this.plugin.syncHibobAbsences();
+    }
     this.onDone?.();
   }
 
@@ -308,9 +326,11 @@ export class IntegrationModal extends Modal {
     const def = INTEGRATIONS[this.id];
     const missing = def.account
       ? "Ключ или адрес не заданы."
-      : def.oauth && Platform.isDesktopApp
-        ? "Вход не выполнен, ключ не задан."
-        : "Ключ не задан.";
+      : def.keyless
+        ? "Вход не выполнен."
+        : def.oauth && Platform.isDesktopApp
+          ? "Вход не выполнен, ключ не задан."
+          : "Ключ не задан.";
     const set = this.plugin.integrationSignedIn(this.id) ? "Вход выполнен." : "Ключ задан.";
     const off = this.plugin.integrationDisabled(this.id)
       ? " Интеграция отключена в настройках — данные не обновляются."
@@ -326,8 +346,8 @@ export class IntegrationModal extends Modal {
   /** Asks the service for what the integration provides, so a wrong key shows here. */
   private async check(): Promise<void> {
     const auth = this.plugin.integrationCredentials(this.id);
-    const { duties, velocity, reviews } = INTEGRATIONS[this.id];
-    if (!auth || (!duties && !velocity && !reviews)) return;
+    const { duties, velocity, reviews, absences } = INTEGRATIONS[this.id];
+    if (!auth || (!duties && !velocity && !reviews && !absences)) return;
     this.checkButton?.setDisabled(true);
     this.setStatus("Проверяю…", false);
     try {
@@ -341,6 +361,9 @@ export class IntegrationModal extends Modal {
       } else if (reviews) {
         const login = await reviews.whoAmI(auth);
         this.setStatus(`Подключено как ${login}.`, false);
+      } else if (absences) {
+        const name = await absences.whoAmI(auth);
+        this.setStatus(`Подключено как ${name}.`, false);
       }
     } catch (error) {
       this.setStatus(error instanceof Error ? error.message : String(error), true);

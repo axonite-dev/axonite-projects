@@ -2165,6 +2165,38 @@
   cursor: copy;
 }
 
+/* Пересекающиеся отсутствия сотрудника — одно под другим, каждое на своей дорожке
+   (`--axonite-gantt-lane`, раскладка `absenceLanes`); строка высотой во все дорожки
+   (`--axonite-gantt-lanes` на её ячейках). */
+.axonite-projects-gantt-label.is-person,
+.axonite-projects-gantt-track.is-person {
+  min-height: calc(var(--axonite-gantt-lanes, 1) * var(--axonite-gantt-row));
+}
+
+.axonite-projects-gantt-bar.is-absence {
+  top: calc(
+    var(--axonite-gantt-lane, 0) * var(--axonite-gantt-row) +
+      (var(--axonite-gantt-row) - var(--axonite-gantt-bar-h)) / 2
+  );
+}
+
+/* Пока синхронизация с HiBob ждёт данных сотрудника — у правого края его строки, там же, где
+   облако в заголовке, крутится индикатор вида значка дежурства (`.axonite-projects-gantt-duty-state`). */
+.axonite-projects-gantt-person-sync {
+  position: absolute;
+  top: 50%;
+  right: calc(var(--size-4-6) - var(--size-4-1));
+  align-items: center;
+  margin-left: 0;
+  padding: var(--size-2-1);
+  transform: translateY(-50%);
+}
+
+/* Отсутствие из HiBob — только для чтения: датами и типом владеет HiBob; клик открывает заметку. */
+.axonite-projects-gantt-bar.is-absence.is-locked {
+  cursor: pointer;
+}
+
 /*
  * Заголовок группы (режим «По критичности»): одна ячейка на обе колонки грида секции,
  * ростом в строку (`align-self: start` — иначе он растянулся бы на всю секцию).
@@ -2465,6 +2497,30 @@
 
 .axonite-projects-gantt-group-actions .clickable-icon:hover {
   background-color: var(--background-modifier-hover);
+}
+
+/* Облако синхронизации отсутствий с HiBob — среди действий заголовка, левее шестерёнки, тех же
+   размеров, что кнопки рядом. Загрузку, галочку и ошибку видно и без наведения: действия
+   тогда показаны, но остальные кнопки скрыты через `visibility` — облако не сдвигается. */
+.axonite-projects-gantt-group-actions .axonite-projects-gantt-duty-state {
+  align-items: center;
+  margin-left: 0;
+  padding: var(--size-2-1);
+  border-radius: var(--clickable-icon-radius);
+}
+
+.axonite-projects-gantt-group-actions .axonite-projects-gantt-duty-state:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+.axonite-projects-gantt-group-actions:has(
+  .axonite-projects-gantt-duty-state:is(.is-syncing, .is-done, .is-error, .is-off)
+) {
+  display: inline-flex;
+}
+
+.axonite-projects-gantt-group:not(:hover) .axonite-projects-gantt-group-actions .clickable-icon {
+  visibility: hidden;
 }
 
 .axonite-projects-gantt-label.is-renaming .axonite-projects-gantt-add-child-btn,
@@ -3106,7 +3162,8 @@
 }
 
 .axonite-projects-gantt-label:hover .axonite-projects-gantt-duty-state,
-.axonite-projects-gantt-label.is-hovered .axonite-projects-gantt-duty-state {
+.axonite-projects-gantt-label.is-hovered .axonite-projects-gantt-duty-state,
+.axonite-projects-gantt-group:hover .axonite-projects-gantt-duty-state {
   visibility: visible;
 }
 

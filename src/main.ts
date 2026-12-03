@@ -148,6 +148,16 @@ import {
 import { CreateDutyModal } from "@/CreateDutyModal";
 import { planJiraPeriods } from "@/jiraPeriods";
 import {
+  HIBOB_FUTURE_DAYS,
+  HIBOB_MISS_RETRY_DAYS,
+  HIBOB_PAST_DAYS,
+  outDays,
+  planOutAbsences,
+  PersonAbsencePlan,
+  planPersonAbsences,
+  PolicyKinds,
+} from "@/hibobAbsences";
+import {
   dayWindow,
   dutyDaysByEmail,
   backfillSprints,
@@ -191,6 +201,16 @@ interface PersistedData {
    * `tracker:id` — an unchanged stamp spares reading them again.
    */
   trackerPrStamps?: Record<string, string>;
+  /**
+   * Persons HiBob did not find, by `<path>|<email>` → when (`YYYY-MM-DD`): not looked up
+   * again for `HIBOB_MISS_RETRY_DAYS` — the lookup is the slowest part of a sync.
+   */
+  hibobMisses?: Record<string, string>;
+  /**
+   * HiBob employees whose time off the account may not see (HTTP 403), by id → when
+   * (`YYYY-MM-DD`): not asked again for `HIBOB_MISS_RETRY_DAYS`.
+   */
+  hibobForbidden?: Record<string, string>;
 }
 
 /** Each integration's stored settings over its defaults, so a new integration starts unset. */
@@ -282,6 +302,43 @@ export default class AxoniteProjectsPlugin extends Plugin {
   private velocityQueue: Promise<void> = Promise.resolve();
   /** Serializes the syncs of the period tracks fed from Jira boards. */
   private jiraPeriodsQueue: Promise<void> = Promise.resolve();
+  /** Serializes the HiBob absences' syncs. */
+  private hibobQueue: Promise<void> = Promise.resolve();
+  /** See {@link PersistedData.hibobMisses}; a changed email asks anew. */
+  private hibobMisses: Record<string, string> = {};
+  /** See {@link PersistedData.hibobForbidden}. */
+  private hibobForbidden: Record<string, string> = {};
+  /** The last HiBob absences' sync: when, and its error (a partial one too); `null` before the first. */
+  hibobState: { at: Date; error?: string; note?: string } | null = null;
+  /** Each person's last HiBob sync, by person note: when, its error, a note (not found, no rights). */
+  readonly hibobPersonState = new Map<string, { at: Date; error?: string; note?: string }>();
+  /** Person notes whose HiBob data the sync under way is still waiting for. */
+  private readonly hibobLoading = new Set<string>();
+  /** Told whenever {@link hibobLoading} changes — the Gantt's absences rows repaint their spinners. */
+  private readonly hibobLoadingListeners = new Set<() => void>();
+
+  /** Whether the HiBob sync under way is still waiting for the person's data. */
+  hibobPersonLoading(path: string): boolean {
+    return this.hibobLoading.has(path);
+  }
+
+  /** Subscribes to the HiBob sync's per-person progress; returns the unsubscribe. */
+  onHibobLoading(listener: () => void): () => void {
+    this.hibobLoadingListeners.add(listener);
+    return () => this.hibobLoadingListeners.delete(listener);
+  }
+
+  /** Marks persons as loaded (or, with `loading`, waiting) and tells the listeners. */
+  private setHibobLoading(paths: Iterable<string>, loading: boolean): void {
+    let changed = false;
+    for (const path of paths) {
+      if (loading === this.hibobLoading.has(path)) continue;
+      if (loading) this.hibobLoading.add(path);
+      else this.hibobLoading.delete(path);
+      changed = true;
+    }
+    if (changed) this.hibobLoadingListeners.forEach((listener) => listener());
+  }
   /**
    * The last sync of each track fed from a Jira board, by track note path: when it ran
    * and why it failed, when it did. Kept in memory only — the period notes carry the data.
@@ -462,6 +519,16 @@ export default class AxoniteProjectsPlugin extends Plugin {
         if (this.repository.isPeriodTrackPath(file)) syncJiraPeriodsSoon();
       }),
     );
+
+    this.addCommand({
+      id: "sync-hibob-absences",
+      name: "Обновить отсутствия из HiBob",
+      callback: () => void this.syncHibobAbsences(true),
+    });
+
+    // The persons' time off from HiBob, as their absences: at start-up and hourly.
+    this.app.workspace.onLayoutReady(() => void this.syncHibobAbsences());
+    this.registerInterval(window.setInterval(() => void this.syncHibobAbsences(), 60 * 60 * 1000));
 
     // Sprint velocity — the points of the closed sprints from Jira, and the capacity
     // snapshot of the sprints just over: at start-up and hourly.
@@ -656,6 +723,16 @@ export default class AxoniteProjectsPlugin extends Plugin {
             this.openSprintCapacity(projectFolder, teamPath, sprintPath),
           (id) => this.integrationDisabled(id),
           (track) => this.openChangeDutySource(track),
+          {
+            available: () => this.integrationSignedIn("hibob"),
+            state: () => this.hibobState,
+            sync: () => this.syncHibobAbsences(),
+            loading: (path) => this.hibobPersonLoading(path),
+            busy: () => this.hibobLoading.size > 0,
+            personState: (path) => this.hibobPersonState.get(path) ?? null,
+            syncPerson: (path) => this.syncHibobAbsences(false, path),
+            onLoading: (listener) => this.onHibobLoading(listener),
+          },
         ),
     );
     // Экран задач стрима — центральная вкладка, по одной на стрим; вход из панели
@@ -808,6 +885,16 @@ export default class AxoniteProjectsPlugin extends Plugin {
           (entry): entry is [string, string] => typeof entry[1] === "string",
         ),
       );
+      this.hibobMisses = Object.fromEntries(
+        Object.entries(asObject(data.hibobMisses) ?? {}).filter(
+          (entry): entry is [string, string] => typeof entry[1] === "string",
+        ),
+      );
+      this.hibobForbidden = Object.fromEntries(
+        Object.entries(asObject(data.hibobForbidden) ?? {}).filter(
+          (entry): entry is [string, string] => typeof entry[1] === "string",
+        ),
+      );
       // Sanitizing drops fields the current schema no longer has (`sortBy`/`sortDir`
       // of the removed date column, say). Rewrite the file when that actually changed
       // something, so stale keys go away instead of lingering until the next toolbar
@@ -845,6 +932,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
       taskFilter: this.taskFilter,
       trackerBases: this.trackerBases,
       trackerPrStamps: this.trackerPrStamps,
+      hibobMisses: this.hibobMisses,
+      hibobForbidden: this.hibobForbidden,
     };
     await this.saveData(data);
   }
@@ -1607,6 +1696,204 @@ export default class AxoniteProjectsPlugin extends Plugin {
       }
     });
     return this.jiraPeriodsQueue;
+  }
+
+  /**
+   * The persons' time off from HiBob (see `hibobAbsences.ts`): the persons not yet
+   * matched are looked up among HiBob's employees (by email, else by the same name) and
+   * get `hibob_id`; then every matched person's requests over the window become their
+   * absence notes — the project's absence kinds grown by HiBob's policies as needed. A
+   * person whose requests could not be read keeps their notes as they are.
+   */
+  syncHibobAbsences(notify = false, onlyPerson?: string): Promise<void> {
+    this.hibobQueue = this.hibobQueue.then(async () => {
+      const provider = INTEGRATIONS.hibob.absences;
+      const auth = this.integrationAuth("hibob");
+      if (!provider || !auth) {
+        if (notify) new Notice(`Axonite Projects: ${this.integrationMissing("hibob")}.`);
+        return;
+      }
+      let projects;
+      try {
+        projects = this.repository.buildTree().projects;
+      } catch (error) {
+        if (!(error instanceof RootFolderMissingError)) console.error(error);
+        return;
+      }
+      // One person's forced sync asks again what a round would skip: the lookup of a miss,
+      // the requests of a refused one.
+      const forced = onlyPerson !== undefined;
+      const persons = projects
+        .flatMap((project) => project.persons)
+        .filter((person) => !forced || person.path === onlyPerson);
+      if (persons.length === 0) {
+        if (notify) new Notice("Axonite Projects: в проектах нет сотрудников.");
+        return;
+      }
+      const targets = new Set(persons.map((person) => person.path));
+      const today = todayDayIndex();
+      const from = isoOfDayIndex(today - HIBOB_PAST_DAYS);
+      const to = isoOfDayIndex(today + HIBOB_FUTURE_DAYS);
+      // Every person waits for their data; each is let go as it comes (or is not to come).
+      this.setHibobLoading(
+        persons.map((person) => person.path),
+        true,
+      );
+      const pathsOf = (id: string): string[] =>
+        persons.filter((person) => person.hibobId === id).map((person) => person.path);
+      try {
+        const missKey = (person: Person): string => `${person.path}|${person.email ?? ""}`;
+        const unknown = persons.filter((person) => {
+          if (person.hibobId) return false;
+          const missed = this.hibobMisses[missKey(person)];
+          return (
+            forced || missed === undefined || dayIndexOf(missed) + HIBOB_MISS_RETRY_DAYS <= today
+          );
+        });
+        if (unknown.length > 0) {
+          const found = await provider.findEmployees(
+            auth,
+            unknown.map((person) => ({
+              key: person.path,
+              name: person.title,
+              email: person.email,
+            })),
+          );
+          for (const person of unknown) {
+            const match = found.get(person.path);
+            if (!match) {
+              this.hibobMisses[missKey(person)] = isoOfDayIndex(today);
+              continue;
+            }
+            delete this.hibobMisses[missKey(person)];
+            await this.repository.setPersonHibobId(person.path, match.id);
+            person.hibobId = match.id;
+          }
+        }
+        this.setHibobLoading(
+          persons.filter((person) => !person.hibobId).map((person) => person.path),
+          false,
+        );
+        const recent = (day: string | undefined): boolean =>
+          day !== undefined && dayIndexOf(day) + HIBOB_MISS_RETRY_DAYS > today;
+        const matched = [
+          ...new Set(persons.flatMap((person) => (person.hibobId ? [person.hibobId] : []))),
+        ];
+        // Those whose time off the account may not see are not asked every time.
+        const ids = matched.filter((id) => forced || !recent(this.hibobForbidden[id]));
+        const { requests, forbidden, errors } = await provider.fetchTimeOff(
+          auth,
+          ids,
+          from,
+          to,
+          // A refused one waits on: who is out is asked for next.
+          (id, refused) => {
+            if (!refused) this.setHibobLoading(pathsOf(id), false);
+          },
+        );
+        for (const id of ids) {
+          if (forbidden.has(id)) this.hibobForbidden[id] = isoOfDayIndex(today);
+          else delete this.hibobForbidden[id];
+        }
+        // Their requests are refused: who is out over the coming week instead.
+        const fallback = new Set(matched.filter((id) => this.hibobForbidden[id] !== undefined));
+        const outs = fallback.size > 0 ? await provider.fetchOuts(auth, outDays(today)) : new Map();
+        this.setHibobLoading([...this.hibobLoading], false);
+        void this.savePersisted();
+        let written = 0;
+        for (const project of projects) {
+          const kinds = new PolicyKinds(project.absenceKinds.map((kind) => ({ ...kind })));
+          const plans: { person: Person; plan: PersonAbsencePlan }[] = [];
+          for (const person of project.persons) {
+            if (!targets.has(person.path)) continue;
+            const id = person.hibobId;
+            const list = id ? requests.get(id) : undefined;
+            if (list) {
+              plans.push({
+                person,
+                plan: planPersonAbsences(person.absences, list, kinds, from, to),
+              });
+            } else if (id && fallback.has(id)) {
+              plans.push({ person, plan: planOutAbsences(person.absences, outs, id, kinds) });
+            }
+          }
+          if (kinds.added) {
+            const file = this.app.vault.getAbstractFileByPath(project.path);
+            if (file instanceof TFile)
+              await this.repository.setProjectAbsenceKinds(file, kinds.kinds);
+            // The new notes are named by their kind's label.
+            project.absenceKinds = kinds.kinds;
+          }
+          for (const { person, plan } of plans) {
+            written += await this.repository.applyPersonAbsences(project, person, plan);
+          }
+        }
+        if (written > 0) this.refreshViews();
+        if (errors.size > 0) {
+          console.error("Axonite Projects: отсутствия из HiBob", errors);
+        }
+        const unmatched = persons.filter((person) => !person.hibobId).length;
+        const notes = [
+          ...(fallback.size > 0
+            ? [
+                `нет прав на заявки ${fallback.size} сотрудников — их отсутствия только за две недели назад и неделю вперёд` +
+                  (outs.size === 0 ? ", и их не удалось прочитать" : ""),
+              ]
+            : []),
+          ...(unmatched > 0 ? [`не найдено в HiBob сотрудников — ${unmatched}`] : []),
+        ];
+        const at = new Date();
+        for (const person of persons) {
+          const id = person.hibobId;
+          const error = id ? errors.get(id) : undefined;
+          const note = !id
+            ? "не найден в HiBob — проверьте email"
+            : fallback.has(id)
+              ? "нет прав на заявки — отсутствия за две недели назад и неделю вперёд"
+              : undefined;
+          this.hibobPersonState.set(person.path, {
+            at,
+            ...(error ? { error } : {}),
+            ...(note ? { note } : {}),
+          });
+        }
+        if (!forced) {
+          this.hibobState = {
+            at,
+            ...(errors.size > 0
+              ? {
+                  error: `не прочитаны отсутствия ${errors.size} сотрудников: ${[...errors.values()][0]}`,
+                }
+              : {}),
+            ...(notes.length > 0 ? { note: notes.join("; ") } : {}),
+          };
+        }
+        if (!notify) return;
+        const parts = [
+          written > 0 ? `заметок изменено — ${written}` : "всё уже актуально",
+          ...notes,
+          ...(errors.size > 0
+            ? [`не прочитаны отсутствия ${errors.size} сотрудников: ${[...errors.values()][0]}`]
+            : []),
+        ];
+        new Notice(`Axonite Projects: отсутствия из HiBob — ${parts.join("; ")}.`);
+      } catch (error) {
+        console.error("Axonite Projects: отсутствия из HiBob", error);
+        const failure = {
+          at: new Date(),
+          error: error instanceof Error ? error.message : String(error),
+        };
+        for (const path of targets) this.hibobPersonState.set(path, failure);
+        if (!forced) this.hibobState = failure;
+        if (notify) {
+          const message = error instanceof Error ? error.message : String(error);
+          new Notice(`Axonite Projects: не удалось обновить отсутствия из HiBob.\n${message}`);
+        }
+      } finally {
+        this.setHibobLoading([...this.hibobLoading], false);
+      }
+    });
+    return this.hibobQueue;
   }
 
   // --- Tasks from Jira (Задача 19) -----------------------------------------------------
@@ -2485,6 +2772,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
     if (def.sprints) void this.syncJiraPeriods();
     if (def.velocity) void this.syncVelocity();
     if (def.tasks || def.reviews) void this.syncStreamTasks();
+    if (def.absences) void this.syncHibobAbsences();
   }
 
   /**
