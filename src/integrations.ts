@@ -2,6 +2,7 @@ import type { DutyShift } from "@/duty";
 import { githubReviews } from "@/github";
 import { jiraSprints, jiraTasks, jiraVelocity } from "@/jira";
 import type { LinkServiceGlyph } from "@/linkServices";
+import type { OAuthServer } from "@/oauth";
 import { opsgenieDuties } from "@/opsgenie";
 import { rootlyDuties } from "@/rootly";
 import type { PullRequest, PullRequestReview } from "@/pullRequests";
@@ -49,11 +50,20 @@ export interface IntegrationSettings {
    * integration's screen; a status missing from a stored project is «не сопоставлен».
    */
   statusMaps?: Record<string, Record<string, string>>;
+  /**
+   * The account signed in through the browser (`IntegrationDef.oauth`): the client the
+   * sign-in registered and the name of the secret holding its tokens (as JSON). Wins
+   * over the API key while set.
+   */
+  oauth?: { clientId: string; secret: string };
 }
 
 /** What a request to the service needs. */
 export interface IntegrationAuth {
+  /** The API key; empty when signed in through the browser (`bearer`). */
   apiKey: string;
+  /** The signed-in account's access token, refreshed when it has expired. */
+  bearer?: () => Promise<string>;
   region: "us" | "eu";
   site?: string;
   email?: string;
@@ -267,6 +277,8 @@ export interface IntegrationDef {
   regions: boolean;
   /** Whether the service lives at the account's own site, signed in with an email (Jira). */
   account: boolean;
+  /** Signing in through the browser instead of an API key (desktop only), when the service allows it. */
+  oauth?: OAuthServer;
   /** The `duties` capability, when the integration has it. */
   duties?: DutyProvider;
   /** The `sprints` capability, when the integration has it. */
@@ -319,6 +331,15 @@ export const INTEGRATIONS: Record<IntegrationId, IntegrationDef> = {
     keyHint: "API-ключ Rootly (например, Team API Key) с доступом к расписаниям.",
     regions: false,
     account: false,
+    // The sign-in of Rootly's MCP server (mcp.rootly.com): its tokens are Rootly's own,
+    // which the REST API takes as it takes a key. Read-only access to the schedules.
+    oauth: {
+      service: "Rootly",
+      registerUrl: "https://rootly.com/oauth/register",
+      authorizeUrl: "https://rootly.com/oauth/authorize",
+      tokenUrl: "https://rootly.com/oauth/token",
+      scope: "oc.schedules:read",
+    },
     duties: rootlyDuties,
   },
   jira: {

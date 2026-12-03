@@ -1,4 +1,4 @@
-import { App, ButtonComponent, Modal, SecretComponent, Setting } from "obsidian";
+import { App, ButtonComponent, Modal, Platform, SecretComponent, Setting } from "obsidian";
 import type AxoniteProjectsPlugin from "@/main";
 import {
   CAPABILITY_LABELS,
@@ -19,6 +19,8 @@ import { TASK_STATUS_LABELS, TASK_STATUSES } from "@/tasks";
 export class IntegrationModal extends Modal {
   private statusEl!: HTMLElement;
   private checkButton: ButtonComponent | null = null;
+  /** Cancels the browser sign-in under way; `null` when none is. */
+  private signIn: AbortController | null = null;
 
   constructor(
     app: App,
@@ -42,6 +44,8 @@ export class IntegrationModal extends Modal {
         text: CAPABILITY_LABELS[capability],
       });
     }
+
+    if (def.oauth && Platform.isDesktopApp) this.renderSignIn(contentEl);
 
     const key = new Setting(contentEl).setName("Ключ API").setDesc(def.keyHint);
     if (this.app.secretStorage === undefined) {
@@ -112,6 +116,59 @@ export class IntegrationModal extends Modal {
       this.renderPersons(contentEl);
       this.renderProjects(contentEl);
     }
+  }
+
+  /**
+   * «Вход через <service>»: signing in with one's own account in the browser — for those
+   * who cannot make an API key. The button signs in, cancels the sign-in under way, or
+   * signs out.
+   */
+  private renderSignIn(contentEl: HTMLElement): void {
+    const { title } = INTEGRATIONS[this.id];
+    const setting = new Setting(contentEl).setName(`Вход через ${title}`);
+    let button: ButtonComponent;
+    const paint = (note?: string, error = false): void => {
+      const signedIn = this.plugin.integrationSignedIn(this.id);
+      setting.setDesc(
+        note ??
+          (signedIn
+            ? "Вход выполнен — запросы идут от вашего аккаунта, ключ API не нужен."
+            : `Войдите своим аккаунтом ${title} в браузере — тогда ключ API не нужен.`),
+      );
+      setting.descEl.toggleClass("mod-warning", error);
+      button.setButtonText(this.signIn ? "Отменить" : signedIn ? "Выйти" : "Войти");
+      if (this.signIn || signedIn) button.removeCta();
+      else button.setCta();
+    };
+    setting.addButton((component) => {
+      button = component;
+      component.onClick(async () => {
+        if (this.signIn) {
+          this.signIn.abort();
+          return;
+        }
+        if (this.plugin.integrationSignedIn(this.id)) {
+          await this.plugin.signOutIntegration(this.id);
+          paint();
+          this.syncCheck();
+          return;
+        }
+        const controller = new AbortController();
+        this.signIn = controller;
+        paint("Подтвердите вход в открывшемся браузере…");
+        try {
+          await this.plugin.signInIntegration(this.id, controller.signal);
+          this.signIn = null;
+          paint();
+          this.syncCheck();
+          if (this.statusEl.isConnected) void this.check();
+        } catch (error) {
+          this.signIn = null;
+          paint(error instanceof Error ? error.message : String(error), !controller.signal.aborted);
+        }
+      });
+    });
+    paint();
   }
 
   /** «Сотрудники»: the one-off lookup of every person's `jira_account` by their email. */
@@ -234,6 +291,7 @@ export class IntegrationModal extends Modal {
   }
 
   onClose(): void {
+    this.signIn?.abort();
     this.contentEl.empty();
     // A code host just set up: the tasks' reviews are read now, not at the next pull.
     if (INTEGRATIONS[this.id].reviews && this.plugin.integrationAuth(this.id)) {
@@ -247,8 +305,14 @@ export class IntegrationModal extends Modal {
     if (!this.checkButton) return;
     const ready = this.plugin.integrationAuth(this.id) !== null;
     this.checkButton.setDisabled(!ready);
-    const missing = INTEGRATIONS[this.id].account ? "Ключ или адрес не заданы." : "Ключ не задан.";
-    this.setStatus(ready ? "Ключ задан." : missing, false);
+    const def = INTEGRATIONS[this.id];
+    const missing = def.account
+      ? "Ключ или адрес не заданы."
+      : def.oauth && Platform.isDesktopApp
+        ? "Вход не выполнен, ключ не задан."
+        : "Ключ не задан.";
+    const set = this.plugin.integrationSignedIn(this.id) ? "Вход выполнен." : "Ключ задан.";
+    this.setStatus(ready ? set : missing, false);
   }
 
   private setStatus(text: string, error: boolean): void {

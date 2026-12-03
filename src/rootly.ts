@@ -7,8 +7,9 @@ const API = "https://api.rootly.com";
 /** Pages a list follows at most, against a runaway `next_page`. */
 const MAX_PAGES = 20;
 
-function headers(auth: IntegrationAuth): Record<string, string> {
-  return { Authorization: `Bearer ${auth.apiKey}`, Accept: "application/vnd.api+json" };
+async function headers(auth: IntegrationAuth): Promise<Record<string, string>> {
+  const token = auth.bearer ? await auth.bearer() : auth.apiKey;
+  return { Authorization: `Bearer ${token}`, Accept: "application/vnd.api+json" };
 }
 
 /** Walks a JSON:API list page by page, handing each page's body to `take`. */
@@ -24,7 +25,7 @@ async function eachPage(
       "page[number]": String(page),
       "page[size]": "100",
     });
-    const body = asObject(await getJson("Rootly", `${API}${path}?${query}`, headers(auth)));
+    const body = asObject(await getJson("Rootly", `${API}${path}?${query}`, await headers(auth)));
     take(body);
     const next = asObject(body?.meta)?.next_page;
     if (typeof next !== "number" || next <= page) break;

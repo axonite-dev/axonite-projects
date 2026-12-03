@@ -158,6 +158,7 @@ import {
 } from "@/capacity";
 import type { SprintParticipant } from "@/sprintRoster";
 import { SprintCapacityModal } from "@/SprintCapacityModal";
+import { OAuthTokens, parseTokens, refreshTokens, signInWithBrowser, tokensExpired } from "@/oauth";
 import { dayIndexOf, isoOfDayIndex, todayDayIndex } from "@/gantt";
 
 /** A person made from a picker's «Новый сотрудник…», with the teams they were put in. */
@@ -273,6 +274,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
   private cadenceQueue: Promise<void> = Promise.resolve();
   /** Serializes the on-call syncs, so overlapping triggers never fetch twice at once. */
   private dutyQueue: Promise<void> = Promise.resolve();
+  /** The refresh of an integration's access token under way, shared by its callers. */
+  private oauthRefresh = new Map<IntegrationId, Promise<string>>();
   /** The last synced on-call shifts per schedule; loaded from / saved to `data.json`. */
   private dutyCache: Record<string, DutyCacheEntry> = {};
   /** Serializes the velocity syncs (Jira points and capacity snapshots). */
@@ -2438,7 +2441,15 @@ export default class AxoniteProjectsPlugin extends Plugin {
   integrationAuth(id: IntegrationId): IntegrationAuth | null {
     const settings = this.settings.integrations[id];
     const storage = (this.app as Partial<App>).secretStorage;
-    if (!settings.secret || !storage) return null;
+    if (!storage) return null;
+    if (INTEGRATIONS[id].oauth && settings.oauth && this.oauthTokens(id)) {
+      return {
+        apiKey: "",
+        region: settings.region ?? "us",
+        bearer: () => this.oauthAccessToken(id),
+      };
+    }
+    if (!settings.secret) return null;
     if (INTEGRATIONS[id].account && !settings.site?.trim()) return null;
     const apiKey = storage.getSecret(settings.secret)?.trim();
     if (!apiKey) return null;
@@ -2448,6 +2459,71 @@ export default class AxoniteProjectsPlugin extends Plugin {
       site: settings.site?.trim(),
       email: settings.email?.trim(),
     };
+  }
+
+  /** Whether the integration `id` is signed in through the browser (its tokens are kept). */
+  integrationSignedIn(id: IntegrationId): boolean {
+    return Boolean(this.settings.integrations[id].oauth && this.oauthTokens(id));
+  }
+
+  /** The tokens of the integration's browser sign-in, from the secret storage. */
+  private oauthTokens(id: IntegrationId): OAuthTokens | null {
+    const oauth = this.settings.integrations[id].oauth;
+    const storage = (this.app as Partial<App>).secretStorage;
+    return oauth && storage ? parseTokens(storage.getSecret(oauth.secret)) : null;
+  }
+
+  private storeOauthTokens(id: IntegrationId, tokens: OAuthTokens): void {
+    const oauth = this.settings.integrations[id].oauth;
+    if (oauth) this.app.secretStorage.setSecret(oauth.secret, JSON.stringify(tokens));
+  }
+
+  /** The signed-in account's access token, refreshed (once for all callers) when expired. */
+  private oauthAccessToken(id: IntegrationId): Promise<string> {
+    const tokens = this.oauthTokens(id);
+    const oauth = this.settings.integrations[id].oauth;
+    const server = INTEGRATIONS[id].oauth;
+    if (!tokens || !oauth || !server) {
+      return Promise.reject(new Error(`${INTEGRATIONS[id].title}: вход не выполнен`));
+    }
+    if (!tokensExpired(tokens)) return Promise.resolve(tokens.accessToken);
+    let pending = this.oauthRefresh.get(id);
+    if (!pending) {
+      pending = refreshTokens(server, oauth.clientId, tokens)
+        .then((fresh) => {
+          this.storeOauthTokens(id, fresh);
+          return fresh.accessToken;
+        })
+        .finally(() => this.oauthRefresh.delete(id));
+      this.oauthRefresh.set(id, pending);
+    }
+    return pending;
+  }
+
+  /**
+   * Signs the integration `id` in through the browser (desktop only) and keeps the
+   * tokens in the secret storage; from then on its requests go with the account's token
+   * instead of the API key.
+   */
+  async signInIntegration(id: IntegrationId, signal?: AbortSignal): Promise<void> {
+    const server = INTEGRATIONS[id].oauth;
+    if (!server) throw new Error(`${INTEGRATIONS[id].title} не поддерживает вход через браузер`);
+    if (!(this.app as Partial<App>).secretStorage) {
+      throw new Error("Нужен Obsidian 1.11.4 или новее: токены хранятся в его хранилище секретов.");
+    }
+    const grant = await signInWithBrowser(server, signal);
+    const settings = this.settings.integrations[id];
+    settings.oauth = { clientId: grant.clientId, secret: `axonite-projects-${id}-oauth` };
+    this.storeOauthTokens(id, grant.tokens);
+    await this.saveSettings();
+  }
+
+  /** Forgets the integration's browser sign-in; the API key, if any, applies again. */
+  async signOutIntegration(id: IntegrationId): Promise<void> {
+    const settings = this.settings.integrations[id];
+    if (settings.oauth) this.app.secretStorage?.setSecret(settings.oauth.secret, "");
+    delete settings.oauth;
+    await this.saveSettings();
   }
 
   /** Opens «Добавить дежурство» for the project in `projectFolder` (or the active note's). */
