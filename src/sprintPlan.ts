@@ -1,7 +1,17 @@
 import type { Stream } from "@/model";
 import { personPoints, type PersonCapacity, type PointsSource } from "@/capacity";
 import { Burndown, BurndownSprintInput, computeBurndown, ForecastBasis } from "@/burndown";
-import { compareTrackerKeys, PLAN_SPRINT_NONE, StreamTask, TaskSprint } from "@/tasks";
+import {
+  compareTrackerKeys,
+  formatEstimate,
+  isTrackerTask,
+  PLAN_NONE,
+  PLAN_SPRINT_NONE,
+  StreamTask,
+  TASK_STATUS_LABELS,
+  TaskSprint,
+  TaskStatus,
+} from "@/tasks";
 import type { Sprint } from "@/teams";
 
 /**
@@ -9,8 +19,11 @@ import type { Sprint } from "@/teams";
  *
  * A task's sprint is the tracker's (`tracker_sprint*`, written by the pull) unless the
  * task is **planned** locally: `plan_sprint` links to a sprint note (or says `none` —
- * no sprint), and wins. The plan is a draft that never goes to the tracker; where it
- * differs from the tracker's sprint the task is marked «≠ Jira».
+ * no sprint), and wins. So do the plan's estimate, assignee and status of a tracked
+ * task (`plan_estimate`, `plan_assignee`, `plan_status`): the screen changes a tracked
+ * task only there, never the tracker's own fields. Where a plan differs from the
+ * tracker it is a **change to make in the tracker** (see {@link trackerChanges}) — the
+ * card's red asterisk and the screen's list of changes; nothing is sent yet.
  *
  * The screen weighs three things against each other: what the sprint can take (the
  * participants' person-days times the team's velocity, see `capacity.ts`), what the
@@ -54,7 +67,7 @@ export interface TaskPlace {
   end?: string;
   /** Planned locally (`plan_sprint`), not taken from the tracker. */
   local: boolean;
-  /** The local plan differs from the tracker's sprint. */
+  /** The local plan of a tracked task differs from the tracker's sprint (or the lack of one). */
   diverges: boolean;
 }
 
@@ -78,7 +91,8 @@ export function placeOf(task: StreamTask, sprints: readonly Sprint[]): TaskPlace
         name: note.title,
         end: note.end,
         local: true,
-        diverges: tracker !== undefined && !trackerSprintIs(tracker, note),
+        // A tracked task in no sprint in the tracker diverges too: it is to be put there.
+        diverges: isTrackerTask(task) && !trackerSprintIs(tracker, note),
       };
     }
   }
@@ -363,4 +377,159 @@ export function buildSprintPlan(
       ? persons.reduce((sum, person) => sum + (person.points ?? 0), 0)
       : undefined,
   };
+}
+
+// --- The plan's drafts of a tracked task's fields (`plan_*`) ---------------------------
+
+/**
+ * `task` as the plan sees it: its estimate, assignee and status replaced by the plan's
+ * (`plan_estimate`, `plan_assignee`, `plan_status`); the sprint is read by
+ * {@link placeOf} as before. An unresolved `plan_assignee` is ignored.
+ */
+export function plannedTask(task: StreamTask): StreamTask {
+  const planned: StreamTask = { ...task };
+  if (task.planEstimate !== undefined) planned.estimate = task.planEstimate ?? undefined;
+  if (task.planAssignee === PLAN_NONE) {
+    planned.assignee = undefined;
+    planned.assigneePath = null;
+  } else if (task.planAssigneePath) {
+    planned.assignee = task.planAssignee;
+    planned.assigneePath = task.planAssigneePath;
+  }
+  if (task.planStatus !== undefined) planned.status = task.planStatus;
+  return planned;
+}
+
+/** The `plan_estimate` that makes the plan's estimate `value`: `null` drops the field. */
+export function planEstimateFor(
+  task: StreamTask,
+  value: number | null,
+): number | typeof PLAN_NONE | null {
+  if (value === (task.estimate ?? null)) return null;
+  return value === null ? PLAN_NONE : value;
+}
+
+/** The `plan_assignee` that makes the plan's assignee `personPath` (`null` — nobody). */
+export function planAssigneeFor(
+  task: StreamTask,
+  personPath: string | null,
+): string | typeof PLAN_NONE | null {
+  if (personPath === task.assigneePath) return null;
+  return personPath === null ? PLAN_NONE : personPath;
+}
+
+/** The `plan_status` that makes the plan's status `status`. */
+export function planStatusFor(task: StreamTask, status: TaskStatus): TaskStatus | null {
+  return status === task.status ? null : status;
+}
+
+/** A field the tracker is to change. */
+export type TrackerChangeField = "sprint" | "estimate" | "assignee" | "status";
+
+/** A change to make in the tracker: a field from what it holds to what the plan says. */
+export interface TrackerChange {
+  field: TrackerChangeField;
+  from: string;
+  to: string;
+}
+
+export const TRACKER_CHANGE_LABELS: Record<TrackerChangeField, string> = {
+  sprint: "Спринт",
+  estimate: "Оценка",
+  assignee: "Исполнитель",
+  status: "Статус",
+};
+
+const estimateText = (value: number | null | undefined): string =>
+  value === null || value === undefined ? "без оценки" : `${formatEstimate(value)} SP`;
+
+/**
+ * What the plan changes in the tracker for the tracked task `task` (read as the note
+ * holds it, not {@link plannedTask}): each `plan_*` field differing from the tracker's
+ * value. `[]` for a local task — it is not in the tracker. `personName` names a person
+ * by their note's path.
+ */
+export function trackerChanges(
+  task: StreamTask,
+  sprints: readonly Sprint[],
+  personName: (path: string) => string,
+): TrackerChange[] {
+  if (!isTrackerTask(task)) return [];
+  const out: TrackerChange[] = [];
+  const place = placeOf(task, sprints);
+  if (place.local && place.diverges) {
+    out.push({
+      field: "sprint",
+      from: task.trackerSprint?.name ?? "без спринта",
+      to: place.name ?? "без спринта",
+    });
+  }
+  if (task.planEstimate !== undefined && task.planEstimate !== (task.estimate ?? null)) {
+    out.push({
+      field: "estimate",
+      from: estimateText(task.estimate),
+      to: estimateText(task.planEstimate),
+    });
+  }
+  const planned =
+    task.planAssignee === PLAN_NONE
+      ? null
+      : task.planAssigneePath
+        ? task.planAssigneePath
+        : undefined;
+  if (planned !== undefined && planned !== task.assigneePath) {
+    out.push({
+      field: "assignee",
+      from: task.assigneePath ? personName(task.assigneePath) : "никто",
+      to: planned ? personName(planned) : "никто",
+    });
+  }
+  if (task.planStatus !== undefined && task.planStatus !== task.status) {
+    out.push({
+      field: "status",
+      from: TASK_STATUS_LABELS[task.status],
+      to: TASK_STATUS_LABELS[task.planStatus],
+    });
+  }
+  return out;
+}
+
+/** What the tracker holds of a task after a pull, to settle the plan's drafts against. */
+export interface TrackerFields {
+  status: TaskStatus;
+  estimate: number | null;
+  /** The assignee's person note; `undefined` — unknown (no person stands for them). */
+  assigneePath: string | null | undefined;
+  /** The tracker's sprint; `undefined` — unknown (the site has no sprints field). */
+  sprint: TaskSprint | null | undefined;
+}
+
+/**
+ * The `plan_*` fields of `task` the tracker has caught up with — each saying what the
+ * tracker now holds, so the draft is spent and would only hide the tracker's later
+ * changes. The pull drops them.
+ */
+export function settledPlanFields(
+  task: StreamTask,
+  tracker: TrackerFields,
+  sprints: readonly Sprint[],
+): string[] {
+  const out: string[] = [];
+  if (task.planStatus !== undefined && task.planStatus === tracker.status) out.push("plan_status");
+  if (task.planEstimate !== undefined && task.planEstimate === tracker.estimate) {
+    out.push("plan_estimate");
+  }
+  if (task.planAssignee !== undefined && tracker.assigneePath !== undefined) {
+    const planned = task.planAssignee === PLAN_NONE ? null : (task.planAssigneePath ?? undefined);
+    if (planned !== undefined && planned === tracker.assigneePath) out.push("plan_assignee");
+  }
+  if (task.planSprint !== undefined && tracker.sprint !== undefined) {
+    if (task.planSprint === PLAN_NONE) {
+      if (tracker.sprint === null) out.push("plan_sprint");
+    } else {
+      const note = sprints.find((sprint) => sprint.path === task.planSprintPath);
+      if (note && tracker.sprint && trackerSprintIs(tracker.sprint, note)) out.push("plan_sprint");
+    }
+  }
+  return out;
 }

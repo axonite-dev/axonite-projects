@@ -84,6 +84,7 @@ import {
   localWorkWindow,
   parsePullRequests,
   parseTaskFrontmatter,
+  PLAN_FIELDS,
   PLAN_SPRINT_NONE,
   PullRequestReview,
   serializePullRequests,
@@ -1528,6 +1529,10 @@ export class ProjectsRepository {
         const target = this.app.metadataCache.getFirstLinkpathDest(task.planSprint, task.path);
         task.planSprintPath = target?.path ?? null;
       }
+      if (task.planAssignee && task.planAssignee !== PLAN_SPRINT_NONE) {
+        const target = this.app.metadataCache.getFirstLinkpathDest(task.planAssignee, task.path);
+        task.planAssigneePath = target && personPaths.has(target.path) ? target.path : null;
+      }
     }
     return tasks;
   }
@@ -1684,6 +1689,57 @@ export class ProjectsRepository {
     await this.updateTask(path, (fm) => {
       if (value === null) delete fm.plan_sprint;
       else fm.plan_sprint = value;
+    });
+  }
+
+  /**
+   * Writes a task's `plan_estimate` — the estimate the sprint plan sets for the tracker
+   * (a draft until sent): a number, {@link PLAN_SPRINT_NONE} (no estimate), or `null`
+   * to remove the field (the tracker's estimate holds again).
+   */
+  async setTaskPlanEstimate(
+    path: string,
+    value: number | typeof PLAN_SPRINT_NONE | null,
+  ): Promise<void> {
+    await this.updateTask(path, (fm) => {
+      if (value === null) delete fm.plan_estimate;
+      else fm.plan_estimate = value;
+    });
+  }
+
+  /**
+   * Writes a task's `plan_assignee` — a link to the person note at `personPath`,
+   * {@link PLAN_SPRINT_NONE} (nobody), or `null` to remove the field.
+   */
+  async setTaskPlanAssignee(
+    path: string,
+    personPath: string | typeof PLAN_SPRINT_NONE | null,
+  ): Promise<void> {
+    let value: string | null = null;
+    if (personPath === PLAN_SPRINT_NONE) value = PLAN_SPRINT_NONE;
+    else if (personPath !== null) {
+      const person = this.app.vault.getAbstractFileByPath(personPath);
+      if (!(person instanceof TFile)) return;
+      value = this.plainLink(person, path);
+    }
+    await this.updateTask(path, (fm) => {
+      if (value === null) delete fm.plan_assignee;
+      else fm.plan_assignee = value;
+    });
+  }
+
+  /** Writes a task's `plan_status`, or removes it for `null` (the tracker's status holds again). */
+  async setTaskPlanStatus(path: string, status: string | null): Promise<void> {
+    await this.updateTask(path, (fm) => {
+      if (status === null) delete fm.plan_status;
+      else fm.plan_status = status;
+    });
+  }
+
+  /** Removes every `plan_*` field of a task: the plan's changes for the tracker are dropped. */
+  async clearTaskPlan(path: string): Promise<void> {
+    await this.updateTask(path, (fm) => {
+      for (const field of PLAN_FIELDS) delete fm[field];
     });
   }
 

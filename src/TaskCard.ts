@@ -51,6 +51,11 @@ export interface TaskCardOptions {
   onOpen?: () => void;
   /** The ⚠'s tooltip — a broken link at either end; none, no ⚠. */
   conflict?: string;
+  /**
+   * A tracked task's status and assignee take the clicks too — the sprint plan, which
+   * writes them as its drafts for the tracker (`plan_*`); else the tracker owns them.
+   */
+  trackerEditable?: boolean;
 }
 
 /** Draws the card of `task` into `parent` and returns it. */
@@ -97,7 +102,7 @@ export function renderTaskCard(
 
   const meta = card.createDiv({ cls: "axonite-projects-task-meta" });
   if (options.draft) meta.setAttribute("inert", "");
-  renderStatusChip(meta, task, options.onStatus);
+  renderStatusChip(meta, task, options.onStatus, options.trackerEditable === true);
   if (!options.renderEstimate?.(meta)) renderEstimateChip(meta, task, options.onEstimate);
   renderAssigneeChip(meta, task, options);
   if (options.conflict) {
@@ -127,6 +132,7 @@ function renderStatusChip(
   meta: HTMLElement,
   task: StreamTask,
   onStatus: ((event: MouseEvent) => void) | undefined,
+  editable: boolean,
 ): void {
   const chip = meta.createEl("button", { cls: "axonite-projects-task-chip is-status" });
   chip.type = "button";
@@ -135,7 +141,8 @@ function renderStatusChip(
   icon.style.color = TASK_STATUS_COLORS[task.status];
   chip.createSpan({ text: TASK_STATUS_LABELS[task.status] });
   const tracker = isTrackerTask(task);
-  if (tracker || !onStatus) chip.addClass("is-locked");
+  const locked = tracker && !editable;
+  if (locked || !onStatus) chip.addClass("is-locked");
   const unmapped = tracker && task.trackerUnmapped === true;
   if (unmapped) {
     chip.addClass("is-unmapped");
@@ -144,12 +151,14 @@ function renderStatusChip(
   setTooltip(
     chip,
     tracker
-      ? `Статусом владеет трекер${task.trackerStatus ? `: ${task.trackerStatus}` : ""}` +
+      ? (locked
+          ? `Статусом владеет трекер${task.trackerStatus ? `: ${task.trackerStatus}` : ""}`
+          : `Статус${task.trackerStatus ? ` (в трекере: ${task.trackerStatus})` : ""}`) +
           (unmapped ? "\nСтатус не сопоставлен — Настройки → Интеграции → Jira → Проекты" : "")
       : "Статус",
   );
   chip.addEventListener("click", (event) => {
-    if (!tracker) onStatus?.(event);
+    if (!locked) onStatus?.(event);
   });
 }
 
@@ -181,18 +190,14 @@ function renderAssigneeChip(meta: HTMLElement, task: StreamTask, options: TaskCa
   setIcon(chip.createSpan({ cls: "axonite-projects-task-chip-icon" }), "user");
   if (name === null) chip.addClass("is-unset");
   else chip.createSpan({ cls: "axonite-projects-task-chip-text", text: name });
-  const tracker = isTrackerTask(task);
-  if (tracker || !options.onAssignee) chip.addClass("is-locked");
+  const locked = isTrackerTask(task) && options.trackerEditable !== true;
+  if (locked || !options.onAssignee) chip.addClass("is-locked");
   setTooltip(
     chip,
-    tracker
-      ? "Исполнителем владеет трекер"
-      : name === null
-        ? "Исполнитель"
-        : `Исполнитель: ${name}`,
+    locked ? "Исполнителем владеет трекер" : name === null ? "Исполнитель" : `Исполнитель: ${name}`,
   );
   chip.addEventListener("click", (event) => {
-    if (!tracker) options.onAssignee?.(event);
+    if (!locked) options.onAssignee?.(event);
   });
 }
 

@@ -152,6 +152,18 @@ export interface StreamTask {
   /** Vault path of the note `plan_sprint` resolves to. Filled by the repository. */
   planSprintPath: string | null;
   /**
+   * `plan_estimate`: the estimate the sprint plan has set for a tracked task — a draft of
+   * a change to send to the tracker (see `trackerChanges` in `sprintPlan.ts`); `null` for
+   * {@link PLAN_NONE} (no estimate). Wins over {@link estimate} on the plan screen.
+   */
+  planEstimate?: number | null;
+  /** `plan_assignee`: the assignee the plan has set — a raw linkpath, or {@link PLAN_NONE} (nobody). */
+  planAssignee?: string;
+  /** Vault path of the person note `plan_assignee` resolves to. Filled by the repository. */
+  planAssigneePath?: string | null;
+  /** `plan_status`: the status the plan has set for a tracked task. */
+  planStatus?: TaskStatus;
+  /**
    * `group`: the name of the visual group the task is in — local, never pulled over nor
    * pushed. The boards keep a group's tasks together and draw a cloud behind them (see
    * {@link gatherGroups}, `taskGroups.ts`).
@@ -159,8 +171,17 @@ export interface StreamTask {
   group?: string;
 }
 
+/** `plan_*: none` — the plan says «nothing» (no sprint, nobody, no estimate), whatever the tracker says. */
+export const PLAN_NONE = "none";
+/** The frontmatter fields of the sprint plan's drafts (`plan_*`). */
+export const PLAN_FIELDS = [
+  "plan_sprint",
+  "plan_estimate",
+  "plan_assignee",
+  "plan_status",
+] as const;
 /** `plan_sprint: none` — the task is planned into no sprint, whatever the tracker says. */
-export const PLAN_SPRINT_NONE = "none";
+export const PLAN_SPRINT_NONE = PLAN_NONE;
 
 /** A tracker's sprint as a task note keeps it. */
 export interface TaskSprint {
@@ -237,11 +258,27 @@ export function parseTaskFrontmatter(
     trackerSprint: parseTaskSprint(fm),
     planSprint: parsePlanSprint(fm.plan_sprint),
     planSprintPath: null,
+    planEstimate: parsePlanEstimate(fm.plan_estimate),
+    planAssignee: parsePlanSprint(fm.plan_assignee),
+    planAssigneePath: null,
+    planStatus:
+      fm.plan_status === undefined || fm.plan_status === null
+        ? undefined
+        : fm.plan_status === "cancelled" || isTaskStatus(fm.plan_status)
+          ? parseTaskStatus(fm.plan_status)
+          : undefined,
     group: asTrimmedString(fm.group),
   };
 }
 
-/** `plan_sprint` as a linkpath, or {@link PLAN_SPRINT_NONE}; `undefined` when absent. */
+/** `plan_estimate`: a number, `null` for {@link PLAN_NONE}; `undefined` when absent or unreadable. */
+function parsePlanEstimate(value: unknown): number | null | undefined {
+  if (typeof value === "string" && value.trim().toLowerCase() === PLAN_NONE) return null;
+  const number = asNumber(value);
+  return number !== undefined && number >= 0 ? number : undefined;
+}
+
+/** `plan_sprint` / `plan_assignee` as a linkpath, or {@link PLAN_NONE}; `undefined` when absent. */
 function parsePlanSprint(value: unknown): string | undefined {
   const text = asTrimmedString(value);
   if (text === undefined) return undefined;

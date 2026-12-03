@@ -82,6 +82,7 @@ import {
   TaskTrackerPort,
 } from "@/StreamTasksView";
 import { openSprintPlanTab, SPRINT_PLAN_VIEW_TYPE, SprintPlanView } from "@/SprintPlanView";
+import { settledPlanFields } from "@/sprintPlan";
 import type { ForecastBasisStore } from "@/BurndownChart";
 import { DEFAULT_FORECAST_BASIS, FORECAST_SPRINT_WINDOWS } from "@/burndown";
 import {
@@ -2129,8 +2130,9 @@ export default class AxoniteProjectsPlugin extends Plugin {
    * Every run reads the whole epic — cheap, since unchanged pull requests are not read
    * again — so pull requests added in Jira, which leave an issue's `updated` as it was,
    * are not missed. A stream's failure is kept in {@link trackerTasksState}; nothing is deleted.
+   * `onlyProject` (a project's folder) narrows the run to that project's streams.
    */
-  syncStreamTasks(notify = false, onlyStream?: string): Promise<void> {
+  syncStreamTasks(notify = false, onlyStream?: string, onlyProject?: string): Promise<void> {
     if (onlyStream !== undefined) {
       this.trackerTasksRunning.add(onlyStream);
       this.refreshViews();
@@ -2154,6 +2156,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
         this.trackerTasksState.set(stream.path, { at: new Date(), error: message });
       };
       for (const project of projects) {
+        if (onlyProject !== undefined && project.folder !== onlyProject) continue;
         const linked = project.streams.filter(
           (stream) =>
             stream.trackerParent !== undefined &&
@@ -2214,7 +2217,10 @@ export default class AxoniteProjectsPlugin extends Plugin {
         }
       }
       if (onlyStream !== undefined) this.trackerTasksRunning.delete(onlyStream);
-      const reviewErrors = await this.syncPullRequestReviews(projects, onlyStream);
+      const reviewErrors = await this.syncPullRequestReviews(
+        projects.filter((project) => onlyProject === undefined || project.folder === onlyProject),
+        onlyStream,
+      );
       for (const [streamPath, message] of reviewErrors) {
         // Shown by the tasks screen's sync button, like the tracker's own failure.
         const previous = this.trackerTasksState.get(streamPath);
@@ -2539,15 +2545,36 @@ export default class AxoniteProjectsPlugin extends Plugin {
           set.estimate = plan.estimate;
         }
       }
+      // The assignee is the tracker's: none there is none here; one no person stands
+      // for (not made) leaves the note's as it was.
+      const account = issue.assignee?.accountId;
+      const assignee = account === undefined ? null : (assignees.get(account) ?? undefined);
+      // The sprint plan's drafts the tracker has caught up with are spent.
+      if (existing) {
+        const estimate =
+          set.estimate !== undefined
+            ? (set.estimate as number)
+            : remove.includes("estimate")
+              ? null
+              : (existing.estimate ?? null);
+        remove.push(
+          ...settledPlanFields(
+            existing,
+            {
+              status: plan.status,
+              estimate,
+              assigneePath: assignee,
+              sprint: issue.sprint === undefined ? undefined : (issue.sprint ?? null),
+            },
+            project.teams.flatMap((team) => team.sprints),
+          ),
+        );
+      }
       let touched = false;
       if (Object.keys(set).length > 0 || remove.length > 0) {
         await this.repository.patchTask(path, set, remove);
         touched = true;
       }
-      // The assignee is the tracker's: none there is none here; one no person stands
-      // for (not made) leaves the note's as it was.
-      const account = issue.assignee?.accountId;
-      const assignee = account === undefined ? null : (assignees.get(account) ?? undefined);
       if (assignee !== undefined && assignee !== (existing?.assigneePath ?? null)) {
         if (assignee !== null || existing?.assignee !== undefined) {
           await this.repository.setTaskAssignee(path, assignee);

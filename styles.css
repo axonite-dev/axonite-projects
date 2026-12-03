@@ -5894,9 +5894,14 @@
   font-size: var(--font-ui-smaller);
 }
 
-.axonite-projects-plan-tag.is-diverged {
-  background: rgba(var(--color-orange-rgb), 0.15);
-  color: var(--color-orange);
+/* A tracked task whose plan differs from Jira — a change to make there. */
+.axonite-projects-plan-star {
+  flex: 0 0 auto;
+  color: var(--text-error);
+  font-weight: var(--font-bold);
+  font-size: 1.15em;
+  line-height: 1;
+  cursor: default;
 }
 
 .axonite-projects-plan-task-warn {
@@ -6041,10 +6046,89 @@
   height: 18px;
 }
 
-.axonite-projects-plan-graph-action {
+/* The header's pull from Jira: the Jira mark and the state. */
+.axonite-projects-plan-jira {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-1);
+  width: auto;
+}
+
+.axonite-projects-plan-jira .axonite-projects-integration-logo .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
+.axonite-projects-plan-jira-state {
+  display: inline-flex;
+}
+
+/* The changes the plan makes in Jira, under the team. */
+.axonite-projects-plan-change {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px var(--size-2-2);
+  border-radius: var(--radius-s);
+  font-size: var(--font-ui-small);
+}
+
+.axonite-projects-plan-change:hover {
+  background: var(--background-modifier-hover);
+}
+
+.axonite-projects-plan-change-top {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  min-width: 0;
+}
+
+.axonite-projects-plan-change-key {
+  flex: 0 0 auto;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.axonite-projects-plan-change-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.axonite-projects-plan-change-revert {
+  flex: 0 0 auto;
   padding: 0;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
+  visibility: hidden;
+}
+
+.axonite-projects-plan-change:hover .axonite-projects-plan-change-revert {
+  visibility: visible;
+}
+
+.axonite-projects-plan-change-line {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.axonite-projects-plan-change-field {
+  margin-right: var(--size-4-1);
+}
+
+.axonite-projects-plan-change-from {
+  text-decoration: line-through;
+}
+
+.axonite-projects-plan-change-to {
+  color: var(--text-normal);
 }
 
 /* --- MCP server settings (Задача 24) --- */
