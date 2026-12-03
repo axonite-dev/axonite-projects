@@ -1,4 +1,5 @@
-import { dayIndexOf, GanttRange, isWeekend } from "@/gantt";
+import { isDayOff, WorkCalendar } from "@/calendar";
+import { dayIndexOf, GanttRange } from "@/gantt";
 import { asIsoDate, asNumber, asShare, KindDef, RawFrontmatter } from "@/model";
 
 /**
@@ -230,17 +231,22 @@ export function absenceSegments(absences: readonly Absence[], range: GanttRange)
 }
 
 /**
- * The first day, from `today` on, that is neither a weekend nor covered by one of
- * `absences` — where a quick one-day absence of this person goes.
+ * The first day, from `today` on, that is neither off by the project's `calendar`
+ * (a weekend, a holiday) nor covered by one of `absences` — where a quick one-day
+ * absence of this person goes.
  */
-export function firstFreeWorkday(absences: readonly Absence[], today: number): number {
+export function firstFreeWorkday(
+  absences: readonly Absence[],
+  today: number,
+  calendar: WorkCalendar,
+): number {
   const taken = absences.flatMap((absence) =>
     absence.start === undefined || absence.end === undefined
       ? []
       : [{ start: dayIndexOf(absence.start), end: dayIndexOf(absence.end) }],
   );
   let day = today;
-  while (isWeekend(day) || taken.some((window) => window.start <= day && day <= window.end)) {
+  while (isDayOff(day, calendar) || taken.some((window) => window.start <= day && day <= window.end)) {
     day++;
   }
   return day;

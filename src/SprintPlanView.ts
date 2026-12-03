@@ -29,7 +29,8 @@ import {
   velocityHistory,
   velocityOf,
 } from "@/capacity";
-import { dayIndexOf, isoOfDayIndex, isWeekend, todayDayIndex } from "@/gantt";
+import { isDayOff } from "@/calendar";
+import { dayIndexOf, isoOfDayIndex, todayDayIndex } from "@/gantt";
 import { burndownSprints } from "@/burndown";
 import {
   resolveKindColor,
@@ -326,6 +327,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
         roster.participants,
         team.dutyLoad,
         dutyDaysByEmail(schedules, start, end),
+        project.calendar,
       );
       const history = velocityHistory(team.sprints, sprintEnded(sprint, today) ? today : start);
       const velocity = velocityOf(history);
@@ -1099,6 +1101,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     const absent = new Set(line.absent);
     const duty = new Set(line.duty);
     const capacity = loaded.capacity;
+    const calendar = loaded.project.calendar;
     for (let day = capacity?.start ?? 0; capacity && day <= capacity.end; day++) {
       const cell = days.createSpan({ cls: "axonite-projects-plan-day" });
       // A gap before every Monday but the first day: the weeks read apart.
@@ -1106,9 +1109,9 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
         cell.addClass("is-week-start");
       }
       let what = "работа";
-      if (isWeekend(day)) {
+      if (isDayOff(day, calendar)) {
         cell.addClass("is-weekend");
-        what = "выходной";
+        what = calendar.holidays.has(day) ? "праздник" : "выходной";
       } else if (absent.has(day)) {
         cell.addClass("is-absent");
         what = "отсутствие";

@@ -2405,6 +2405,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
         participants.get(sprint.path) ?? [],
         team.dutyLoad,
         duty,
+        project.calendar,
       );
       if (capacity) await this.repository.setSprintCapacityDays(sprint.path, capacity.days);
     }

@@ -64,11 +64,6 @@ export function weekdayShort(index: number): string {
   return WEEKDAY_SHORT[weekdayOf(index)];
 }
 
-/** Whether a day index falls on Saturday or Sunday. */
-export function isWeekend(index: number): boolean {
-  return weekdayOf(index) >= 5;
-}
-
 /** The Monday on or before a day index. */
 export function mondayOnOrBefore(index: number): number {
   return index - weekdayOf(index);

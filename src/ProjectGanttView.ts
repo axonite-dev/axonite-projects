@@ -45,7 +45,6 @@ import {
   rollupOverflow,
   shiftSubtree,
   isoOfDayIndex,
-  isWeekend,
   migrateCollapsedParents,
   monthSegments,
   moveSprintRow,
@@ -63,6 +62,7 @@ import {
   weekdayShort,
   weekSegments,
 } from "@/gantt";
+import { isDayOff, PLAIN_WEEK, toggleDayOff, WorkCalendar } from "@/calendar";
 import { DutyCacheEntry, dutyCacheKey, dutyRuns, DutyShift, DutySource } from "@/duty";
 import { IntegrationId, INTEGRATIONS } from "@/integrations";
 import { projectGanttIcon } from "@/ganttIcon";
@@ -462,6 +462,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   private absenceBarLabels: { bar: HTMLElement; label: BarLabel }[] = [];
   /** The project's stream types (Разработка, Тестирование, …) — the row menu's «Тип». */
   private streamTypes: KindDef[] = [];
+  /** The project's work calendar — its holidays and moved workdays (see `calendar.ts`). */
+  private calendar: WorkCalendar = PLAIN_WEEK;
   /** The hovered day's column and header mark (see {@link showHoverDay}). */
   private dayHover: DayHover = emptyDayHover();
   /**
@@ -1927,7 +1929,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
 
   /**
    * The decoration behind the rows, in one absolutely positioned layer spanning the
-   * timeline: weekend shading, a bold line per sprint boundary, a thin one per week and
+   * timeline: days-off shading (weekends and the project's holidays), a bold line per sprint boundary, a thin one per week and
    * month, a faint one per day (on the day scale) and — unless `withNow` is off — the
    * «now» line. One layer instead of per-row backgrounds keeps the rows plain.
    */
@@ -1947,9 +1949,9 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const dayWidth = GANTT_SCALE_DEFS[this.state.scale].dayWidth;
     const x = (day: number): string => `${(day - range.start) * dayWidth}px`;
 
-    // Weekends first, so the lines draw over them.
+    // Days off first, so the lines draw over them.
     for (let day = range.start; day < range.end; day++) {
-      if (!isWeekend(day)) continue;
+      if (!isDayOff(day, this.calendar)) continue;
       const shade = overlay.createDiv({ cls: "axonite-projects-gantt-weekend" });
       shade.style.left = x(day);
       shade.style.width = `${dayWidth}px`;
@@ -2092,9 +2094,51 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       // A faint weekday before the number, in the same line — the cell keeps its size.
       cell.prepend(createSpan({ cls: "axonite-projects-gantt-weekday", text: weekdayShort(day) }));
       this.dayHover.cells.set(day, cell);
-      if (isWeekend(day)) cell.addClass("is-weekend");
+      if (isDayOff(day, this.calendar)) cell.addClass("is-weekend");
     }
     this.dayHover.units = units;
+    // A day of the ruler — on any scale, the day under the pointer — is made a day off
+    // or a workday for the whole project from its context menu.
+    header.addEventListener("contextmenu", (event) => {
+      const day = this.dayHover.day;
+      if (day === null || !this.notePath) return;
+      event.preventDefault();
+      this.openDayMenu(day, event);
+    });
+  }
+
+  /**
+   * The context menu of a day in the header: flips it between a workday and a day off
+   * in the project's calendar (`holidays:` / `working_days:` of the project note) — for
+   * everyone, the Gantt's shading and the sprints' capacity alike.
+   */
+  private openDayMenu(day: number, event: MouseEvent): void {
+    const off = isDayOff(day, this.calendar);
+    const date = new Date(day * 86_400_000).toLocaleDateString("ru-RU", {
+      weekday: "short",
+      day: "numeric",
+      month: "long",
+      timeZone: "UTC",
+    });
+    const menu = new Menu();
+    menu.addItem((item) => item.setTitle(date).setIcon("calendar").setDisabled(true));
+    menu.addItem((item) =>
+      item
+        .setTitle(off ? "Сделать рабочим днём" : "Сделать нерабочим днём")
+        .setIcon(off ? "briefcase" : "party-popper")
+        .onClick(async () => {
+          try {
+            await this.repository.setProjectCalendar(
+              this.notePath,
+              toggleDayOff(this.calendar, day),
+            );
+          } catch (error) {
+            console.error("Axonite Projects: не удалось изменить календарь проекта", error);
+            new Notice("Не удалось изменить календарь проекта.");
+          }
+        }),
+    );
+    menu.showAtMouseEvent(event);
   }
 
   /**
@@ -2888,7 +2932,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   private async addQuickAbsence(person: Person): Promise<void> {
     const project = this.currentProject;
     if (!project) return;
-    const day = isoOfDayIndex(firstFreeWorkday(person.absences, todayDayIndex()));
+    const day = isoOfDayIndex(firstFreeWorkday(person.absences, todayDayIndex(), project.calendar));
     try {
       await this.repository.createAbsence(project, person, {
         kind: project.absenceKinds[0]?.key ?? null,
@@ -5070,6 +5114,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       this.persons = [];
       this.absenceKinds = [];
       this.streamTypes = [];
+      this.calendar = PLAIN_WEEK;
       return null;
     }
     this.notePath = project.path;
@@ -5080,6 +5125,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.persons = project.persons;
     this.absenceKinds = project.absenceKinds;
     this.streamTypes = project.streamTypes;
+    this.calendar = project.calendar;
     return project.streams.map((stream) =>
       streamToRow(stream, project.kinds, project.persons, project.streamTypes),
     );

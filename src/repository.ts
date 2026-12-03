@@ -93,6 +93,7 @@ import {
 } from "@/tasks";
 import { readDescription, writeDescription } from "@/trackerTasks";
 import { todayDayIndex } from "@/gantt";
+import { serializeDays, WorkCalendar } from "@/calendar";
 import { parseSubstreamMirror, substreamEntryKey, substreamMirrorText } from "@/substreamLog";
 import { BackfillSprint, sprintRunning, teamParticipants } from "@/capacity";
 import type { JiraPeriodPlan } from "@/jiraPeriods";
@@ -316,6 +317,23 @@ export class ProjectsRepository {
         label: type.label,
         ...(type.icon ? { icon: type.icon } : {}),
       }));
+    });
+  }
+
+  /**
+   * Writes a project note's work calendar — `holidays:` and `working_days:`, each
+   * removed when empty.
+   */
+  async setProjectCalendar(path: string, calendar: WorkCalendar): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return;
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      const holidays = serializeDays(calendar.holidays);
+      const workingDays = serializeDays(calendar.workingDays);
+      if (holidays.length > 0) fm.holidays = holidays;
+      else delete fm.holidays;
+      if (workingDays.length > 0) fm.working_days = workingDays;
+      else delete fm.working_days;
     });
   }
 

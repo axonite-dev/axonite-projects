@@ -1,3 +1,4 @@
+import { PLAIN_WEEK } from "@/calendar";
 import {
   ItemView,
   Menu,
@@ -631,6 +632,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
             this.app.workspace.requestSaveLayout();
           },
         },
+        this.project?.calendar ?? PLAIN_WEEK,
       );
       return;
     }

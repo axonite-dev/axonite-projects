@@ -1,4 +1,5 @@
-import { dayIndexOf, isWeekend, isoOfDayIndex } from "@/gantt";
+import { isDayOff, PLAIN_WEEK, WorkCalendar } from "@/calendar";
+import { dayIndexOf, isoOfDayIndex } from "@/gantt";
 import { DutyShift, dutyRuns, localNoonOfDay } from "@/duty";
 import type { Person } from "@/persons";
 import type { SprintParticipant } from "@/sprintRoster";
@@ -24,10 +25,13 @@ export const MIN_VELOCITY_HISTORY = 3;
 /** How many ended sprints back the capacity snapshot is written into (see `snapshotDue`). */
 export const CAPACITY_SNAPSHOT_DEPTH = 8;
 
-/** The workdays (Monday to Friday) of `[start, end]`, inclusive, as day indices. */
-export function workdaysOf(start: number, end: number): number[] {
+/**
+ * The workdays of `[start, end]`, inclusive, as day indices: Monday to Friday, less the
+ * project's holidays, plus its moved workdays (see `calendar.ts`).
+ */
+export function workdaysOf(start: number, end: number, calendar: WorkCalendar = PLAIN_WEEK): number[] {
   const days: number[] = [];
-  for (let day = start; day <= end; day++) if (!isWeekend(day)) days.push(day);
+  for (let day = start; day <= end; day++) if (!isDayOff(day, calendar)) days.push(day);
   return days;
 }
 
@@ -121,11 +125,12 @@ export function sprintCapacity(
   participants: readonly SprintParticipant[],
   dutyLoad: number,
   dutyDays: ReadonlyMap<string, ReadonlySet<number>>,
+  calendar: WorkCalendar,
 ): SprintCapacity | null {
   if (!sprint.start || !sprint.end) return null;
   const start = dayIndexOf(sprint.start);
   const end = dayIndexOf(sprint.end);
-  const workdayList = workdaysOf(start, end);
+  const workdayList = workdaysOf(start, end, calendar);
   const workdays = new Set(workdayList);
   const persons = participants.map(({ person, share, points, guest, comment }): PersonCapacity => {
     const absent = absentWorkdays(person, workdays);

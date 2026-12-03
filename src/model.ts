@@ -5,6 +5,7 @@ import {
   StreamPriority,
   StreamStatus,
 } from "@/settings";
+import { parseWorkCalendar, WorkCalendar } from "@/calendar";
 import type { Team } from "@/teams";
 import type { Person } from "@/persons";
 import type { PeriodTrack } from "@/periods";
@@ -66,6 +67,11 @@ export interface ProjectFrontmatter {
    * {@link DEFAULT_STREAM_TYPES}; an empty list there means none.
    */
   streamTypes: KindDef[];
+  /**
+   * The project's work calendar — everyone's holidays (`holidays:`) and moved
+   * workdays (`working_days:`) on top of the Monday-to-Friday week, see `calendar.ts`.
+   */
+  calendar: WorkCalendar;
 }
 
 /** Frontmatter of a stream note (see `docs/stream-format.md`). */
@@ -443,6 +449,7 @@ export function parseProjectFrontmatter(
     kinds: parseProjectKinds(fm.kinds),
     absenceKinds: parseProjectKinds(fm.absence_kinds),
     streamTypes: parseStreamTypes(fm.stream_types),
+    calendar: parseWorkCalendar(fm.holidays, fm.working_days),
   };
 }
 

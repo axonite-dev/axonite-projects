@@ -5,6 +5,7 @@
  */
 
 import { setIcon, setTooltip } from "obsidian";
+import { isDayOff, WorkCalendar } from "@/calendar";
 import type { Stream } from "@/model";
 import { formatEstimate, StreamTask } from "@/tasks";
 import {
@@ -174,6 +175,7 @@ export function renderBurndown(
   sprints: readonly BurndownSprintInput[],
   basisStore: ForecastBasisStore,
   ruler: BurndownRuler,
+  calendar: WorkCalendar,
 ): () => void {
   const basis = basisStore.get();
   let rulerValue = ruler.value;
@@ -274,7 +276,7 @@ export function renderBurndown(
 
   let width = 0;
   let height = 0;
-  const redraw = (): void => draw(chart, data, width, height, (value) => setRuler(value));
+  const redraw = (): void => draw(chart, data, width, height, (value) => setRuler(value), calendar);
   const observer = new ResizeObserver(() => {
     const w = chart.clientWidth;
     const h = chart.clientHeight;
@@ -428,6 +430,7 @@ function draw(
   width: number,
   height: number,
   onPickSprint: (points: number) => void,
+  calendar: WorkCalendar,
 ): void {
   chart.empty();
   if (width < 120 || height < 80) return;
@@ -442,12 +445,11 @@ function draw(
 
   const root = svg(chart, "svg", { width, height }, "axonite-projects-burndown-svg");
 
-  // Weekends, faintly.
+  // Days off (weekends, the project's holidays), faintly.
   const dayW = plotW / data.days;
   if (dayW >= 2) {
     for (let i = 0; i < data.days; i++) {
-      const wd = weekday(data.start + i);
-      if (wd !== 0 && wd !== 6) continue;
+      if (!isDayOff(data.start + i, calendar)) continue;
       svg(root, "rect", { x: x(i), y: PAD.top, width: dayW, height: plotH }, "is-weekend");
     }
   }
