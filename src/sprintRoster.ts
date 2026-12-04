@@ -24,6 +24,8 @@ import type { Person } from "@/persons";
  * `0.5`, `0,5` or blank (the person's `capacity`); the optional «SP» column is what the
  * person takes in this sprint, overriding their norm (blank — the norm, see
  * `personPoints`); a row that cannot be read is reported and written back untouched.
+ * The «Закрыто» / «Дней» columns — what the person closed in the sprint and their free
+ * days — are written by the velocity sync once the sprint is over (`personStats.ts`).
  */
 
 export const ROSTER_HEADING = "Участники";
@@ -37,6 +39,8 @@ const COLUMN_NAMES: Record<RosterColumn, readonly string[]> = {
   points: ["sp", "story points", "points", "очки"],
   role: ["роль", "role"],
   comment: ["комментарий", "comment", "заметка", "note"],
+  closed: ["закрыто", "closed"],
+  days: ["дней", "дни", "days"],
 };
 /** How a column the plugin adds is titled. */
 const COLUMN_TITLES: Record<RosterColumn, string> = {
@@ -45,12 +49,22 @@ const COLUMN_TITLES: Record<RosterColumn, string> = {
   points: "SP",
   role: "Роль",
   comment: "Комментарий",
+  closed: "Закрыто",
+  days: "Дней",
 };
-const COLUMN_ORDER: readonly RosterColumn[] = ["person", "share", "points", "role", "comment"];
+const COLUMN_ORDER: readonly RosterColumn[] = [
+  "person",
+  "share",
+  "points",
+  "role",
+  "comment",
+  "closed",
+  "days",
+];
 /** The columns a new table starts with; «SP» is added by the first override. */
 const NEW_TABLE_COLUMNS: readonly RosterColumn[] = ["person", "share", "role", "comment"];
 
-export type RosterColumn = "person" | "share" | "points" | "role" | "comment";
+export type RosterColumn = "person" | "share" | "points" | "role" | "comment" | "closed" | "days";
 
 /** One line of the table under the header. */
 export interface RosterRow {
@@ -75,6 +89,10 @@ export interface RosterEntry {
   points?: number;
   guest: boolean;
   comment?: string;
+  /** The SP the person closed in the sprint — written by the sync once it is over. */
+  closed?: number;
+  /** The person's free days in the sprint (absences and duty taken out, times the share). */
+  days?: number;
 }
 
 /** The roster table of a sprint note. */
@@ -210,6 +228,11 @@ function readEntry(
   }
   const role = at("role").toLowerCase();
   const comment = at("comment");
+  // Written by the sync, not by hand: an unreadable one is only left out.
+  const amount = (column: RosterColumn): number | undefined => {
+    const value = asNumber(at(column).replace(",", "."));
+    return value !== undefined && value >= 0 ? value : undefined;
+  };
   return {
     entry: {
       ...person,
@@ -217,6 +240,8 @@ function readEntry(
       points,
       guest: role === GUEST_ROLE || role === "guest",
       comment: comment.length > 0 ? comment : undefined,
+      closed: amount("closed"),
+      days: amount("days"),
     },
   };
 }
@@ -333,6 +358,28 @@ export function setRosterPoints(table: RosterTable, row: RosterRow, points: numb
   row.problem = problem;
 }
 
+/** A number as a cell shows it: at most one decimal, a decimal comma. */
+function amountCell(value: number): string {
+  return String(Math.round(value * 10) / 10).replace(".", ",");
+}
+
+/**
+ * Sets what a row's person closed in the sprint and their free days in it — the
+ * statistics the sync writes once the sprint is over (see `personStats.ts`).
+ */
+export function setRosterStats(
+  table: RosterTable,
+  row: RosterRow,
+  closed: number,
+  days: number,
+): void {
+  row.cells[ensureColumn(table, "closed")] = amountCell(closed);
+  row.cells[ensureColumn(table, "days")] = amountCell(days);
+  const { entry, problem } = readEntry(row.cells, table.columns);
+  row.entry = entry;
+  row.problem = problem;
+}
+
 /** Takes a row out of the table. */
 export function removeRosterRow(table: RosterTable, row: RosterRow): void {
   table.rows = table.rows.filter((candidate) => candidate !== row);
@@ -394,6 +441,10 @@ export interface SprintParticipant {
   /** Not a member of the team. */
   guest: boolean;
   comment?: string;
+  /** What the person closed in the sprint, once the sync has written it. */
+  closed?: number;
+  /** Their free days in the sprint, written with `closed`. */
+  days?: number;
 }
 
 /** What the roster resolves to among the project's persons. */
@@ -440,6 +491,8 @@ export function resolveRoster(
       points: entry.points,
       guest: entry.guest,
       comment: entry.comment,
+      closed: entry.closed,
+      days: entry.days,
     });
   }
   return { participants, problems };

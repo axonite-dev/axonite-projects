@@ -120,11 +120,26 @@ export interface VelocitySprint {
   done?: number;
 }
 
+/** An issue that has been in some of a board's sprints, as the per-person statistics read it. */
+export interface SprintIssue {
+  id: string;
+  key: string;
+  assignee?: TrackerUser;
+  /** Story points, when it has them. */
+  estimate?: number;
+  /** When it was resolved (epoch ms) — only while its status is a «done» one. */
+  resolved?: number;
+  /** The sprints it has been in, each with the time it was closed (epoch ms) once it was. */
+  sprints: { id: string; completed?: number }[];
+}
+
 /** The `velocity` capability: a tracker's boards and their closed sprints. */
 export interface VelocityProvider {
   listBoards(auth: IntegrationAuth): Promise<VelocityBoard[]>;
   /** The board's closed sprints; points for at least the last `recent` of them where Jira has any. */
   fetchVelocity(board: string, auth: IntegrationAuth, recent?: number): Promise<VelocitySprint[]>;
+  /** Every issue (sub-tasks left out) that has been in any of the sprints `sprintIds`. */
+  fetchSprintIssues(auth: IntegrationAuth, sprintIds: readonly string[]): Promise<SprintIssue[]>;
 }
 
 /** A sprint of a board in any state, as a period track of the «Спринты» type takes it. */

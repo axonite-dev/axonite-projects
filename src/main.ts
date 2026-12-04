@@ -82,6 +82,7 @@ import {
   TaskTrackerPort,
 } from "@/StreamTasksView";
 import { openSprintPlanTab, SPRINT_PLAN_VIEW_TYPE, SprintPlanView } from "@/SprintPlanView";
+import { TEAM_STATS_VIEW_TYPE, TeamStatsView } from "@/TeamStatsView";
 import { settledPlanFields } from "@/sprintPlan";
 import type { ForecastBasisStore } from "@/BurndownChart";
 import { DEFAULT_FORECAST_BASIS, FORECAST_SPRINT_WINDOWS } from "@/burndown";
@@ -169,8 +170,12 @@ import {
   CAPACITY_SNAPSHOT_DEPTH,
   matchVelocitySprints,
   snapshotDue,
+  snapshotWindow,
   sprintCapacity,
+  teamMembers,
+  teamParticipants,
 } from "@/capacity";
+import { closedBySprint } from "@/personStats";
 import type { SprintParticipant } from "@/sprintRoster";
 import { SprintCapacityModal } from "@/SprintCapacityModal";
 import { OAuthTokens, parseTokens, refreshTokens, signInWithBrowser, tokensExpired } from "@/oauth";
@@ -790,6 +795,9 @@ export default class AxoniteProjectsPlugin extends Plugin {
       SPRINT_PLAN_VIEW_TYPE,
       (leaf) => new SprintPlanView(leaf, this, registerHost),
     );
+    // Статистика команды по людям — центральная вкладка, по одной на команду; вход из
+    // попапа капасити.
+    this.registerView(TEAM_STATS_VIEW_TYPE, (leaf) => new TeamStatsView(leaf, this, registerHost));
     this.addCommand({
       id: "open-sprint-plan",
       name: "Спланировать спринт",
@@ -2713,6 +2721,13 @@ export default class AxoniteProjectsPlugin extends Plugin {
           } catch (error) {
             errors.push(error instanceof Error ? error.message : String(error));
           }
+          if (team.jiraBoard) {
+            try {
+              await this.snapshotPersonStats(project, { ...team, sprints }, today);
+            } catch (error) {
+              errors.push(error instanceof Error ? error.message : String(error));
+            }
+          }
           if (!team.jiraBoard && onlyTeam === undefined && errors.length === 0) continue;
           synced++;
           const error = errors.length > 0 ? errors.join("; ") : undefined;
@@ -2775,9 +2790,32 @@ export default class AxoniteProjectsPlugin extends Plugin {
       participants.set(sprint.path, roster.participants);
     }
     if (due.length === 0) return;
-    const days = due.flatMap((sprint) =>
+    const duty = await this.dutyDaysOver(project, due);
+    for (const sprint of due) {
+      const capacity = sprintCapacity(
+        sprint,
+        participants.get(sprint.path) ?? [],
+        team.dutyLoad,
+        duty,
+        project.calendar,
+      );
+      if (capacity) await this.repository.setSprintCapacityDays(sprint.path, capacity.days);
+    }
+  }
+
+  /**
+   * The on-call days of every person over the days of `sprints`, by email — from the
+   * project's duty schedules, fetched anew for that window, since the duty cache keeps
+   * only the recent past.
+   */
+  private async dutyDaysOver(
+    project: Project,
+    sprints: readonly Sprint[],
+  ): Promise<Map<string, Set<number>>> {
+    const days = sprints.flatMap((sprint) =>
       sprint.start && sprint.end ? [dayIndexOf(sprint.start), dayIndexOf(sprint.end)] : [],
     );
+    if (days.length === 0) return new Map();
     const first = Math.min(...days);
     const last = Math.max(...days);
     const { from, to } = dayWindow(first, last);
@@ -2793,16 +2831,69 @@ export default class AxoniteProjectsPlugin extends Plugin {
       }
       schedules.push(await def.duties.fetchShifts(track.schedule, from, to, auth));
     }
-    const duty = dutyDaysByEmail(schedules, first, last);
+    return dutyDaysByEmail(schedules, first, last);
+  }
+
+  /**
+   * Writes into the roster of the team's recent ended sprints (`snapshotWindow`) that do
+   * not have it yet what each person closed there and their free days — the history of
+   * the team statistics tab. The sprints' issues come from Jira in one search and are
+   * credited by `closedBySprint`; an assignee is found by `jira_account` (or becomes a
+   * person, as in the tasks' pull); one who closed points without being in the roster
+   * gets a row of their own (a guest unless in the team). The free days are the
+   * capacity's (`sprintCapacity`) with the duty fetched anew for the window.
+   */
+  private async snapshotPersonStats(project: Project, team: Team, today: number): Promise<void> {
+    const due: Sprint[] = [];
+    for (const sprint of snapshotWindow(team.sprints, today)) {
+      if (!sprint.jiraSprint) continue;
+      const table = await this.repository.readSprintRoster(sprint.path);
+      if (table?.columns.closed === undefined) due.push(sprint);
+    }
+    if (due.length === 0) return;
+    const def = INTEGRATIONS.jira;
+    const auth = this.integrationAuth("jira");
+    if (!auth || !def.velocity) throw new Error(this.integrationMissing("jira"));
+    const ids = due.map((sprint) => sprint.jiraSprint as string);
+    const issues = await def.velocity.fetchSprintIssues(auth, ids);
+    const closed = closedBySprint(issues, new Set(ids));
+    // Only the team's members are counted — by `jira_account`, else by name; nobody is made.
+    const memberList = teamMembers(team, project.persons);
+    const accounts = new Map<string, string>();
+    for (const byUser of closed.values()) {
+      for (const [account, { user }] of byUser) {
+        const member =
+          memberList.find((person) => person.jiraAccount === account) ??
+          memberList.find(
+            (person) => !person.jiraAccount && sameName(person.title, user.displayName),
+          );
+        if (member) accounts.set(account, member.path);
+      }
+    }
+    const duty = await this.dutyDaysOver(project, due);
+    const seed = teamParticipants(team, project.persons);
     for (const sprint of due) {
-      const capacity = sprintCapacity(
-        sprint,
-        participants.get(sprint.path) ?? [],
-        team.dutyLoad,
-        duty,
-        project.calendar,
-      );
-      if (capacity) await this.repository.setSprintCapacityDays(sprint.path, capacity.days);
+      const points = new Map<string, number>();
+      for (const [account, { points: sum }] of closed.get(sprint.jiraSprint as string) ?? []) {
+        const path = accounts.get(account);
+        if (path) points.set(path, (points.get(path) ?? 0) + sum);
+      }
+      const roster = await this.repository.sprintParticipants(project, team, sprint);
+      const participants = [...roster.participants];
+      // A member who closed points outside the roster gets a row; a non-member does not.
+      for (const path of points.keys()) {
+        const person = memberList.find((member) => member.path === path);
+        if (!person) continue;
+        if (participants.some((line) => line.person.path === path)) continue;
+        participants.push({ person, share: person.capacity, guest: false });
+      }
+      const capacity = sprintCapacity(sprint, participants, team.dutyLoad, duty, project.calendar);
+      const lines = participants.map((participant, index) => ({
+        participant,
+        closed: points.get(participant.person.path) ?? 0,
+        days: capacity?.persons[index]?.days ?? 0,
+      }));
+      await this.repository.setSprintPersonStats(sprint.path, seed, lines);
     }
   }
 

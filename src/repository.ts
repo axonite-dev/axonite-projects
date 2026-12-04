@@ -107,6 +107,7 @@ import {
   resolveRoster,
   RosterTable,
   setRosterPoints,
+  setRosterStats,
   SprintParticipant,
   writeRoster,
 } from "@/sprintRoster";
@@ -544,6 +545,33 @@ export class ProjectsRepository {
     await this.updateSprintRoster(sprintPath, seed, (table) => {
       const row = findRosterRow(table, person, resolve);
       if (row) setRosterPoints(table, row, points);
+    });
+  }
+
+  /**
+   * Writes what each of `lines` closed in the sprint at `sprintPath` and their free days
+   * into its roster's «Закрыто» / «Дней» columns: a person not in the roster yet (one who
+   * closed points without being in it) gets a row of their own. While the note has no
+   * table, `seed` (the team's members) makes it first.
+   */
+  async setSprintPersonStats(
+    sprintPath: string,
+    seed: readonly SprintParticipant[],
+    lines: readonly { participant: SprintParticipant; closed: number; days: number }[],
+  ): Promise<void> {
+    const resolve = this.linkResolver(sprintPath);
+    await this.updateSprintRoster(sprintPath, seed, (table, linkTo) => {
+      for (const { participant, closed, days } of lines) {
+        let row = findRosterRow(table, participant.person, resolve);
+        if (!row) {
+          const link = linkTo(participant.person.path);
+          if (!link) continue;
+          const { share, guest } = participant;
+          addRosterRow(table, { link, share, guest });
+          row = table.rows[table.rows.length - 1];
+        }
+        setRosterStats(table, row, closed, days);
+      }
     });
   }
 

@@ -2,6 +2,7 @@ import { htmlToMarkdown } from "obsidian";
 import { asArray, asObject, asText, getJson, mapLimit, postJson } from "@/apiJson";
 import type {
   BoardSprint,
+  SprintIssue,
   IntegrationAuth,
   SprintsProvider,
   TasksProvider,
@@ -251,7 +252,78 @@ export const jiraVelocity: VelocityProvider = {
     }
     return result;
   },
+
+  /**
+   * The issues that have been in any of `sprintIds` (`GET /rest/api/3/search/jql`,
+   * `sprint in (…)`, sub-tasks left out, every page): the assignee, the story points,
+   * the resolution time of a done one and every sprint of its «Sprint» field with the
+   * time it was closed — what tells in which sprint the issue was closed.
+   */
+  async fetchSprintIssues(
+    auth: IntegrationAuth,
+    sprintIds: readonly string[],
+  ): Promise<SprintIssue[]> {
+    const ids = sprintIds.filter((id) => /^\d+$/.test(id));
+    if (ids.length === 0) return [];
+    const base = siteBase(auth);
+    const known = await siteFields(auth);
+    if (!known.sprint) throw new Error("Jira: на сайте нет поля «Sprint»");
+    const sprintField = known.sprint;
+    const fields = ["assignee", "status", "resolutiondate", ...known.points, sprintField].join(",");
+    const jql = `sprint in (${ids.join(",")}) AND issuetype not in subTaskIssueTypes() ORDER BY key`;
+    const result: SprintIssue[] = [];
+    let token: string | undefined;
+    for (let page = 0; page < 50; page++) {
+      const url =
+        `${base}/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}` +
+        `&fields=${encodeURIComponent(fields)}&maxResults=${ISSUE_PAGE}` +
+        (token ? `&nextPageToken=${encodeURIComponent(token)}` : "");
+      const body = asObject(await getJson("Jira", url, headers(auth)));
+      for (const raw of asArray(body?.issues)) {
+        const issue = sprintIssueOf(raw, known.points, sprintField);
+        if (issue) result.push(issue);
+      }
+      token = asText(body?.nextPageToken);
+      if (!token || body?.isLast === true) break;
+    }
+    return result;
+  },
 };
+
+/** A search hit as a {@link SprintIssue}; `null` without an id or a key. */
+function sprintIssueOf(
+  raw: unknown,
+  pointFields: readonly string[],
+  sprintField: string,
+): SprintIssue | null {
+  const item = asObject(raw);
+  const fields = asObject(item?.fields);
+  const id = asText(item?.id);
+  const key = asText(item?.key);
+  if (!id || !key) return null;
+  let points: number | undefined;
+  for (const field of pointFields) {
+    const value = fields?.[field];
+    if (typeof value === "number" && Number.isFinite(value)) {
+      points = value;
+      break;
+    }
+  }
+  const done = statusCategoryOf(asObject(fields?.status)?.statusCategory) === "done";
+  const sprints = asArray(fields?.[sprintField]).flatMap((value) => {
+    const sprint = asObject(value);
+    const sprintId = asText(sprint?.id);
+    return sprintId ? [{ id: sprintId, completed: timeOf(sprint?.completeDate) }] : [];
+  });
+  return {
+    id,
+    key,
+    assignee: userOf(fields?.assignee) ?? undefined,
+    estimate: points,
+    resolved: done ? timeOf(fields?.resolutiondate) : undefined,
+    sprints,
+  };
+}
 
 // --- Tasks: the issues of an epic ---------------------------------------------------
 

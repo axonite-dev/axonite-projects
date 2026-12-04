@@ -5877,13 +5877,6 @@
   color: var(--text-muted);
 }
 
-.axonite-projects-plan-number {
-  width: 4.5em;
-  height: 22px;
-  padding: 0 var(--size-2-1);
-  font-size: var(--font-ui-small);
-}
-
 .axonite-projects-plan-tag {
   flex: 0 0 auto;
   white-space: nowrap;
@@ -5912,6 +5905,222 @@
 
 .axonite-projects-capacity-plan {
   margin-left: auto;
+}
+
+/* ---------- Статистика команды по людям (TeamStatsView) ---------- */
+
+.axonite-projects-team-stats {
+  padding: var(--size-4-4) var(--size-4-6);
+}
+
+.axonite-projects-team-stats-header {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  margin-bottom: var(--size-4-3);
+}
+
+.axonite-projects-team-stats-header h2 {
+  margin: 0;
+  font-size: var(--h3-size);
+}
+
+.axonite-projects-team-stats-header .clickable-icon.is-loading svg {
+  animation: axonite-projects-team-stats-spin 1s linear infinite;
+}
+
+.axonite-projects-team-stats-header .clickable-icon.mod-warning {
+  color: var(--text-warning);
+}
+
+@keyframes axonite-projects-team-stats-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* The table follows Obsidian's own Markdown tables (`--table-*`), roomier, with zebra rows. */
+.axonite-projects-team-stats-table {
+  border-collapse: collapse;
+  font-size: var(--table-text-size, var(--font-ui-small));
+  font-variant-numeric: tabular-nums;
+  color: var(--table-text-color, var(--text-normal));
+}
+
+.axonite-projects-team-stats-table th,
+.axonite-projects-team-stats-table td {
+  padding: var(--size-4-2) var(--size-4-4);
+  border: var(--table-border-width, 1px) solid var(--table-border-color);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.axonite-projects-team-stats-table th.axonite-projects-team-stats-name,
+.axonite-projects-team-stats-table td:first-child {
+  min-width: 12em;
+  text-align: left;
+}
+
+.axonite-projects-team-stats-table th {
+  background-color: var(--table-header-background);
+  color: var(--table-header-color, var(--text-muted));
+  font-weight: var(--table-header-weight, var(--font-semibold));
+}
+
+.axonite-projects-team-stats-table tbody tr:nth-child(even) {
+  background-color: var(--background-secondary);
+}
+
+.axonite-projects-team-stats-table tbody tr:hover {
+  background-color: var(--table-row-background-hover, var(--background-modifier-hover));
+}
+
+.axonite-projects-team-stats-table td.is-muted {
+  color: var(--text-faint);
+}
+
+.axonite-projects-team-stats-table tfoot td {
+  background-color: var(--table-header-background);
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-team-stats-table th.axonite-projects-team-stats-name {
+  vertical-align: bottom;
+}
+
+.axonite-projects-team-stats-table th.axonite-projects-team-stats-group {
+  text-align: center;
+}
+
+/* The lower floor: the sprints' numbers, and the units in small grey type. */
+.axonite-projects-team-stats-table tr.axonite-projects-team-stats-under th {
+  font-weight: var(--font-normal);
+}
+
+.axonite-projects-team-stats-table th.axonite-projects-team-stats-unit {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.axonite-projects-team-stats-table th.axonite-projects-team-stats-sprint {
+  cursor: pointer;
+}
+
+.axonite-projects-team-stats-table th.axonite-projects-team-stats-sprint:hover {
+  color: var(--text-normal);
+}
+
+.axonite-projects-team-stats-table th.is-excluded {
+  text-decoration: line-through;
+}
+
+/* The summary columns stand apart from the sprints'. */
+.axonite-projects-team-stats-table .axonite-projects-team-stats-split {
+  border-left-width: 2px;
+}
+
+.axonite-projects-team-stats-offer {
+  color: var(--text-accent);
+  cursor: pointer;
+}
+
+.axonite-projects-team-stats-offer:hover {
+  text-decoration: underline;
+}
+
+.axonite-projects-team-stats-table .axonite-projects-team-stats-norm {
+  text-align: center;
+}
+
+.axonite-projects-team-stats-table td.axonite-projects-team-stats-share {
+  color: var(--text-muted);
+}
+
+.axonite-projects-team-stats-norm-box {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: baseline;
+}
+
+.axonite-projects-team-stats-norm-box > :first-child {
+  justify-self: end;
+}
+
+.axonite-projects-team-stats-norm-box > :last-child {
+  justify-self: start;
+}
+
+/* The current norm is edited in place: dotted-underlined, as the capacity popup's editable numbers. */
+.axonite-projects-team-stats-norm-value {
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-decoration-color: var(--text-faint);
+  text-underline-offset: 3px;
+}
+
+.axonite-projects-team-stats-norm-value:hover {
+  color: var(--text-accent);
+}
+
+.axonite-projects-team-stats-norm-value.is-editing {
+  text-decoration: none;
+  cursor: text;
+}
+
+/* A number edited in place (`editNumberInPlace` in src/inlineNumber.ts): the field takes
+   the room of the text it replaces — no border or padding, the font and line height
+   inherited, the frame a shadow — so the row keeps its height. */
+.axonite-projects-inline-number {
+  display: inline-flex;
+  padding: 0 3px;
+  margin: 0 -3px;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px var(--interactive-accent);
+}
+
+/* In place of a hidden button (a chip): as big as the button, the digits at its right. */
+.axonite-projects-inline-number.is-beside {
+  box-sizing: border-box;
+  margin: 0;
+  align-items: center;
+  justify-content: flex-end;
+  flex: none;
+}
+
+.axonite-projects-inline-number input[type="text"] {
+  flex: none;
+  box-sizing: content-box;
+  min-width: 1ch;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: right;
+}
+
+.axonite-projects-inline-number input[type="text"]:focus,
+.axonite-projects-inline-number input[type="text"]:hover {
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+.axonite-projects-team-stats-arrow {
+  margin: 0 var(--size-4-2);
+  color: var(--text-faint);
+}
+
+.axonite-projects-team-stats-offer.is-muted,
+.axonite-projects-team-stats-offer.is-current {
+  color: var(--text-faint);
+  cursor: default;
+  text-decoration: none;
 }
 
 /* ---------- Граф задач стрима (TaskGraph) ---------- */
@@ -6039,11 +6248,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.axonite-projects-graph-cell .axonite-projects-plan-number {
-  width: 3.5em;
-  height: 18px;
 }
 
 /* The header's pull from Jira: the Jira mark and the state. */

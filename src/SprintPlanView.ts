@@ -1,7 +1,6 @@
 import {
   ItemView,
   Menu,
-  Notice,
   setIcon,
   setTooltip,
   TFile,
@@ -79,6 +78,7 @@ import { drawTaskGraph, taskGraphMarks } from "@/TaskGraph";
 import { GROUPED_ROW_GAP } from "@/taskGroups";
 import type { TaskCardOptions } from "@/TaskCard";
 import { tintMenuIcon } from "@/menuIcons";
+import { editNumberInPlace } from "@/inlineNumber";
 import { BoardGroup, BoardLane, layoutSprintBoard } from "@/sprintBoard";
 
 /** View type of the sprint plan screen — also the `data-type` its leaf carries. */
@@ -182,14 +182,6 @@ function shortDate(iso: string): string {
 /** A day index as «пн 15.01». */
 function dayLabel(day: number): string {
   return `${WEEKDAYS[new Date(day * 86_400_000).getUTCDay()]} ${shortDate(isoOfDayIndex(day))}`;
-}
-
-/** A number typed into a field: blank → `null`, else a non-negative number, else `undefined`. */
-function parseAmount(text: string): number | null | undefined {
-  const value = text.trim().replace(",", ".");
-  if (value === "") return null;
-  const number = Number(value);
-  return Number.isFinite(number) && number >= 0 ? number : undefined;
 }
 
 /**
@@ -1113,13 +1105,8 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
         menu.showAtMouseEvent(event);
       },
       onEstimate: (chip) =>
-        this.editNumber(
-          chip,
-          task.estimate !== undefined ? formatEstimate(task.estimate) : "",
-          "SP",
-          async (value) => {
-            if (value !== (task.estimate ?? null)) await this.writeEstimate(task.path, value);
-          },
+        this.editNumber(chip, task.estimate, "SP", (value) =>
+          this.writeEstimate(task.path, value),
         ),
       onAssignee: (event) => {
         const menu = new Menu();
@@ -1311,7 +1298,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       event.stopPropagation();
       this.editNumber(
         can,
-        person.source === "sprint" && person.points !== undefined ? sp(person.points) : "",
+        person.source === "sprint" ? person.points : undefined,
         person.normPoints !== undefined
           ? sp(Math.round(person.normPoints * 10) / 10)
           : person.points !== undefined
@@ -1380,7 +1367,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
             () =>
               this.editNumber(
                 can,
-                norm !== undefined ? sp(norm) : "",
+                norm,
                 ((suggested) => (suggested !== undefined ? `норма ~${suggested}` : "норма"))(
                   suggestedNorm(line.workdays, loaded.rate),
                 ),
@@ -1417,69 +1404,23 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
-   * Turns `cell` into a number field: Enter or leaving it writes through `save` (blank —
-   * `null`), Escape gives up.
+   * A number edited in place (`editNumberInPlace`): Enter or leaving the field writes
+   * through `save` (blank — `null`), Esc gives up; the screen redraws once it is closed.
    */
   private editNumber(
-    cell: HTMLElement,
-    value: string,
+    target: HTMLElement,
+    value: number | undefined,
     placeholder: string,
     save: (value: number | null) => Promise<void>,
   ): void {
-    // A chip (a button) is hidden behind the field rather than emptied — a field inside
-    // a button would not take the keys.
-    const replace = cell.tagName === "BUTTON";
-    const text = cell.getText();
-    let input: HTMLInputElement;
-    if (replace) {
-      input = createEl("input", {
-        type: "text",
-        cls: "axonite-projects-plan-number",
-        attr: { placeholder },
-      });
-      cell.after(input);
-      cell.hide();
-    } else {
-      cell.empty();
-      input = cell.createEl("input", {
-        type: "text",
-        cls: "axonite-projects-plan-number",
-        attr: { placeholder },
-      });
-    }
-    input.value = value;
-    input.addEventListener("click", (event) => event.stopPropagation());
-    input.focus();
-    input.select();
-    let done = false;
-    const finish = async (write: boolean): Promise<void> => {
-      if (done) return;
-      done = true;
-      const parsed = parseAmount(input.value);
-      input.blur();
-      if (write && input.value.trim() !== value) {
-        if (parsed === undefined) {
-          new Notice(`Не понял число «${input.value}».`);
-        } else {
-          try {
-            await save(parsed);
-          } catch (error) {
-            console.error(error);
-            new Notice(error instanceof Error ? error.message : "Не удалось сохранить.");
-          }
-        }
-      }
-      if (replace) {
-        input.remove();
-        cell.show();
-      } else if (cell.isConnected) cell.setText(text);
-      void this.render();
-    };
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") void finish(true);
-      if (event.key === "Escape") void finish(false);
+    editNumberInPlace({
+      target,
+      value,
+      placeholder,
+      allowEmpty: true,
+      onSave: save,
+      onClose: () => void this.render(),
     });
-    input.addEventListener("blur", () => void finish(true));
   }
 
   /** A task's context menu: its note, its Jira page, in / out of the sprint, the assignee. */

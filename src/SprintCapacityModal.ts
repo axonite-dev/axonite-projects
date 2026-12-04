@@ -1,4 +1,5 @@
 import { openSprintPlanTab, SPRINT_PLAN_ICON } from "@/SprintPlanView";
+import { openTeamStatsTab, TEAM_STATS_ICON } from "@/TeamStatsView";
 import {
   App,
   debounce,
@@ -247,6 +248,13 @@ export class SprintCapacityModal extends Modal {
     plan.addEventListener("click", () => {
       this.close();
       void openSprintPlanTab(this.app.workspace, sprint.path);
+    });
+    const stats = titleEl.createDiv({ cls: "clickable-icon" });
+    setIcon(stats, TEAM_STATS_ICON);
+    setTooltip(stats, "Статистика команды по людям");
+    stats.addEventListener("click", () => {
+      this.close();
+      void openTeamStatsTab(this.app.workspace, team.path);
     });
   }
 
