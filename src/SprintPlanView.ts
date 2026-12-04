@@ -18,6 +18,7 @@ import {
   commitmentOf,
   dutyDaysByEmail,
   formatAmount,
+  HOURS_PER_DAY,
   POINTS_SOURCE_TEXT,
   sprintCapacity,
   SprintCapacity,
@@ -340,6 +341,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
         team.dutyLoad,
         dutyDaysByEmail(schedules, start, end),
         project.calendar,
+        team.cadence?.days,
       );
       const history = velocityHistory(team.sprints, sprintEnded(sprint, today) ? today : start);
       const velocity = velocityOf(history);
@@ -1169,7 +1171,73 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       block.createDiv({ cls: "axonite-projects-plan-muted", text: "В спринте нет участников." });
     }
     for (const person of persons) this.renderPerson(block, person, loaded);
+    this.renderCapacity(parent, persons, loaded);
     this.renderChanges(parent, loaded);
+  }
+
+  /**
+   * The sprint's capacity summed over the participants the team block shows: the
+   * sprint's workdays, the person-hours left after absences, duty and shares
+   * (`PersonCapacity.days × HOURS_PER_DAY`), and the SP they can take (`PlanPerson.points`
+   * — the sprint's number, else the norm × availability, else the team's rate).
+   */
+  private renderCapacity(parent: HTMLElement, persons: PlanPerson[], loaded: Loaded): void {
+    const block = parent.createDiv({
+      cls: "axonite-projects-plan-block axonite-projects-plan-capacity",
+    });
+    const head = block.createDiv({ cls: "axonite-projects-plan-block-head" });
+    head.createSpan({ cls: "axonite-projects-plan-block-title", text: "Ёмкость" });
+    const capacity = loaded.capacity;
+    if (!capacity) {
+      block.createDiv({ cls: "axonite-projects-plan-muted", text: "У спринта нет дат." });
+      return;
+    }
+    const lines = persons.map((person) => person.capacity);
+    const days = lines.reduce((sum, line) => sum + line.days, 0);
+    const nominal = lines.reduce((sum, line) => sum + line.workdays, 0);
+    const absence = lines.reduce((sum, line) => sum + line.absenceDays, 0);
+    const duty = lines.reduce((sum, line) => sum + line.dutyLoss, 0);
+    const known = persons.filter((person) => person.points !== undefined);
+    const points = known.reduce((sum, person) => sum + (person.points ?? 0), 0);
+    const unknown = persons.length - known.length;
+    head.createSpan({
+      cls: "axonite-projects-plan-muted",
+      text: persons.length > 0 ? `${persons.length} чел.` : "",
+    });
+    const stats = block.createDiv({ cls: "axonite-projects-plan-capacity-stats" });
+    const stat = (value: string, label: string, tip: string): void => {
+      const el = stats.createDiv({ cls: "axonite-projects-plan-capacity-stat" });
+      el.createDiv({ cls: "axonite-projects-plan-capacity-value", text: value });
+      el.createDiv({ cls: "axonite-projects-plan-capacity-label", text: label });
+      setTooltip(el, tip);
+    };
+    stat(
+      String(capacity.workdays),
+      "рабочих дней",
+      `${formatSpan(capacity.start, capacity.end)} — ${workdaysPhrase(capacity.workdays)} по календарю проекта`,
+    );
+    const lost: string[] = [];
+    if (absence > 0) lost.push(`отсутствия ${formatAmount(absence)} чел-дн`);
+    if (duty > 0) lost.push(`дежурства ${formatAmount(duty)} чел-дн`);
+    const shares = nominal - absence - duty - days;
+    if (shares > 0.05) lost.push(`доли ${formatAmount(shares)} чел-дн`);
+    stat(
+      formatAmount(days * HOURS_PER_DAY),
+      "человеко-часов",
+      [
+        `${formatAmount(days)} чел-дн × ${HOURS_PER_DAY} ч`,
+        `Из ${formatAmount(nominal)} чел-дн (${lines.length} × ${capacity.workdays})`,
+        ...(lost.length > 0 ? [`Минус: ${lost.join(", ")}`] : []),
+      ].join("\n"),
+    );
+    stat(
+      known.length > 0 ? `${unknown > 0 ? "≥" : ""}${sp(points)}` : "?",
+      "сторипоинтов",
+      [
+        "Сумма «может» участников: число на спринт, иначе норма × доступность, иначе ставка команды",
+        ...(unknown > 0 ? [`Неизвестно у ${unknown} чел. — нет нормы и ставки команды`] : []),
+      ].join("\n"),
+    );
   }
 
   /**
@@ -1304,11 +1372,11 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     const parts: string[] = [];
     if (person.source) parts.push(POINTS_SOURCE_TEXT[person.source]);
     const norm = line.person.sprintPoints;
-    const available = line.workdays > 0 ? line.days / line.workdays : 0;
+    const available = line.fullWorkdays > 0 ? line.days / line.fullWorkdays : 0;
     if (norm !== undefined) {
       parts.push(`Норма ${sp(norm)} SP за спринт × доступность ${Math.round(available * 100)}%`);
     } else {
-      const suggested = suggestedNorm(line.workdays, loaded.rate);
+      const suggested = suggestedNorm(line.fullWorkdays, loaded.rate);
       parts.push(
         suggested !== undefined
           ? `Нормы нет — по ставке команды это ~${suggested} SP за спринт`
@@ -1316,12 +1384,14 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       );
     }
     const lost: string[] = [];
+    const holidays = line.fullWorkdays - line.workdays;
+    if (holidays > 0) lost.push(`праздники ${daysWord(holidays)}`);
     if (line.absenceDays > 0) lost.push(`отсутствие ${daysWord(line.absenceDays)}`);
     if (line.dutyDays > 0)
       lost.push(`дежурство ${daysWord(line.dutyDays)} × ${formatAmount(loaded.team.dutyLoad)}`);
     if (line.share < 1) lost.push(`доля ${Math.round(line.share * 100)}%`);
     if (lost.length > 0) parts.push(`Минус: ${lost.join(", ")}`);
-    parts.push(`${formatAmount(line.days)} чел-дн из ${line.workdays}`);
+    parts.push(`${formatAmount(line.days)} чел-дн из ${line.fullWorkdays}`);
     parts.push("Клик — задать число на этот спринт, меню имени — норма");
     return parts.join("\n");
   }
@@ -1347,7 +1417,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
                 can,
                 norm,
                 ((suggested) => (suggested !== undefined ? `норма ~${suggested}` : "норма"))(
-                  suggestedNorm(line.workdays, loaded.rate),
+                  suggestedNorm(line.fullWorkdays, loaded.rate),
                 ),
                 (value) => this.plugin.repository.setPersonSprintPoints(line.person.path, value),
               ),

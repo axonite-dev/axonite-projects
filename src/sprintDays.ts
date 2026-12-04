@@ -5,9 +5,10 @@ import { isoOfDayIndex } from "@/gantt";
 /**
  * A person's sprint day by day — one small cell per day in the light shades of the
  * status colours: a workday green, on duty yellow, absent grey with a cross, a weekend or
- * a holiday red; a gap before every Monday; the days off a sprint starts with left out. Drawn by the sprint plan's team and the team
- * statistics' chart (under a sprint, for the person lit). Styles: `.axonite-projects-plan-days`
- * (the row, its cells sharing its width) and `.axonite-projects-plan-day`.
+ * a holiday red; a gap before every Monday; the days off a sprint starts with before its
+ * first Monday left out. Drawn by the sprint plan's team and the team statistics' chart
+ * (under a sprint, for the person lit). Styles: `.axonite-projects-plan-days` (the row,
+ * its cells sharing its width) and `.axonite-projects-plan-day`.
  */
 
 const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
@@ -35,9 +36,16 @@ export function renderSprintDays(parent: HTMLElement, input: SprintDaysInput): H
   const duty = new Set(input.duty);
   const { calendar } = input;
   // A sprint started on a weekend (Jira's dates, say) begins with its first workday: a
-  // lone day off before the first week's gap would read as a stray mark.
+  // lone day off before the first week's gap would read as a stray mark. Only the days
+  // before the first Monday go — a week of holidays (New Year's) stays in sight.
   let first = input.start;
-  while (first < input.end && isDayOff(first, calendar)) first++;
+  while (
+    first < input.end &&
+    isDayOff(first, calendar) &&
+    new Date(first * 86_400_000).getUTCDay() !== 1
+  ) {
+    first++;
+  }
   for (let day = first; day <= input.end; day++) {
     const cell = row.createSpan({ cls: "axonite-projects-plan-day" });
     // A gap before every Monday but the first day: the weeks read apart.

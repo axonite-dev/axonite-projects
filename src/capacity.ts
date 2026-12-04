@@ -29,7 +29,11 @@ export const CAPACITY_SNAPSHOT_DEPTH = 8;
  * The workdays of `[start, end]`, inclusive, as day indices: Monday to Friday, less the
  * project's holidays, plus its moved workdays (see `calendar.ts`).
  */
-export function workdaysOf(start: number, end: number, calendar: WorkCalendar = PLAIN_WEEK): number[] {
+export function workdaysOf(
+  start: number,
+  end: number,
+  calendar: WorkCalendar = PLAIN_WEEK,
+): number[] {
   const days: number[] = [];
   for (let day = start; day <= end; day++) if (!isDayOff(day, calendar)) days.push(day);
   return days;
@@ -71,6 +75,12 @@ export interface PersonCapacity {
   comment?: string;
   /** Workdays of the sprint. */
   workdays: number;
+  /**
+   * Weekdays of a whole sprint, holidays not taken out — the sprint a norm is set for
+   * ({@link fullSprintWorkdays}); a holiday is lost time like an absence (see
+   * {@link personPoints}).
+   */
+  fullWorkdays: number;
   /** Workdays the person is absent. */
   absenceDays: number;
   /** Workdays the person is on duty and not absent. */
@@ -115,10 +125,21 @@ function absentWorkdays(person: Person, workdays: ReadonlySet<number>): Set<numb
 }
 
 /**
+ * The weekdays of a whole sprint, holidays not taken out — what a norm (`sprint_points`)
+ * is set for: the team's cadence length (`sprint_cadence_days`) counted from the sprint's
+ * first day, else the sprint's own `[start, end]`.
+ */
+export function fullSprintWorkdays(start: number, end: number, cadenceDays?: number): number {
+  const last = cadenceDays !== undefined && cadenceDays > 0 ? start + cadenceDays - 1 : end;
+  return workdaysOf(start, last).length;
+}
+
+/**
  * The capacity of `sprint` for its `participants` (the roster's rows, or the team's
  * members — see `sprintRoster.ts`), in display order. `dutyDays` comes from
- * {@link dutyDaysByEmail}; a participant without an email is never on duty. `null`
- * for a sprint without dates.
+ * {@link dutyDaysByEmail}; a participant without an email is never on duty.
+ * `cadenceDays` — the team's sprint length, for {@link fullSprintWorkdays}. `null` for a
+ * sprint without dates.
  */
 export function sprintCapacity(
   sprint: Sprint,
@@ -126,12 +147,14 @@ export function sprintCapacity(
   dutyLoad: number,
   dutyDays: ReadonlyMap<string, ReadonlySet<number>>,
   calendar: WorkCalendar,
+  cadenceDays?: number,
 ): SprintCapacity | null {
   if (!sprint.start || !sprint.end) return null;
   const start = dayIndexOf(sprint.start);
   const end = dayIndexOf(sprint.end);
   const workdayList = workdaysOf(start, end, calendar);
   const workdays = new Set(workdayList);
+  const fullWorkdays = fullSprintWorkdays(start, end, cadenceDays);
   const persons = participants.map(({ person, share, points, guest, comment }): PersonCapacity => {
     const absent = absentWorkdays(person, workdays);
     const onDuty = person.email ? dutyDays.get(person.email) : undefined;
@@ -144,6 +167,7 @@ export function sprintCapacity(
       guest,
       comment,
       workdays: workdays.size,
+      fullWorkdays,
       absenceDays: absent.size,
       dutyDays: duty,
       dutyLoss,
@@ -365,14 +389,16 @@ export interface PersonPoints {
 /**
  * What a participant takes in a sprint, in SP: the roster's number for the sprint when
  * set (`sprint`); else the person's norm (`sprint_points`, a whole sprint at a full
- * share) times their availability — `line.days / line.workdays`, the absences, the
- * duty and the share taken out (`norm`); else their person-days at the team's `rate`
+ * share) times their availability — `line.days / line.fullWorkdays`, the holidays, the
+ * absences, the duty and the share taken out (`norm`); else their person-days at the team's `rate`
  * per person-day (`team`). `null` when none of them is known.
  */
 export function personPoints(line: PersonCapacity, rate: number | undefined): PersonPoints | null {
   const norm = line.person.sprintPoints;
   const normPoints =
-    norm !== undefined && line.workdays > 0 ? (norm * line.days) / line.workdays : undefined;
+    norm !== undefined && line.fullWorkdays > 0
+      ? (norm * line.days) / line.fullWorkdays
+      : undefined;
   if (line.points !== undefined) return { points: line.points, source: "sprint", normPoints };
   if (normPoints !== undefined) return { points: normPoints, source: "norm", normPoints };
   if (rate !== undefined) return { points: line.days * rate, source: "team" };
@@ -547,6 +573,9 @@ export function dayWindow(first: number, last: number): { from: Date; to: Date }
     .map(Number);
   return { from: new Date(fy, fm - 1, fd), to: new Date(ty, tm - 1, td) };
 }
+
+/** Working hours in a person-day — what turns person-days into person-hours. */
+export const HOURS_PER_DAY = 8;
 
 /** A number of person-days or points for display: at most one decimal, no trailing zero. */
 export function formatAmount(value: number): string {

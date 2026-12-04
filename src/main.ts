@@ -2810,6 +2810,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
         team.dutyLoad,
         duty,
         project.calendar,
+        team.cadence?.days,
       );
       if (capacity) await this.repository.setSprintCapacityDays(sprint.path, capacity.days);
     }
@@ -2936,7 +2937,14 @@ export default class AxoniteProjectsPlugin extends Plugin {
         if (participants.some((line) => line.person.path === path)) continue;
         participants.push({ person, share: person.capacity, guest: false });
       }
-      const capacity = sprintCapacity(sprint, participants, team.dutyLoad, duty, project.calendar);
+      const capacity = sprintCapacity(
+        sprint,
+        participants,
+        team.dutyLoad,
+        duty,
+        project.calendar,
+        team.cadence?.days,
+      );
       const lines = participants.map((participant, index) => ({
         participant,
         closed: points.get(participant.person.path) ?? 0,

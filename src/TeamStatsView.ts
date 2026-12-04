@@ -17,7 +17,7 @@ import {
   sprintCapacity,
   teamMembers,
   teamParticipants,
-  workdaysOf,
+  fullSprintWorkdays,
 } from "@/capacity";
 import type { DutyShift } from "@/duty";
 import type { SprintParticipant } from "@/sprintRoster";
@@ -48,6 +48,7 @@ interface Column {
   hasData: boolean;
   /** What each participant closed and their free days, by person path. */
   stats: Map<string, PersonSprintStat>;
+  /** Weekdays of a whole sprint, holidays not taken out — what a norm is set for. */
   workdays: number;
   /** Each participant's days in the sprint (absent, on duty), by person path. */
   capacity: Map<string, PersonCapacity>;
@@ -195,12 +196,20 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
       } catch (error) {
         console.error(error);
       }
+      // The weekdays of a whole sprint, holidays not taken out: what a norm is set for.
       const workdays =
         sprint.start && sprint.end
-          ? workdaysOf(dayIndexOf(sprint.start), dayIndexOf(sprint.end), project.calendar).length
+          ? fullSprintWorkdays(dayIndexOf(sprint.start), dayIndexOf(sprint.end), team.cadence?.days)
           : 0;
       const capacity = new Map<string, PersonCapacity>();
-      const lines = sprintCapacity(sprint, participants, team.dutyLoad, duty, project.calendar);
+      const lines = sprintCapacity(
+        sprint,
+        participants,
+        team.dutyLoad,
+        duty,
+        project.calendar,
+        team.cadence?.days,
+      );
       for (const line of lines?.persons ?? []) capacity.set(line.person.path, line);
       columns.push({
         sprint,
@@ -674,7 +683,7 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
 /**
  * What a person was expected to close in a sprint: the norm (a whole sprint at a full
  * share) × their free days there (share, absences and duty taken in) / the sprint's
- * workdays; the norm at the share where the free days were not recorded. Absent without
+ * weekdays, holidays included (a holiday is lost time, like an absence); the norm at the share where the free days were not recorded. Absent without
  * a norm, outside the sprint or before its data.
  */
 function sprintNorm(person: Person, column: Column): number | undefined {

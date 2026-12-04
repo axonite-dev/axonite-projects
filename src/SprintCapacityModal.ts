@@ -345,6 +345,7 @@ export class SprintCapacityModal extends Modal {
       team.dutyLoad,
       dutyDaysByEmail(schedules, start, end),
       project.calendar,
+      team.cadence?.days,
     );
     const history = velocityHistory(team.sprints, ended ? today : start);
     const velocity = velocityOf(history);
