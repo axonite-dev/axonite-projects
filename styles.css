@@ -5940,6 +5940,304 @@
 }
 
 /* The table follows Obsidian's own Markdown tables (`--table-*`), roomier, with zebra rows. */
+/* The table and the chart over it share one width: the chart's points stand over the
+   sprints' columns. */
+.axonite-projects-team-stats-body {
+  display: inline-block;
+}
+
+.axonite-projects-team-stats-chart {
+  position: relative;
+}
+
+/* The chart and the table, each an island with rounded corners like the sprint plan's
+   blocks; the table's own outer borders give way to the island's. */
+.axonite-projects-team-stats-island {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+}
+
+.axonite-projects-team-stats-island + .axonite-projects-team-stats-island {
+  margin-top: var(--size-4-3);
+}
+
+.axonite-projects-team-stats-island.is-chart {
+  padding: var(--size-4-3) var(--size-4-4) var(--size-4-2) var(--size-4-2);
+}
+
+.axonite-projects-team-stats-island.is-table {
+  overflow: hidden;
+}
+
+.axonite-projects-team-stats-island.is-table .axonite-projects-team-stats-table {
+  width: 100%;
+  border-style: hidden;
+}
+
+/* The persons' colours: the theme's, toned down towards the background, in an order that keeps neighbours apart for
+   colour-blind eyes (checked in light and dark); past eight — grey. */
+.axonite-projects-team-stats .is-series-0 {
+  --axonite-series: color-mix(in srgb, var(--color-blue) 65%, var(--background-primary));
+}
+.axonite-projects-team-stats .is-series-1 {
+  --axonite-series: color-mix(in srgb, var(--color-green) 65%, var(--background-primary));
+}
+.axonite-projects-team-stats .is-series-2 {
+  --axonite-series: color-mix(in srgb, var(--color-purple) 65%, var(--background-primary));
+}
+.axonite-projects-team-stats .is-series-3 {
+  --axonite-series: color-mix(in srgb, var(--color-yellow) 65%, var(--background-primary));
+}
+.axonite-projects-team-stats .is-series-4 {
+  --axonite-series: color-mix(in srgb, var(--color-red) 65%, var(--background-primary));
+}
+.axonite-projects-team-stats .is-series-5 {
+  --axonite-series: color-mix(in srgb, var(--color-cyan) 65%, var(--background-primary));
+}
+.axonite-projects-team-stats .is-series-6 {
+  --axonite-series: color-mix(in srgb, var(--color-orange) 65%, var(--background-primary));
+}
+.axonite-projects-team-stats .is-series-7 {
+  --axonite-series: color-mix(in srgb, var(--color-pink) 65%, var(--background-primary));
+}
+.axonite-projects-team-stats .is-series-other {
+  --axonite-series: var(--text-muted);
+}
+
+.axonite-projects-team-stats-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: var(--size-4-2);
+  border-radius: 50%;
+  background-color: var(--axonite-series);
+  vertical-align: middle;
+}
+
+.axonite-projects-team-stats-svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+
+.axonite-projects-team-stats-svg .is-grid {
+  stroke: var(--background-modifier-border);
+  stroke-width: 1;
+}
+
+.axonite-projects-team-stats-svg .is-baseline {
+  stroke: var(--text-faint);
+  stroke-width: 1;
+}
+
+.axonite-projects-team-stats-svg .is-excluded {
+  fill: var(--background-modifier-hover);
+}
+
+.axonite-projects-team-stats-svg text {
+  fill: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+  text-anchor: end;
+}
+
+.axonite-projects-team-stats-svg text.is-sprint {
+  text-anchor: middle;
+  fill: var(--text-muted);
+}
+
+.axonite-projects-team-stats-svg text.is-excluded-label {
+  fill: var(--text-faint);
+  text-decoration: line-through;
+}
+
+/* A line's wider invisible twin, to pick the person with the pointer. */
+.axonite-projects-team-stats-svg .is-line-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 12;
+}
+
+/* The norm at the share: shown while the person is lit. */
+.axonite-projects-team-stats-svg .is-norm,
+.axonite-projects-team-stats-svg .is-norm-label {
+  display: none;
+  pointer-events: none;
+}
+
+.axonite-projects-team-stats-svg.is-single .is-series.is-focused .is-norm,
+.axonite-projects-team-stats-svg.is-single .is-series.is-focused .is-norm-label {
+  display: inline;
+}
+
+.axonite-projects-team-stats-svg .is-series {
+  cursor: pointer;
+}
+
+.axonite-projects-team-stats-svg .is-norm {
+  fill: none;
+  stroke: var(--axonite-series);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+}
+
+.axonite-projects-team-stats-svg text.is-norm-label {
+  fill: var(--text-muted);
+}
+
+.axonite-projects-team-stats-svg .is-series {
+  transition: opacity 120ms ease;
+}
+
+.axonite-projects-team-stats-svg.has-focus .is-series:not(.is-focused) {
+  opacity: 0.15;
+}
+
+.axonite-projects-team-stats-svg .is-line {
+  fill: none;
+  stroke: var(--axonite-series);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.axonite-projects-team-stats-svg .is-series.is-focused .is-line {
+  stroke-width: 3;
+}
+
+.axonite-projects-team-stats-svg .is-dot {
+  fill: var(--axonite-series);
+  stroke: var(--background-primary);
+  stroke-width: 2;
+}
+
+.axonite-projects-team-stats-svg .is-dot.is-hollow {
+  fill: var(--background-primary);
+  stroke: var(--axonite-series);
+}
+
+.axonite-projects-team-stats-svg .is-guide {
+  display: none;
+  pointer-events: none;
+  stroke: var(--text-faint);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.axonite-projects-team-stats-svg.is-hovered .is-guide {
+  display: inline;
+}
+
+.axonite-projects-team-stats-svg .is-hit {
+  fill: transparent;
+}
+
+/* A lit person's days under each sprint's label: the sprint plan's row of days. */
+.axonite-projects-team-stats-chart-days {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 12px;
+}
+
+.axonite-projects-team-stats-chart-day-row {
+  position: absolute;
+  top: 0;
+  display: flex;
+}
+
+.axonite-projects-team-stats-chart-day-row > .axonite-projects-plan-days {
+  flex: 1 1 auto;
+}
+
+.axonite-projects-team-stats-chart-tip {
+  position: absolute;
+  z-index: 1;
+  display: none;
+  min-width: 10em;
+  padding: var(--size-4-1) var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background-color: var(--background-primary);
+  box-shadow: var(--shadow-s);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.axonite-projects-team-stats-chart-tip.is-shown {
+  display: block;
+}
+
+.axonite-projects-team-stats-chart-tip-title {
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-team-stats-chart-tip-row {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+}
+
+.axonite-projects-team-stats-chart-tip-row.is-focused {
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-team-stats-chart-tip-row .axonite-projects-team-stats-swatch {
+  margin-right: 0;
+}
+
+.axonite-projects-team-stats-chart-tip-norm {
+  margin-right: var(--size-4-2);
+  color: var(--text-faint);
+}
+
+.axonite-projects-team-stats-chart-tip-name {
+  flex: 1 1 auto;
+  margin-right: var(--size-4-3);
+}
+
+/*
+ * Hover and highlight as on the Gantt: a layer of `--background-modifier-hover` laid
+ * over the cell's own background (a `background-image`, so the header's and the totals'
+ * tint shows through): a person's row in full, like a stream's name; a sprint's column —
+ * hovered on the chart — at 60%, like the Gantt's day column, its header cell in full
+ * with the text brought up, like the hovered day in the Gantt's header.
+ */
+.axonite-projects-team-stats-table tbody tr:hover td,
+.axonite-projects-team-stats-table tbody tr.is-focused td,
+.axonite-projects-team-stats-table th.is-hovered,
+.axonite-projects-team-stats-table th.axonite-projects-team-stats-sprint:hover {
+  background-image: linear-gradient(
+    var(--background-modifier-hover),
+    var(--background-modifier-hover)
+  );
+}
+
+/* A person pinned on the chart: the selection's tint, as a selected task card's. */
+.axonite-projects-team-stats-table tbody tr.is-selected td {
+  background-color: color-mix(in srgb, var(--interactive-accent) 12%, var(--background-primary));
+}
+
+.axonite-projects-team-stats-table td.axonite-projects-team-stats-person {
+  cursor: pointer;
+}
+
+.axonite-projects-team-stats-table td.is-hovered {
+  background-color: color-mix(in srgb, var(--background-modifier-hover) 60%, transparent);
+}
+
+.axonite-projects-team-stats-table tfoot td.is-hovered {
+  background-image: linear-gradient(
+    color-mix(in srgb, var(--background-modifier-hover) 60%, transparent),
+    color-mix(in srgb, var(--background-modifier-hover) 60%, transparent)
+  );
+}
+
+.axonite-projects-team-stats-table th.is-hovered {
+  color: var(--text-normal);
+}
+
 .axonite-projects-team-stats-table {
   border-collapse: collapse;
   font-size: var(--table-text-size, var(--font-ui-small));
@@ -5962,17 +6260,9 @@
 }
 
 .axonite-projects-team-stats-table th {
-  background-color: var(--table-header-background);
+  background-color: var(--background-primary);
   color: var(--table-header-color, var(--text-muted));
   font-weight: var(--table-header-weight, var(--font-semibold));
-}
-
-.axonite-projects-team-stats-table tbody tr:nth-child(even) {
-  background-color: var(--background-secondary);
-}
-
-.axonite-projects-team-stats-table tbody tr:hover {
-  background-color: var(--table-row-background-hover, var(--background-modifier-hover));
 }
 
 .axonite-projects-team-stats-table td.is-muted {
@@ -5980,7 +6270,7 @@
 }
 
 .axonite-projects-team-stats-table tfoot td {
-  background-color: var(--table-header-background);
+  background-color: var(--background-primary);
   font-weight: var(--font-semibold);
 }
 
@@ -6032,8 +6322,16 @@
   text-align: center;
 }
 
-.axonite-projects-team-stats-table td.axonite-projects-team-stats-share {
+.axonite-projects-team-stats-share {
   color: var(--text-muted);
+}
+
+.axonite-projects-team-stats-norm-box .is-muted {
+  color: var(--text-faint);
+}
+
+.axonite-projects-team-stats-arrow.is-hidden {
+  visibility: hidden;
 }
 
 .axonite-projects-team-stats-norm-box {

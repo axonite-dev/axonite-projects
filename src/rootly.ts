@@ -79,7 +79,8 @@ export const rootlyDuties: DutyProvider = {
   /**
    * `GET /v1/schedules/{id}/shifts?from&to`, its users in `included`, in windows of
    * `SHIFTS_WINDOW_DAYS` (the API's cap) asked for at once; a shift crossing a window's
-   * edge comes in both and is kept once. Shadow shifts are skipped: a shadow is not the one on call.
+   * edge comes in both and is kept once. Shadow shifts are skipped: a shadow is not the one on call;
+   * so are the shifts of no rotation (not overrides) — Rootly's filling of a gap with the owner.
    */
   async fetchShifts(
     schedule: string,
@@ -121,6 +122,14 @@ function readShifts(body: Json | undefined, shifts: DutyShift[], seen: Set<strin
     const start = asText(attributes?.starts_at);
     const end = asText(attributes?.ends_at);
     if (!attributes || !start || !end || attributes.is_shadow === true) continue;
+    // A shift of no rotation that is no override is Rootly filling a gap of the schedule
+    // (before its rotation starts, say) with the owner: nobody is on call then.
+    if (
+      "rotation_id" in attributes &&
+      attributes.rotation_id === null &&
+      attributes.is_override !== true
+    )
+      continue;
     const userId =
       asText(attributes.user_id) ??
       asText(asObject(asObject(asObject(asObject(raw)?.relationships)?.user)?.data)?.id);

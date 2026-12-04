@@ -2808,7 +2808,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
    * project's duty schedules, fetched anew for that window, since the duty cache keeps
    * only the recent past.
    */
-  private async dutyDaysOver(
+  async dutyDaysOver(
     project: Project,
     sprints: readonly Sprint[],
   ): Promise<Map<string, Set<number>>> {

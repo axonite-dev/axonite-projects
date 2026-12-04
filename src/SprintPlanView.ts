@@ -28,7 +28,6 @@ import {
   velocityHistory,
   velocityOf,
 } from "@/capacity";
-import { isDayOff } from "@/calendar";
 import { dayIndexOf, isoOfDayIndex, todayDayIndex } from "@/gantt";
 import { burndownSprints } from "@/burndown";
 import {
@@ -79,6 +78,7 @@ import { GROUPED_ROW_GAP } from "@/taskGroups";
 import type { TaskCardOptions } from "@/TaskCard";
 import { tintMenuIcon } from "@/menuIcons";
 import { editNumberInPlace } from "@/inlineNumber";
+import { renderSprintDays } from "@/sprintDays";
 import { BoardGroup, BoardLane, layoutSprintBoard } from "@/sprintBoard";
 
 /** View type of the sprint plan screen — also the `data-type` its leaf carries. */
@@ -136,7 +136,6 @@ interface ChangeRow {
 }
 
 const DRAG_TYPE = "text/x-axonite-task";
-const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
 /** The board's compact cards and the gaps between them, px. */
 const CARD_W = 190;
 const CARD_H = 76;
@@ -177,11 +176,6 @@ function sp(value: number): string {
 /** `YYYY-MM-DD` as «15.01». */
 function shortDate(iso: string): string {
   return `${iso.slice(8, 10)}.${iso.slice(5, 7)}`;
-}
-
-/** A day index as «пн 15.01». */
-function dayLabel(day: number): string {
-  return `${WEEKDAYS[new Date(day * 86_400_000).getUTCDay()]} ${shortDate(isoOfDayIndex(day))}`;
 }
 
 /**
@@ -1105,9 +1099,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
         menu.showAtMouseEvent(event);
       },
       onEstimate: (chip) =>
-        this.editNumber(chip, task.estimate, "SP", (value) =>
-          this.writeEstimate(task.path, value),
-        ),
+        this.editNumber(chip, task.estimate, "SP", (value) => this.writeEstimate(task.path, value)),
       onAssignee: (event) => {
         const menu = new Menu();
         this.fillAssigneeMenu(menu, item, loaded);
@@ -1250,30 +1242,16 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       text: line.person.title,
     });
     if (line.guest) name.createSpan({ cls: "axonite-projects-capacity-guest", text: "гость" });
-    const days = top.createSpan({ cls: "axonite-projects-plan-days" });
-    const absent = new Set(line.absent);
-    const duty = new Set(line.duty);
     const capacity = loaded.capacity;
-    const calendar = loaded.project.calendar;
-    for (let day = capacity?.start ?? 0; capacity && day <= capacity.end; day++) {
-      const cell = days.createSpan({ cls: "axonite-projects-plan-day" });
-      // A gap before every Monday but the first day: the weeks read apart.
-      if (day > capacity.start && new Date(day * 86_400_000).getUTCDay() === 1) {
-        cell.addClass("is-week-start");
-      }
-      let what = "работа";
-      if (isDayOff(day, calendar)) {
-        cell.addClass("is-weekend");
-        what = calendar.holidays.has(day) ? "праздник" : "выходной";
-      } else if (absent.has(day)) {
-        cell.addClass("is-absent");
-        what = "отсутствие";
-      } else if (duty.has(day)) {
-        cell.addClass("is-duty");
-        what = "дежурство";
-      }
-      setTooltip(cell, `${dayLabel(day)} · ${what}`, { delay: 200 });
-    }
+    if (capacity) {
+      renderSprintDays(top, {
+        start: capacity.start,
+        end: capacity.end,
+        absent: line.absent,
+        duty: line.duty,
+        calendar: loaded.project.calendar,
+      });
+    } else top.createSpan({ cls: "axonite-projects-plan-days" });
     this.meter(row, person.taken, person.points);
     // Under the days and the meter: the notes (share, unestimated) left, «взято / может» right.
     const bottom = row.createDiv({ cls: "axonite-projects-plan-person-bottom" });

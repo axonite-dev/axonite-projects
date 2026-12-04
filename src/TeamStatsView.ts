@@ -1,12 +1,6 @@
-import {
-  ItemView,
-  setIcon,
-  setTooltip,
-  ViewStateResult,
-  Workspace,
-  WorkspaceLeaf,
-} from "obsidian";
+import { ItemView, setIcon, setTooltip, ViewStateResult, Workspace, WorkspaceLeaf } from "obsidian";
 import { editNumberInPlace } from "@/inlineNumber";
+import { renderTeamStatsChart, seriesClass, TeamStatsChart } from "@/TeamStatsChart";
 import type AxoniteProjectsPlugin from "@/main";
 import type { Project } from "@/model";
 import type { Person } from "@/persons";
@@ -14,7 +8,20 @@ import type { Sprint, Team } from "@/teams";
 import { splitSprintTitle } from "@/teams";
 import type { StreamsRefreshTarget } from "@/StreamsWidget";
 import { formatShare, resolveRoster } from "@/sprintRoster";
-import { formatAmount, median, snapshotWindow, teamMembers, workdaysOf } from "@/capacity";
+import {
+  dutyDaysByEmail,
+  formatAmount,
+  median,
+  PersonCapacity,
+  snapshotWindow,
+  sprintCapacity,
+  teamMembers,
+  teamParticipants,
+  workdaysOf,
+} from "@/capacity";
+import type { DutyShift } from "@/duty";
+import type { SprintParticipant } from "@/sprintRoster";
+import { renderSprintDays } from "@/sprintDays";
 import { PersonSprintStat, PersonSummary, summarize } from "@/personStats";
 import { dayIndexOf, todayDayIndex } from "@/gantt";
 import { formatSpan } from "@/SprintCapacityModal";
@@ -42,6 +49,8 @@ interface Column {
   /** What each participant closed and their free days, by person path. */
   stats: Map<string, PersonSprintStat>;
   workdays: number;
+  /** Each participant's days in the sprint (absent, on duty), by person path. */
+  capacity: Map<string, PersonCapacity>;
 }
 
 interface Loaded {
@@ -67,6 +76,16 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
   private syncing = false;
   /** A norm's field is open. */
   private editing = false;
+  /** The people pinned on the chart (by a click on their name or line), by note path. */
+  private readonly pinned = new Set<string>();
+  /** The chart over the table, redrawn with it. */
+  private chart: TeamStatsChart | null = null;
+  /**
+   * The on-call days over the shown sprints, fetched once per tab from the schedules
+   * (the duty cache keeps only the recent past); until then — the cache's.
+   */
+  private historyDuty: Map<string, Set<number>> | null = null;
+  private historyDutyAsked = false;
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -102,6 +121,8 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
     const team = readTeam(state);
     if (team !== this.teamPath) {
       this.teamPath = team;
+      this.historyDuty = null;
+      this.historyDutyAsked = false;
       void this.render();
     }
     await super.setState(state, result);
@@ -117,6 +138,11 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
       }),
     );
     void this.render();
+  }
+
+  protected async onClose(): Promise<void> {
+    this.chart?.destroy();
+    this.chart = null;
   }
 
   refresh(): void {
@@ -145,9 +171,12 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
     const { repository } = this.plugin;
     const today = todayDayIndex();
     const columns: Column[] = [];
-    for (const sprint of snapshotWindow(team.sprints, today)) {
+    const sprints = snapshotWindow(team.sprints, today);
+    const duty = this.historyDuty ?? this.cachedDuty(project, sprints);
+    for (const sprint of sprints) {
       const stats = new Map<string, PersonSprintStat>();
       let hasData = false;
+      let participants: SprintParticipant[] = teamParticipants(team, project.persons);
       try {
         const table = await repository.readSprintRoster(sprint.path);
         if (table && table.columns.closed !== undefined) {
@@ -157,6 +186,7 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
             project.persons,
             repository.linkResolver(sprint.path),
           );
+          participants = roster.participants;
           for (const line of roster.participants) {
             if (line.closed === undefined) continue;
             stats.set(line.person.path, { closed: line.closed, days: line.days });
@@ -169,7 +199,17 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
         sprint.start && sprint.end
           ? workdaysOf(dayIndexOf(sprint.start), dayIndexOf(sprint.end), project.calendar).length
           : 0;
-      columns.push({ sprint, excluded: sprint.velocityExclude, hasData, stats, workdays });
+      const capacity = new Map<string, PersonCapacity>();
+      const lines = sprintCapacity(sprint, participants, team.dutyLoad, duty, project.calendar);
+      for (const line of lines?.persons ?? []) capacity.set(line.person.path, line);
+      columns.push({
+        sprint,
+        excluded: sprint.velocityExclude,
+        hasData,
+        stats,
+        workdays,
+        capacity,
+      });
     }
     // The team's members only: a guest's numbers stay in the roster, not here. A member
     // at a 0% share (a PM, say) who closed nothing in the shown sprints is left out too.
@@ -178,6 +218,7 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
         person.capacity > 0 ||
         columns.some((column) => (column.stats.get(person.path)?.closed ?? 0) > 0),
     );
+    this.askHistoryDuty(project, sprints);
     const workdays = columns.map((column) => column.workdays).filter((days) => days > 0);
     return {
       project,
@@ -188,6 +229,35 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
     };
   }
 
+  /** The on-call days over `sprints` from the duty cache, by email. */
+  private cachedDuty(project: Project, sprints: readonly Sprint[]): Map<string, Set<number>> {
+    const days = sprints.flatMap((sprint) =>
+      sprint.start && sprint.end ? [dayIndexOf(sprint.start), dayIndexOf(sprint.end)] : [],
+    );
+    if (days.length === 0) return new Map();
+    const schedules: DutyShift[][] = [];
+    for (const track of project.periodTracks) {
+      if (!track.source || !track.schedule) continue;
+      schedules.push(this.plugin.cachedDutyShifts(track.source, track.schedule)?.shifts ?? []);
+    }
+    return dutyDaysByEmail(schedules, Math.min(...days), Math.max(...days));
+  }
+
+  /** Fetches the history's on-call days once, then redraws with them; a failure keeps the cache's. */
+  private askHistoryDuty(project: Project, sprints: readonly Sprint[]): void {
+    if (this.historyDutyAsked) return;
+    this.historyDutyAsked = true;
+    const team = this.teamPath;
+    this.plugin
+      .dutyDaysOver(project, sprints)
+      .then((duty) => {
+        if (team !== this.teamPath) return;
+        this.historyDuty = duty;
+        this.refresh();
+      })
+      .catch((error: unknown) => console.warn("Axonite: дежурства для статистики", error));
+  }
+
   // --- Drawing -----------------------------------------------------------------------
 
   private async render(): Promise<void> {
@@ -195,6 +265,8 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
     const loaded = await this.loadStats();
     if (token !== this.renderToken) return;
     const { contentEl } = this;
+    this.chart?.destroy();
+    this.chart = null;
     contentEl.empty();
     contentEl.addClass("axonite-projects-team-stats");
     if (!loaded) {
@@ -216,7 +288,7 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
         text: "Данных по людям ещё нет — обновите из Jira.",
       });
     }
-    this.renderTable(contentEl, loaded);
+    this.renderTable(contentEl.createDiv({ cls: "axonite-projects-team-stats-body" }), loaded);
   }
 
   private renderHeader(parent: HTMLElement, { team }: Loaded): void {
@@ -242,7 +314,41 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
 
   private renderTable(parent: HTMLElement, loaded: Loaded): void {
     const { columns, persons, project, team } = loaded;
-    const table = parent.createEl("table", { cls: "axonite-projects-team-stats-table" });
+    // The chart over the table, laid out on its columns once the table is in place.
+    // Each in an island of its own, like the sprint plan's blocks.
+    const chartHost = parent
+      .createDiv({ cls: "axonite-projects-team-stats-island is-chart" })
+      .createDiv();
+    const table = parent
+      .createDiv({ cls: "axonite-projects-team-stats-island is-table" })
+      .createEl("table", { cls: "axonite-projects-team-stats-table" });
+    // Each sprint's column, top to bottom, lit while the chart's sprint is hovered.
+    const columnCells: HTMLElement[][] = columns.map(() => []);
+    const rows = new Map<string, HTMLTableRowElement>();
+    // The people lit on the chart: the pinned ones and the one under the pointer (their
+    // row or their line); the rows marked to match.
+    let hovered: string | null = null;
+    const light = (): void => {
+      for (const [path, row] of rows) {
+        row.toggleClass("is-focused", path === hovered);
+        row.toggleClass("is-selected", this.pinned.has(path));
+      }
+      const lit = new Set(this.pinned);
+      if (hovered !== null) lit.add(hovered);
+      this.chart?.focus(lit);
+    };
+    const hover = (key: string | null): void => {
+      hovered = key;
+      light();
+    };
+    const pin = (key: string): void => {
+      if (!this.pinned.delete(key)) this.pinned.add(key);
+      light();
+    };
+    // A pin outlives the redraws, not the people who left the table.
+    for (const path of this.pinned) {
+      if (!persons.some((person) => person.path === path)) this.pinned.delete(path);
+    }
     // Two floors: the groups on top, the sprints' numbers and the units under them.
     const thead = table.createTHead();
     const top = thead.insertRow();
@@ -264,6 +370,7 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
         cls: "axonite-projects-team-stats-sprint",
       });
       th.toggleClass("is-excluded", column.excluded);
+      columnCells[columns.indexOf(column)].push(th);
       const dates =
         sprint.start && sprint.end
           ? ` · ${formatSpan(dayIndexOf(sprint.start), dayIndexOf(sprint.end))}`
@@ -276,11 +383,11 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
         this.plugin.openSprintCapacity(project.folder, team.path, sprint.path),
       );
     }
-    const median = top.createEl("th", {
+    const medianHead = top.createEl("th", {
       text: "Медиана",
       cls: "axonite-projects-team-stats-group axonite-projects-team-stats-split",
     });
-    median.colSpan = 2;
+    medianHead.colSpan = 2;
     const unit = (text: string, tip: string, cls?: string): void => {
       const th = under.createEl("th", { text, cls: "axonite-projects-team-stats-unit" });
       if (cls) th.addClass(cls);
@@ -292,32 +399,35 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
       text: "Норма",
       cls: "axonite-projects-team-stats-group axonite-projects-team-stats-norm",
     });
-    setTooltip(norm, "sprint_points — SP за целый спринт при доле 100% без отсутствий и дежурств");
+    norm.colSpan = 2;
+    setTooltip(norm, "SP за спринт без отсутствий и дежурств: при доле 100% и при доле сотрудника");
     unit(
       "для 100%",
       "SP за спринт при доле 100%: текущая норма → предложенная по истории",
       "axonite-projects-team-stats-norm",
     );
-    const share = top.createEl("th", { text: "Норма", cls: "axonite-projects-team-stats-group" });
-    share.colSpan = 2;
-    setTooltip(
-      share,
-      "Норма × доля сотрудника — сколько он берёт за спринт без отсутствий и дежурств",
+    unit(
+      "с учетом доли",
+      "Доля сотрудника → норма × доля, SP за спринт",
+      "axonite-projects-team-stats-norm",
     );
-    const atShare = under.createEl("th", {
-      text: "с учетом доли",
-      cls: "axonite-projects-team-stats-unit",
-    });
-    atShare.colSpan = 2;
-    setTooltip(atShare, "Доля сотрудника и норма × доля, SP за спринт");
 
     const body = table.createTBody();
     const counted = columns.filter((column) => column.hasData && !column.excluded);
-    for (const person of persons) {
+    persons.forEach((person, index) => {
       const row = body.insertRow();
       const name = row.insertCell();
-      name.setText(person.title);
-      for (const column of columns) this.statCell(row, column, column.stats.get(person.path));
+      name.createSpan({ cls: `axonite-projects-team-stats-swatch ${seriesClass(index)}` });
+      name.appendText(person.title);
+      name.addClass("axonite-projects-team-stats-person");
+      setTooltip(name, "Закрепить на графике — можно выбрать несколько");
+      name.addEventListener("click", () => pin(person.path));
+      rows.set(person.path, row);
+      row.addEventListener("pointerenter", () => hover(person.path));
+      row.addEventListener("pointerleave", () => hover(null));
+      columns.forEach((column, i) =>
+        columnCells[i].push(this.statCell(row, column, column.stats.get(person.path))),
+      );
       const summary = summarize(
         counted.flatMap((column) => {
           const stat = column.stats.get(person.path);
@@ -326,18 +436,15 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
       );
       this.summaryCells(row, summary);
       this.normCell(row, person, summary, loaded.workdays);
-      const shareCell = row.insertCell();
-      shareCell.addClass("axonite-projects-team-stats-share");
-      shareCell.setText(formatShare(person.capacity));
-      setTooltip(shareCell, "Доля сотрудника в команде");
-      const atShare = this.amountCell(row, sharedNorm(person));
-      if (person.sprintPoints !== undefined) {
-        setTooltip(
-          atShare,
-          `${formatAmount(person.sprintPoints)} SP × доля ${formatShare(person.capacity)}`,
-        );
-      }
-    }
+      const atShare = sharedNorm(person);
+      const shareCell = this.shareCell(row, formatShare(person.capacity), atShare);
+      setTooltip(
+        shareCell,
+        person.sprintPoints !== undefined
+          ? `${formatAmount(person.sprintPoints)} SP × доля ${formatShare(person.capacity)}`
+          : `Доля ${formatShare(person.capacity)}; нормы нет`,
+      );
+    });
 
     // The team: the sums per sprint, and the same statistics over them.
     const foot = table.createTFoot().insertRow();
@@ -345,7 +452,7 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
     const teamStats: PersonSprintStat[] = [];
     for (const column of columns) {
       if (!column.hasData) {
-        this.statCell(foot, column, undefined);
+        columnCells[columns.indexOf(column)].push(this.statCell(foot, column, undefined));
         continue;
       }
       let closed = 0;
@@ -358,6 +465,7 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
       const stat = { closed, days };
       if (!column.excluded) teamStats.push(stat);
       const cell = this.statCell(foot, column, stat);
+      columnCells[columns.indexOf(column)].push(cell);
       const done = column.sprint.donePoints;
       if (done !== undefined && done !== closed) {
         setTooltip(
@@ -369,19 +477,56 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
     const teamSummary = summarize(teamStats);
     this.summaryCells(foot, teamSummary);
     foot.insertCell();
-    foot.insertCell();
     // The team's sum of the norms at share, over the members who have a norm.
     const norms = persons.flatMap((person) => {
       const value = sharedNorm(person);
       return value === undefined ? [] : [value];
     });
-    const sum = this.amountCell(
+    const sum = this.shareCell(
       foot,
+      undefined,
       norms.length > 0 ? norms.reduce((total, value) => total + value, 0) : undefined,
     );
     if (norms.length > 0 && norms.length < persons.length) {
       setTooltip(sum, `Сумма по ${norms.length} из ${persons.length}: у остальных нет нормы`);
     }
+
+    if (columns.some((column) => column.hasData) && persons.length > 0) {
+      this.chart = renderTeamStatsChart(
+        chartHost,
+        table,
+        columns.map((column, i) => ({
+          cells: columnCells[i],
+          label: splitSprintTitle(column.sprint.title)?.number ?? column.sprint.title,
+          title: column.sprint.title,
+          excluded: column.excluded,
+          hasData: column.hasData,
+        })),
+        persons.map((person, index) => ({
+          key: person.path,
+          title: person.title,
+          index,
+          values: columns.map((column) => column.stats.get(person.path)?.closed),
+          norms: columns.map((column) => sprintNorm(person, column)),
+        })),
+        hover,
+        pin,
+        (parent, key, i) => {
+          const column = columns[i];
+          const line = column.capacity.get(key);
+          const { start, end } = column.sprint;
+          if (!line || !start || !end || !column.stats.has(key)) return;
+          renderSprintDays(parent, {
+            start: dayIndexOf(start),
+            end: dayIndexOf(end),
+            absent: line.absent,
+            duty: line.duty,
+            calendar: loaded.project.calendar,
+          });
+        },
+      );
+    }
+    light();
   }
 
   /** A sprint's cell: the SP closed, the free days in the tooltip; «—» when not in it. */
@@ -492,6 +637,26 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
     });
   }
 
+  /**
+   * The norm at the share: «40% → 2,4», on the norm's three tracks so the arrows stand in
+   * one line; the team's row has the sum alone, under the numbers.
+   */
+  private shareCell(
+    row: HTMLTableRowElement,
+    share: string | undefined,
+    value: number | undefined,
+  ): HTMLTableCellElement {
+    const cell = row.insertCell();
+    cell.addClass("axonite-projects-team-stats-norm");
+    const box = cell.createDiv({ cls: "axonite-projects-team-stats-norm-box" });
+    box.createSpan({ cls: "axonite-projects-team-stats-share", text: share ?? "" });
+    const arrow = box.createSpan({ cls: "axonite-projects-team-stats-arrow", text: "→" });
+    if (share === undefined) arrow.addClass("is-hidden");
+    const number = box.createSpan({ text: value === undefined ? "—" : formatAmount(value) });
+    if (value === undefined) number.addClass("is-muted");
+    return cell;
+  }
+
   private amountCell(
     row: HTMLTableRowElement,
     value: number | undefined,
@@ -504,6 +669,19 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
     } else cell.setText(round ? String(Math.round(value)) : formatAmount(value));
     return cell;
   }
+}
+
+/**
+ * What a person was expected to close in a sprint: the norm (a whole sprint at a full
+ * share) × their free days there (share, absences and duty taken in) / the sprint's
+ * workdays; the norm at the share where the free days were not recorded. Absent without
+ * a norm, outside the sprint or before its data.
+ */
+function sprintNorm(person: Person, column: Column): number | undefined {
+  const stat = column.stats.get(person.path);
+  if (person.sprintPoints === undefined || !column.hasData || !stat) return undefined;
+  if (stat.days === undefined || column.workdays <= 0) return sharedNorm(person);
+  return (person.sprintPoints * stat.days) / column.workdays;
 }
 
 /** A person's norm at their share (`sprint_points × capacity`); absent without a norm. */
