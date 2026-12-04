@@ -93,7 +93,7 @@ import {
   TaskFlag,
 } from "@/tasks";
 import { readDescription, writeDescription } from "@/trackerTasks";
-import { todayDayIndex } from "@/gantt";
+import { isoOfDayIndex, todayDayIndex } from "@/gantt";
 import { serializeDays, WorkCalendar } from "@/calendar";
 import { parseSubstreamMirror, substreamEntryKey, substreamMirrorText } from "@/substreamLog";
 import { BackfillSprint, sprintRunning, teamParticipants } from "@/capacity";
@@ -1018,12 +1018,31 @@ export class ProjectsRepository {
 
   /**
    * Points a duty track at another schedule — of the same integration or another one:
-   * writes its `source` and `schedule`, so its title, place and periods stay.
+   * writes its `source` and `schedule`, so its title, place and periods stay. The old
+   * schedule goes to `previous_sources` until today (see `DutyEra`), so the days before
+   * the switch keep its shifts — the new schedule rarely has the old one's history.
    */
   async setDutySource(path: string, source: DutySource, schedule: string): Promise<void> {
     const file = this.app.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile)) throw new Error(`Заметка шкалы не найдена: ${path}`);
+    const today = isoOfDayIndex(todayDayIndex());
     await this.app.fileManager.processFrontMatter(file, (fm) => {
+      const oldSource = typeof fm.source === "string" ? fm.source.trim().toLowerCase() : "";
+      const oldSchedule =
+        typeof fm.schedule === "string" || typeof fm.schedule === "number"
+          ? String(fm.schedule).trim()
+          : "";
+      if (oldSource && oldSchedule && (oldSource !== source || oldSchedule !== schedule)) {
+        const eras: unknown[] = Array.isArray(fm.previous_sources) ? fm.previous_sources : [];
+        const last = eras[eras.length - 1] as { until?: unknown } | undefined;
+        // An era ending the day the previous one did covers no day: a pick fixed the same day.
+        if (String(last?.until ?? "") !== today) {
+          fm.previous_sources = [
+            ...eras,
+            { source: oldSource, schedule: oldSchedule, until: today },
+          ];
+        }
+      }
       fm.source = source;
       fm.schedule = schedule;
     });

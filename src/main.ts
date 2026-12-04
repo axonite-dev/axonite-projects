@@ -136,6 +136,8 @@ import {
   dutyCacheKey,
   DutyShift,
   DutySource,
+  dutyTrackShifts,
+  mergeDutyHistory,
 } from "@/duty";
 import type { Sprint, Team } from "@/teams";
 import {
@@ -1637,7 +1639,9 @@ export default class AxoniteProjectsPlugin extends Plugin {
           const auth = this.integrationAuth(source);
           if (!auth) throw new Error(this.integrationMissing(source));
           if (!def.duties) throw new Error(`${def.title} не предоставляет дежурства`);
-          const shifts = await def.duties.fetchShifts(schedule, from, to, auth);
+          const fetched = await def.duties.fetchShifts(schedule, from, to, auth);
+          // The past before the window is kept: the cache is the history, never pruned.
+          const shifts = mergeDutyHistory(previous?.shifts ?? [], fetched, from.getTime());
           this.dutyCache[key] = { fetchedAt: new Date().toISOString(), shifts };
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -2683,6 +2687,14 @@ export default class AxoniteProjectsPlugin extends Plugin {
     return this.dutyCache[dutyCacheKey(source, schedule)] ?? null;
   }
 
+  /** The cached shifts a duty track draws, its previous sources' included (`dutyTrackShifts`). */
+  cachedTrackShifts(track: PeriodTrack): DutyShift[] {
+    return dutyTrackShifts(
+      track,
+      (source, schedule) => this.cachedDutyShifts(source, schedule)?.shifts,
+    );
+  }
+
   /**
    * The velocity sync of every team (or only the one at `onlyTeam`): the closed
    * sprints of the team's `jira_board` are matched with its sprint notes and their
@@ -2805,8 +2817,10 @@ export default class AxoniteProjectsPlugin extends Plugin {
 
   /**
    * The on-call days of every person over the days of `sprints`, by email — from the
-   * project's duty schedules, fetched anew for that window, since the duty cache keeps
-   * only the recent past.
+   * project's duty schedules, fetched anew for that window, since the duty cache holds
+   * only what was synced since the schedule was picked. The days before a source change
+   * are the old schedule's (`dutyTrackShifts`): fetched while its integration is on,
+   * else from its cache.
    */
   async dutyDaysOver(
     project: Project,
@@ -2822,14 +2836,49 @@ export default class AxoniteProjectsPlugin extends Plugin {
     const schedules: DutyShift[][] = [];
     for (const track of project.periodTracks) {
       if (!track.source || !track.schedule) continue;
-      const def = INTEGRATIONS[track.source];
-      const auth = this.integrationAuth(track.source);
-      if (!auth || !def.duties) {
-        throw new Error(
-          `для снимка капасити нужны дежурства ${def.title}: ${this.integrationMissing(track.source)}`,
+      // Every schedule of the track whose days meet the window: the current one, and
+      // those it was fed from before (`previous_sources`), each over its own days.
+      const fetched = new Map<string, DutyShift[]>();
+      let since: number | undefined;
+      const eras = [
+        ...(track.previousSources ?? []).map((era) => ({
+          ...era,
+          until: dayWindow(dayIndexOf(era.until), dayIndexOf(era.until)).from.getTime(),
+        })),
+        { source: track.source, schedule: track.schedule, until: undefined },
+      ];
+      for (const era of eras) {
+        const start = since;
+        since = era.until;
+        if (
+          (start !== undefined && start >= to.getTime()) ||
+          (era.until !== undefined && era.until <= from.getTime())
+        ) {
+          continue;
+        }
+        const def = INTEGRATIONS[era.source];
+        const auth = this.integrationAuth(era.source);
+        const current = era.until === undefined;
+        // A previous source switched off or gone is read from its cache, frozen.
+        if (!current && (!auth || !def.duties)) continue;
+        if (!auth || !def.duties) {
+          throw new Error(
+            `для снимка капасити нужны дежурства ${def.title}: ${this.integrationMissing(era.source)}`,
+          );
+        }
+        fetched.set(
+          dutyCacheKey(era.source, era.schedule),
+          await def.duties.fetchShifts(era.schedule, from, to, auth),
         );
       }
-      schedules.push(await def.duties.fetchShifts(track.schedule, from, to, auth));
+      schedules.push(
+        dutyTrackShifts(
+          track,
+          (source, schedule) =>
+            fetched.get(dutyCacheKey(source, schedule)) ??
+            this.cachedDutyShifts(source, schedule)?.shifts,
+        ),
+      );
     }
     return dutyDaysByEmail(schedules, first, last);
   }

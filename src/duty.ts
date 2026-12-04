@@ -39,6 +39,77 @@ export function dutyCacheKey(source: DutySource, schedule: string): string {
   return `${source}:${schedule}`;
 }
 
+/**
+ * A schedule a duty track was fed from before its source changed (`previous_sources`
+ * of the track note): it covers the days before `until` (`YYYY-MM-DD`, exclusive) and
+ * after the previous entry's `until`. Its shifts stay drawn from the cache, frozen —
+ * the old service may be gone.
+ */
+export interface DutyEra {
+  source: DutySource;
+  schedule: string;
+  until: string;
+}
+
+/** Epoch milliseconds of the local midnight a `YYYY-MM-DD` day starts at. */
+function localMidnight(iso: string): number {
+  const [year, month, day] = iso.split("-").map(Number);
+  return new Date(year, month - 1, day).getTime();
+}
+
+/** The shifts cut to `[from, to)` (epoch ms; `undefined` — open), those left empty dropped. */
+function clipShifts(shifts: readonly DutyShift[], from?: number, to?: number): DutyShift[] {
+  const clipped: DutyShift[] = [];
+  for (const shift of shifts) {
+    const start = Date.parse(shift.start);
+    const end = Date.parse(shift.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+    const a = from !== undefined && start < from ? from : start;
+    const b = to !== undefined && end > to ? to : end;
+    if (b <= a) continue;
+    clipped.push({
+      ...shift,
+      start: a === start ? shift.start : new Date(a).toISOString(),
+      end: b === end ? shift.end : new Date(b).toISOString(),
+    });
+  }
+  return clipped;
+}
+
+/**
+ * A schedule's shifts after a sync of the window starting at `from` (epoch ms): the
+ * fetched ones from `from` on, the cached ones before it — so the history outlives the
+ * sync's window instead of being cut to its last {@link DUTY_SYNC_PAST_DAYS}.
+ */
+export function mergeDutyHistory(
+  cached: readonly DutyShift[],
+  fetched: readonly DutyShift[],
+  from: number,
+): DutyShift[] {
+  return [...clipShifts(cached, undefined, from), ...clipShifts(fetched, from)];
+}
+
+/**
+ * The shifts a duty track draws: each previous source's within its era (see
+ * {@link DutyEra}), the current one's from the last era's end on. `shiftsOf` reads a
+ * schedule's cached shifts.
+ */
+export function dutyTrackShifts(
+  track: { source?: DutySource; schedule?: string; previousSources?: readonly DutyEra[] },
+  shiftsOf: (source: DutySource, schedule: string) => readonly DutyShift[] | undefined,
+): DutyShift[] {
+  if (!track.source || !track.schedule) return [];
+  const shifts: DutyShift[] = [];
+  let since: number | undefined;
+  for (const era of track.previousSources ?? []) {
+    const until = localMidnight(era.until);
+    shifts.push(...clipShifts(shiftsOf(era.source, era.schedule) ?? [], since, until));
+    since = until;
+  }
+  shifts.push(...clipShifts(shiftsOf(track.source, track.schedule) ?? [], since));
+  return shifts;
+}
+
 /** Days before today a sync fetches, so the recent past stays drawn. */
 export const DUTY_SYNC_PAST_DAYS = 30;
 /** Days after today a sync fetches. */

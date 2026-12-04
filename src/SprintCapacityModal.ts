@@ -337,7 +337,7 @@ export class SprintCapacityModal extends Modal {
     const schedules: DutyShift[][] = [];
     for (const track of project.periodTracks) {
       if (!track.source || !track.schedule) continue;
-      schedules.push(this.plugin.cachedDutyShifts(track.source, track.schedule)?.shifts ?? []);
+      schedules.push(this.plugin.cachedTrackShifts(track));
     }
     const capacity = sprintCapacity(
       sprint,

@@ -63,7 +63,14 @@ import {
   weekSegments,
 } from "@/gantt";
 import { isDayOff, PLAIN_WEEK, toggleDayOff, WorkCalendar } from "@/calendar";
-import { DutyCacheEntry, dutyCacheKey, dutyRuns, DutyShift, DutySource } from "@/duty";
+import {
+  DutyCacheEntry,
+  dutyCacheKey,
+  dutyRuns,
+  DutyShift,
+  DutySource,
+  dutyTrackShifts,
+} from "@/duty";
 import { IntegrationId, INTEGRATIONS } from "@/integrations";
 import { projectGanttIcon } from "@/ganttIcon";
 import { projectIconId } from "@/projectIcon";
@@ -2385,7 +2392,6 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     schedule: string,
     range: GanttRange,
   ): void {
-    const entry = this.dutyShifts(source, schedule);
     const key = dutyCacheKey(source, schedule);
     const state = label.createSpan({ cls: "axonite-projects-gantt-duty-state" });
     state.dataset.dutyKey = key;
@@ -2421,7 +2427,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       );
       menu.showAtMouseEvent(event);
     });
-    if (!entry) return;
+    const shifts = dutyTrackShifts(track, (from, id) => this.dutyShifts(from, id)?.shifts);
+    if (shifts.length === 0) return;
 
     const dayWidth = GANTT_SCALE_DEFS[this.state.scale].dayWidth;
     const byEmail = new Map<string, Person>();
@@ -2429,7 +2436,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const personOf = (shift: DutyShift): Person | undefined =>
       shift.email ? byEmail.get(shift.email.toLowerCase()) : undefined;
 
-    for (const run of dutyRuns(entry.shifts, range.start, range.end - 1)) {
+    for (const run of dutyRuns(shifts, range.start, range.end - 1)) {
       const people = run.shifts.map(personOf);
       const names = run.shifts.map((shift, i) => people[i]?.title ?? shift.name);
       const cell = row.createDiv({ cls: "axonite-projects-gantt-sprint is-duty" });

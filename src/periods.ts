@@ -1,5 +1,5 @@
 import { asIsoDate, linkpathOf, RawFrontmatter } from "@/model";
-import type { DutySource } from "@/duty";
+import type { DutyEra, DutySource } from "@/duty";
 import { INTEGRATIONS, isIntegrationId } from "@/integrations";
 
 /**
@@ -56,6 +56,11 @@ export interface PeriodTrack {
   /** The schedule's id (or OpsGenie name) at the `source`. */
   schedule?: string;
   /**
+   * `previous_sources`: the schedules a duty track was fed from before (by `until`),
+   * written by «Сменить источник…» — their cached shifts still cover the days before.
+   */
+  previousSources?: DutyEra[];
+  /**
    * The Jira board whose sprints the track's period notes are made from (`source: jira`
    * + `board`, see `jiraPeriods.ts`): Jira owns their dates, so the cells do not move.
    */
@@ -110,8 +115,26 @@ export function parsePeriodTrackFrontmatter(
     title: asTrimmedString(fm.title) ?? folder,
     source: fed ? (source as DutySource) : undefined,
     schedule: fed ? schedule : undefined,
+    previousSources: fed ? parseDutyEras(fm.previous_sources) : undefined,
     periods: [],
   };
+}
+
+/** Reads `previous_sources`: entries naming a duty integration, a schedule and a day, by `until`. */
+function parseDutyEras(raw: unknown): DutyEra[] {
+  if (!Array.isArray(raw)) return [];
+  const eras: DutyEra[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const entry = item as Record<string, unknown>;
+    const source = asTrimmedString(entry.source)?.toLowerCase();
+    const schedule = asTrimmedString(entry.schedule);
+    const until = asIsoDate(entry.until);
+    if (!source || !schedule || !until) continue;
+    if (!isIntegrationId(source) || INTEGRATIONS[source].duties === undefined) continue;
+    eras.push({ source, schedule, until });
+  }
+  return eras.sort((a, b) => a.until.localeCompare(b.until));
 }
 
 /**

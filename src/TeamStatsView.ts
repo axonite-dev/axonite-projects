@@ -238,7 +238,7 @@ export class TeamStatsView extends ItemView implements StreamsRefreshTarget {
     const schedules: DutyShift[][] = [];
     for (const track of project.periodTracks) {
       if (!track.source || !track.schedule) continue;
-      schedules.push(this.plugin.cachedDutyShifts(track.source, track.schedule)?.shifts ?? []);
+      schedules.push(this.plugin.cachedTrackShifts(track));
     }
     return dutyDaysByEmail(schedules, Math.min(...days), Math.max(...days));
   }
