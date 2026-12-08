@@ -11,6 +11,7 @@ import type { WorkCalendar } from "@/calendar";
 import {
   compareTrackerKeys,
   formatEstimate,
+  inStreamScope,
   isTrackerTask,
   PLAN_NONE,
   PLAN_SPRINT_NONE,
@@ -249,9 +250,9 @@ export interface PlanTask {
 export interface PlanStream {
   stream: Stream;
   need: StreamNeed;
-  /** SP of the stream's tasks in the sprint (not canceled). */
+  /** SP of the stream's tasks in the sprint (not canceled, not out of its scope). */
   taken: number;
-  /** Tasks of the stream in the sprint without an estimate. */
+  /** Tasks of the stream in the sprint (in its scope) without an estimate. */
   unestimated: number;
   /** The stream's tasks in the sprint (not canceled). */
   tasks: PlanTask[];
@@ -362,6 +363,8 @@ export function buildSprintPlan(
         : 1;
     backlog.sort((a, b) => waiting(a) - waiting(b));
     all.push(...inSprint);
+    // The stream's own count leaves out what is not its work; the people's keep it.
+    const inScope = inSprint.filter((item) => inStreamScope(item.task));
     let performersPoints: number | undefined;
     const performers = capacity.filter((line) => stream.performerPaths.includes(line.person.path));
     if (performers.some((line) => pointsOf(line) !== undefined)) {
@@ -370,8 +373,8 @@ export function buildSprintPlan(
     return {
       stream,
       need,
-      taken: points(inSprint),
-      unestimated: unestimatedOf(inSprint),
+      taken: points(inScope),
+      unestimated: unestimatedOf(inScope),
       tasks: inSprint,
       backlog,
       performersPoints,

@@ -69,27 +69,42 @@ export const TASK_STATUS_COLORS: Record<TaskStatus, string> = {
   canceled: STREAM_STATUS_COLORS[STREAM_LOOK.canceled],
 };
 
-/** Local marks of a task: a draft, a task that wants attention, a blocked one. Not statuses. */
-export const TASK_FLAGS = ["draft", "attention", "blocked"] as const;
+/**
+ * Local marks of a task: a draft, a task that wants attention, a blocked one, one left
+ * out of the stream's scope. Not statuses.
+ */
+export const TASK_FLAGS = ["draft", "attention", "blocked", "out_of_scope"] as const;
 export type TaskFlag = (typeof TASK_FLAGS)[number];
 
 export const TASK_FLAG_LABELS: Record<TaskFlag, string> = {
   draft: "Черновик",
   attention: "Требует внимания",
   blocked: "Заблокирована",
+  out_of_scope: "Вне стрима",
 };
 
 export const TASK_FLAG_ICONS: Record<TaskFlag, string> = {
   draft: "pencil-line",
   attention: "circle-alert",
   blocked: STREAM_STATUS_ICONS.blocked,
+  out_of_scope: "circle-slash",
 };
 
 export const TASK_FLAG_COLORS: Record<TaskFlag, string> = {
   draft: "var(--text-muted)",
   attention: "var(--color-orange)",
   blocked: STREAM_STATUS_COLORS.blocked,
+  out_of_scope: "var(--text-faint)",
 };
+
+/**
+ * Whether the task counts towards its stream: one flagged `out_of_scope` (an epic's
+ * issue the stream does not need) stays on the board but is left out of the burndown,
+ * the stream's health and what the sprint plan says the stream takes and needs.
+ */
+export function inStreamScope(task: StreamTask): boolean {
+  return !task.flags.includes("out_of_scope");
+}
 
 /** A task note of a stream. */
 export interface StreamTask {

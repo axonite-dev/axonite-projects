@@ -4777,6 +4777,16 @@
   opacity: 0.7;
 }
 
+/* Задача вне стрима (флаг «Вне стрима»): остаётся на доске, но бледная и не считается. */
+.axonite-projects-task-card.is-out_of_scope {
+  opacity: 0.45;
+  border-style: dashed;
+}
+
+.axonite-projects-overview-task.is-out_of_scope {
+  opacity: 0.35;
+}
+
 .axonite-projects-task-card.is-status-canceled .axonite-projects-task-title {
   text-decoration: line-through;
 }

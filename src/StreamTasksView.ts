@@ -1631,27 +1631,51 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     );
   }
 
+  /**
+   * The flags' items, for the selection when the card is in it, else for the card
+   * alone: a flag is ticked while every target has it, and a click sets it on all of
+   * them — or takes it off all, when every one has it.
+   */
   private fillFlagsMenu(menu: Menu, task: StreamTask): void {
+    const paths = this.selection.has(task.path) ? [...this.selection] : [task.path];
+    const found = this.tasks.filter((candidate) => paths.includes(candidate.path));
+    const targets = found.length > 0 ? found : [task];
+    const count = targets.length > 1 ? ` (${targets.length})` : "";
     for (const flag of TASK_FLAGS) {
-      const on = task.flags.includes(flag);
+      const on = targets.every((target) => target.flags.includes(flag));
       menu.addItem((item) =>
         item
-          .setTitle(TASK_FLAG_LABELS[flag])
+          .setTitle(`${TASK_FLAG_LABELS[flag]}${count}`)
           .setIcon(TASK_FLAG_ICONS[flag])
           .setChecked(on)
-          .onClick(() => {
-            const next = TASK_FLAGS.filter((f) => (f === flag ? !on : task.flags.includes(f)));
-            void this.run(() => this.repository.setTaskFlags(task.path, next));
-          }),
+          .onClick(
+            () =>
+              void this.run(async () => {
+                for (const target of targets) {
+                  if (target.flags.includes(flag) !== on) continue;
+                  const next = TASK_FLAGS.filter((f) =>
+                    f === flag ? !on : target.flags.includes(f),
+                  );
+                  await this.repository.setTaskFlags(target.path, next);
+                }
+              }),
+          ),
       );
     }
+    const localOnly = targets.every((target) => target.localOnly);
     menu.addItem((item) =>
       item
-        .setTitle("Не отправлять в трекер")
+        .setTitle(`Не отправлять в трекер${count}`)
         .setIcon("cloud-off")
-        .setChecked(task.localOnly)
+        .setChecked(localOnly)
         .onClick(
-          () => void this.run(() => this.repository.setTaskLocalOnly(task.path, !task.localOnly)),
+          () =>
+            void this.run(async () => {
+              for (const target of targets) {
+                if (target.localOnly !== localOnly) continue;
+                await this.repository.setTaskLocalOnly(target.path, !localOnly);
+              }
+            }),
         ),
     );
   }

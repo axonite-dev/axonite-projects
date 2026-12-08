@@ -386,13 +386,14 @@ export function burndownSprints(
 }
 
 /**
- * The burndown of `tasks` (every task of the stream, whatever the board's filter) for
+ * The burndown of `allTasks` (every task of the stream, whatever the board's filter;
+ * those flagged `out_of_scope` left out) for
  * a stream planned `streamStart` … `streamEnd` (`YYYY-MM-DD`, either may be absent),
  * read on `today` (`YYYY-MM-DD`). The forecast's pace is `basis` over the ended
  * `sprints`; with none of them since the axis' start, the last {@link FORECAST_WINDOW} days.
  */
 export function computeBurndown(
-  tasks: readonly StreamTask[],
+  allTasks: readonly StreamTask[],
   streamStart: string | undefined,
   streamEnd: string | undefined,
   today: string,
@@ -409,6 +410,8 @@ export function computeBurndown(
    */
   planWindow?: { start?: string; end?: string },
 ): Burndown {
+  // A task flagged out of the stream's scope counts nowhere (`inStreamScope`).
+  const tasks = allTasks.filter((task) => !task.flags.includes("out_of_scope"));
   const todayDay = dayNumber(today) as number;
   let unestimated = 0;
   let undated = 0;

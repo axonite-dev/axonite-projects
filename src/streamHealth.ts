@@ -6,7 +6,7 @@
 import type { Burndown } from "@/burndown";
 import { dayString } from "@/burndown";
 import type { StreamStatus } from "@/settings";
-import { formatEstimate, type StreamTask } from "@/tasks";
+import { formatEstimate, inStreamScope, type StreamTask } from "@/tasks";
 
 /** `late` — the deadline will be missed, `risk` — it may be, `ok` — on track. */
 export type StreamHealthLevel = "late" | "risk" | "ok";
@@ -116,7 +116,7 @@ export function streamHealth(
     );
   }
 
-  const open = tasks.filter(OPEN);
+  const open = tasks.filter((task) => OPEN(task) && inStreamScope(task));
   const blocked = open.filter((task) => task.flags.includes("blocked"));
   if (blocked.length > 0) {
     const points = blocked.reduce((sum, task) => sum + (task.estimate ?? 0), 0);
