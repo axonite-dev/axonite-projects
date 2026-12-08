@@ -139,6 +139,12 @@ import {
   GanttStateStore,
   GanttViewState,
 } from "@/streamViewStore";
+import { burndownSprints, computeBurndown, type ForecastBasis } from "@/burndown";
+import { streamHealth, type StreamHealth } from "@/streamHealth";
+import { attachFilterPopup } from "@/StreamsFilterPopup";
+
+/** A forecast's tail past a deadline widens the chart at most this many days past today. */
+const FORECAST_TAIL_MAX = 365;
 
 /** View type of a project's Gantt page — also the `data-type` its leaf carries. */
 export const PROJECT_GANTT_VIEW_TYPE = "axonite-project-gantt";
@@ -500,6 +506,18 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   private streamTypes: KindDef[] = [];
   /** The project's work calendar — its holidays and moved workdays (see `calendar.ts`). */
   private calendar: WorkCalendar = PLAIN_WEEK;
+  /**
+   * The top-level streams' health by path (see `streamHealth.ts`), recomputed with the
+   * rows — empty until the teams' sprint capacities of the project are first loaded, so
+   * a mark does not flip once they come.
+   */
+  private health = new Map<string, StreamHealth>();
+  /** The project's teams' person-days by sprint note path, as last loaded (see {@link loadCapacities}). */
+  private capacities: { project: string; key: string; map: Map<string, number> } | null = null;
+  /** Drops the answer of an earlier {@link loadCapacities} when a later one is running. */
+  private capacityToken = 0;
+  /** Closes the open health popup (see {@link showHealth}), when there is one. */
+  private closeHealth: (() => void) | null = null;
   /** The hovered day's column and header mark (see {@link showHoverDay}). */
   private dayHover: DayHover = emptyDayHover();
   /**
@@ -702,6 +720,16 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     private readonly changeDutySource: (track: PeriodTrack) => void,
     /** The absences' sync from HiBob, shown on the absences heading. */
     private readonly absenceSync: AbsenceSyncPort,
+    /**
+     * A team's person-days by sprint note path — `capacity_days`, else computed from the
+     * roster, absences and the duty cache — for the streams' forecasts.
+     */
+    private readonly sprintCapacities: (
+      project: Project,
+      team: Team,
+    ) => Promise<Map<string, number>>,
+    /** The burndown forecast's basis (statistic and window) set for every stream. */
+    private readonly forecastBasis: () => ForecastBasis,
   ) {
     super(leaf);
     // A static view, not a navigable file view: no back/forward history entries.
@@ -757,6 +785,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.opened = false;
     this.filterButton.close();
     this.closeKindsPopup?.();
+    this.closeHealth?.();
     this.sprintsObserver?.disconnect();
     this.sprintsObserver = null;
     this.fadesObserver?.disconnect();
@@ -1771,6 +1800,9 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       return;
     }
     this.allRows = rows;
+    this.closeHealth?.();
+    this.computeHealth();
+    this.loadCapacities();
     // Fold keys persisted before the vault path became the identity are basenames;
     // rewrite them once the rows they meant are known.
     const migrated = migrateCollapsedParents(this.state.collapsedParents, rows);
@@ -1800,7 +1832,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
 
     const today = todayDayIndex();
     const now = new Date();
-    const range = computeGanttRange(visible, today);
+    // A forecast's tail past a deadline widens the chart to its finish (a year at most).
+    const finishes = visible.flatMap((row) => {
+      const finish = this.health.get(row.path)?.lateFinish;
+      return finish === undefined ? [] : [Math.min(finish, today + FORECAST_TAIL_MAX)];
+    });
+    const range = computeGanttRange(visible, today, finishes);
     const { dayWidth, unit } = GANTT_SCALE_DEFS[this.state.scale];
     const timelineWidth = (range.end - range.start) * dayWidth;
 
@@ -3764,6 +3801,8 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.makeIconPicker(statusIcon, `Статус: ${STREAM_STATUS_LABELS[row.status]}`, (menu) =>
       this.fillStatusMenu(menu, row),
     );
+    const health = isSubstream ? undefined : this.health.get(row.path);
+    if (health) this.renderHealthMark(label, row, health);
     // Created for every parent and shown only while its children stick out of its
     // window: the chart scrolls sideways, so the child's bar poking out of the envelope
     // can be off-screen while the name cell — sticky — is not.
@@ -4138,6 +4177,14 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     // the track; `positionBar` keeps it at the bar's right end.
     const port = track.createDiv({ cls: "axonite-projects-gantt-port is-out" });
     setIcon(port, "plus");
+    // The forecast's tail past the deadline, when the stream will not make it — under
+    // the bar, from its right end to the forecast's finish; `positionBar` keeps it there.
+    const health = this.health.get(row.path);
+    if (health?.lateFinish !== undefined) {
+      const tail = track.createDiv({ cls: "axonite-projects-gantt-forecast" });
+      track.insertBefore(tail, el);
+      setTooltip(tail, health.summary);
+    }
     this.positionBar(el, bar, range, dayWidth);
     this.labelBar(el, dates, bar);
     const els = this.rowEls.get(row.path);
@@ -4194,6 +4241,18 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       ":scope > .axonite-projects-gantt-port.is-out",
     );
     if (port) port.style.left = `${this.barRight(bar, range, dayWidth) + PORT_GAP}px`;
+    const tail = el.parentElement?.querySelector<HTMLElement>(
+      ":scope > .axonite-projects-gantt-forecast",
+    );
+    const finish = this.health.get(el.parentElement?.dataset.path ?? "")?.lateFinish;
+    if (tail && finish !== undefined) {
+      // From the bar's right end (the end being dragged too) to the finish day's right edge.
+      const left = this.barRight(bar, range, dayWidth);
+      const right = (Math.min(finish, range.end - 1) - range.start + 1) * dayWidth - 1;
+      tail.style.left = `${left}px`;
+      tail.style.width = `${Math.max(0, right - left)}px`;
+      tail.toggleClass("is-hidden", right <= left);
+    }
   }
 
   /**
@@ -5365,6 +5424,128 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     return project.streams.map((stream) =>
       streamToRow(stream, project.kinds, project.persons, project.streamTypes),
     );
+  }
+
+  /**
+   * Recomputes {@link health} for the top-level streams of {@link currentProject} that
+   * have tasks: each one's burndown over every task, its forecast by the teams' sprint
+   * capacities. Nothing until those are loaded for the project.
+   */
+  private computeHealth(): void {
+    this.health = new Map();
+    const project = this.currentProject;
+    if (!project || this.capacities?.project !== project.path) return;
+    const capacities = this.capacities.map;
+    const persons = new Set(project.persons.map((person) => person.path));
+    const today = isoOfDayIndex(todayDayIndex());
+    const basis = this.forecastBasis();
+    for (const stream of project.streams) {
+      if (stream.parentPath !== null || !stream.end) continue;
+      if (stream.status === "done" || stream.status === "canceled") continue;
+      try {
+        if (!this.repository.canHaveTasks(stream.path)) continue;
+        const tasks = this.repository.listStreamTasks(stream.path, persons);
+        if (tasks.length === 0) continue;
+        const burndown = computeBurndown(
+          tasks,
+          stream.start,
+          stream.end,
+          today,
+          burndownSprints(tasks, project.teams, capacities),
+          basis,
+          undefined,
+          project.calendar,
+        );
+        const health = streamHealth(stream.status, burndown, tasks);
+        if (health) this.health.set(stream.path, health);
+      } catch (error) {
+        console.error(`Axonite Projects: не удалось оценить стрим ${stream.path}`, error);
+      }
+    }
+  }
+
+  /**
+   * Reads the project's teams' sprint capacities anew (the rosters, absences or duty
+   * may have changed with the vault) and redraws when they differ from those the
+   * health was computed with; a later call drops an earlier one's answer.
+   */
+  private loadCapacities(): void {
+    const project = this.currentProject;
+    if (!project) return;
+    const token = ++this.capacityToken;
+    const load = async (): Promise<Map<string, number>> => {
+      const map = new Map<string, number>();
+      for (const team of project.teams) {
+        try {
+          for (const [path, days] of await this.sprintCapacities(project, team))
+            map.set(path, days);
+        } catch (error) {
+          // Without a team's capacities its sprints go by workdays.
+          console.error("Axonite Projects: не удалось посчитать ёмкость спринтов", error);
+        }
+      }
+      return map;
+    };
+    void load().then((map) => {
+      if (token !== this.capacityToken || this.currentProject?.path !== project.path) return;
+      const key = JSON.stringify([...map].sort(([a], [b]) => a.localeCompare(b)));
+      if (this.capacities?.project === project.path && this.capacities.key === key) return;
+      this.capacities = { project: project.path, key, map };
+      this.refresh();
+    });
+  }
+
+  /**
+   * The health mark in a top-level stream's name cell: red — the deadline will be
+   * missed, orange — at risk, green — on track; the tooltip says why, a click opens
+   * {@link showHealth}.
+   */
+  private renderHealthMark(label: HTMLElement, row: StreamRow, health: StreamHealth): void {
+    const mark = label.createSpan({ cls: `axonite-projects-gantt-health is-${health.level}` });
+    setIcon(mark, health.level === "ok" ? "circle-check" : "circle-alert");
+    const head =
+      health.level === "late" ? "Не успеваем" : health.level === "risk" ? "Есть риски" : "Успеваем";
+    setTooltip(mark, [head, health.summary, ...health.reasons.map((r) => `• ${r}`)].join("\n"));
+    // The name cell's own gestures — nest drag, open on click — stay out.
+    mark.addEventListener("pointerdown", (event) => event.stopPropagation());
+    mark.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.showHealth(mark, row, health, head);
+    });
+  }
+
+  /** The stream's health in a popup under its mark: the summary, the reasons, the burndown's link. */
+  private showHealth(
+    anchor: HTMLElement,
+    row: StreamRow,
+    health: StreamHealth,
+    head: string,
+  ): void {
+    if (this.closeHealth) {
+      this.closeHealth();
+      return;
+    }
+    const popup = document.body.createDiv({
+      cls: `axonite-projects-gantt-health-popup is-${health.level}`,
+    });
+    popup.createDiv({ cls: "axonite-projects-gantt-health-head", text: head });
+    popup.createDiv({ cls: "axonite-projects-gantt-health-summary", text: health.summary });
+    for (const reason of health.reasons) {
+      const line = popup.createDiv({ cls: "axonite-projects-gantt-health-reason" });
+      setIcon(line.createSpan(), "triangle-alert");
+      line.createSpan({ text: reason });
+    }
+    const link = popup.createEl("button", {
+      cls: "axonite-projects-gantt-health-open",
+      text: "Открыть burndown",
+    });
+    link.addEventListener("click", () => {
+      this.closeHealth?.();
+      void openStreamTasksTab(this.app.workspace, row.path, { burndown: true });
+    });
+    this.closeHealth = attachFilterPopup(popup, anchor, () => {
+      this.closeHealth = null;
+    });
   }
 
   private renderHint(parent: HTMLElement, text: string): void {

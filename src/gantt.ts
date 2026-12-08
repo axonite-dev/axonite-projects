@@ -238,9 +238,14 @@ const RANGE_PAD_AFTER = 60;
  * be dragged past the current extremes, and snapped outward to whole months so the
  * header's month row starts and ends on a month boundary.
  */
-export function computeGanttRange(rows: readonly StreamRow[], today: number): GanttRange {
+export function computeGanttRange(
+  rows: readonly StreamRow[],
+  today: number,
+  /** Further days to take in (the forecasts' finishes past a deadline). */
+  also: readonly number[] = [],
+): GanttRange {
   let lo = today;
-  let hi = today;
+  let hi = Math.max(today, ...also);
   for (const row of rows) {
     if (row.start === null || row.end === null) continue;
     lo = Math.min(lo, dayIndexOf(row.start));

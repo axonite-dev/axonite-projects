@@ -2730,9 +2730,13 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
 
 /**
  * Opens the tasks screen of the stream note at `streamPath` in the main area, or reveals
- * the tab it already has (one per stream).
+ * the tab it already has (one per stream); `burndown` switches it to the burndown.
  */
-export async function openStreamTasksTab(workspace: Workspace, streamPath: string): Promise<void> {
+export async function openStreamTasksTab(
+  workspace: Workspace,
+  streamPath: string,
+  options: { burndown?: boolean } = {},
+): Promise<void> {
   const existing = workspace.getLeavesOfType(STREAM_TASKS_VIEW_TYPE).find((leaf) => {
     const view = leaf.view;
     if (view instanceof StreamTasksView && view.streamNotePath.length > 0) {
@@ -2741,6 +2745,13 @@ export async function openStreamTasksTab(workspace: Workspace, streamPath: strin
     return readStream(leaf.getViewState().state) === streamPath;
   });
   if (existing) {
+    if (options.burndown) {
+      const state = existing.getViewState();
+      await existing.setViewState({
+        ...state,
+        state: { ...(state.state ?? {}), burndown: true, sprints: false, eagle: false },
+      });
+    }
     await workspace.revealLeaf(existing);
     return;
   }
@@ -2748,7 +2759,10 @@ export async function openStreamTasksTab(workspace: Workspace, streamPath: strin
   await leaf.setViewState({
     type: STREAM_TASKS_VIEW_TYPE,
     active: true,
-    state: { stream: streamPath } satisfies StreamTasksViewState,
+    state: {
+      stream: streamPath,
+      ...(options.burndown ? { burndown: true } : {}),
+    } satisfies StreamTasksViewState,
   });
   await workspace.revealLeaf(leaf);
 }

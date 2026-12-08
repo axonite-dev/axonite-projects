@@ -756,6 +756,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
             syncPerson: (path) => this.syncHibobAbsences(false, path),
             onLoading: (listener) => this.onHibobLoading(listener),
           },
+          (project, team) => this.sprintCapacityDays(project, team),
+          () => this.forecastBasisStore.get(),
         ),
     );
     // Экран задач стрима — центральная вкладка, по одной на стрим; вход из панели

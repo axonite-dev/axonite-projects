@@ -2875,6 +2875,123 @@
   height: var(--icon-s);
 }
 
+/* Здоровье стрима (`streamHealth.ts`) в ячейке названия: красный — срок сорвётся,
+   оранжевый — риск, зелёный (приглушённый) — успеваем. Клик — попап с причинами. */
+.axonite-projects-gantt-health {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: var(--size-2-1);
+  margin: calc(-1 * var(--size-2-1));
+  margin-right: calc(var(--size-4-1) - var(--size-2-1));
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+
+.axonite-projects-gantt-health:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+.axonite-projects-gantt-health .svg-icon {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
+.axonite-projects-gantt-health.is-late {
+  color: var(--color-red);
+}
+
+.axonite-projects-gantt-health.is-risk {
+  color: var(--color-orange);
+}
+
+.axonite-projects-gantt-health.is-ok {
+  color: var(--color-green);
+  opacity: 0.6;
+}
+
+.axonite-projects-gantt-health-popup {
+  position: fixed;
+  z-index: var(--layer-menu);
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  max-width: min(380px, calc(100vw - 16px));
+  padding: var(--size-4-2) var(--size-4-3);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background-color: var(--background-primary);
+  box-shadow: var(--shadow-s);
+  font-size: var(--font-ui-small);
+}
+
+.axonite-projects-gantt-health-head {
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-gantt-health-popup.is-late .axonite-projects-gantt-health-head {
+  color: var(--color-red);
+}
+
+.axonite-projects-gantt-health-popup.is-risk .axonite-projects-gantt-health-head {
+  color: var(--color-orange);
+}
+
+.axonite-projects-gantt-health-popup.is-ok .axonite-projects-gantt-health-head {
+  color: var(--color-green);
+}
+
+.axonite-projects-gantt-health-summary {
+  color: var(--text-muted);
+}
+
+.axonite-projects-gantt-health-reason {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--size-4-1);
+}
+
+.axonite-projects-gantt-health-reason .svg-icon {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  color: var(--color-orange);
+}
+
+.axonite-projects-gantt-health-popup.is-late
+  .axonite-projects-gantt-health-reason:first-of-type
+  .svg-icon {
+  color: var(--color-red);
+}
+
+.axonite-projects-gantt-health-open {
+  align-self: flex-start;
+}
+
+/* Хвост прогноза за сроком: от правого края колбаски до дня, когда по прогнозу
+   закроется остаток, — красная штриховка под колбаской (заходит под её край). */
+.axonite-projects-gantt-forecast {
+  position: absolute;
+  top: calc((var(--axonite-gantt-row) - var(--axonite-gantt-bar-h)) / 2 + 3px);
+  height: calc(var(--axonite-gantt-bar-h) - 6px);
+  margin-left: -3px;
+  padding-left: 3px;
+  box-sizing: content-box;
+  border: 1px dashed color-mix(in srgb, var(--color-red) 70%, transparent);
+  border-left: none;
+  border-radius: 0 var(--radius-s) var(--radius-s) 0;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--color-red) 30%, transparent) 0 3px,
+    transparent 3px 7px
+  );
+}
+
+.axonite-projects-gantt-forecast.is-hidden {
+  display: none;
+}
+
 /*
  * Зависимости стримов (`depends_on`): SVG-слой поверх дорожек и колбасок (после них в
  * DOM при том же z-index), прозрачный для указателя — колбаски под ним тянутся как
