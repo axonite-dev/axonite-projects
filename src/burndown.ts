@@ -170,6 +170,8 @@ export interface Burndown {
    * their mean per workday), `workdays` — a workday 1. A day off weighs 0 either way.
    */
   units: "workdays" | "capacity";
+  /** A day's weight in {@link units} (a day number); 0 for a day off. */
+  weight: (day: number) => number;
   /**
    * A sprint's weight in {@link units}: the counted sprints' mean person-days (or
    * workdays), else every sprint's workdays, else those of {@link DEFAULT_SPRINT_DAYS}.
@@ -665,6 +667,7 @@ export function computeBurndown(
     ruler: rulerLine,
     required,
     units,
+    weight,
     sprintUnits,
     sprintDays,
     stalled,

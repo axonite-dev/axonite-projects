@@ -351,7 +351,16 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       if (capacity && velocity) closes = Math.round(capacity.days * velocity.median);
       if (capacity && commitment !== null) takes = Math.round(capacity.days * commitment);
     }
-    const { plan, raw, changes } = this.buildPlan(project, sprint, capacity, rate);
+    const capacities = new Map<string, number>();
+    for (const team of project.teams) {
+      try {
+        for (const [path, days] of await this.plugin.sprintCapacityDays(project, team))
+          capacities.set(path, days);
+      } catch (error) {
+        console.error("Axonite Projects: не удалось посчитать ёмкость спринтов", error);
+      }
+    }
+    const { plan, raw, changes } = this.buildPlan(project, sprint, capacity, rate, capacities);
     const dated = team.sprints.filter((item) => item.start && item.end);
     const index = dated.findIndex((item) => item.path === sprint.path);
     const previous = index > 0 && !sprintEnded(sprint, today) ? dated[index - 1] : undefined;
@@ -389,6 +398,8 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     sprint: Sprint,
     capacity: SprintCapacity | null,
     rate: number | undefined,
+    /** The teams' person-days by sprint note path — the streams' needs by capacity. */
+    capacities: ReadonlyMap<string, number>,
   ): { plan: SprintPlan; raw: Map<string, StreamTask>; changes: ChangeRow[] } {
     const { repository } = this.plugin;
     const persons = new Set(project.persons.map((person) => person.path));
@@ -404,7 +415,19 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       )
       .map((stream) => {
         const tasks = repository.listStreamTasks(stream.path, persons);
-        const need = streamNeed(stream, tasks, today, burndownSprints(tasks, project.teams), basis);
+        const need =
+          sprint.start && sprint.end
+            ? streamNeed(
+                stream,
+                tasks,
+                today,
+                burndownSprints(tasks, project.teams, capacities),
+                basis,
+                project.calendar,
+                sprint.start,
+                sprint.end,
+              )
+            : { overdue: false, remaining: 0 };
         return { stream, tasks, need };
       })
       .filter(
@@ -951,7 +974,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       if (need.pace !== undefined) {
         setTooltip(
           amount,
-          `Прогнозный темп стрима — ${sp(need.pace)} SP за спринт, как в его бёрндауне`,
+          `Прогнозный темп стрима — ${sp(need.pace)} SP за этот спринт, как в его бёрндауне (с учётом ёмкости спринта)`,
         );
       }
     }
@@ -1047,7 +1070,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
         warn(
           late > 0
             ? `В таком темпе финиш ~${shortDate(isoOfDayIndex(finish))} — позже срока на ${daysWord(late)}`
-            : `Взято меньше нужного темпа (${sp(need.need)} SP за спринт)`,
+            : `Взято меньше нужного (${sp(need.need)} SP в этот спринт)`,
         );
       }
     }

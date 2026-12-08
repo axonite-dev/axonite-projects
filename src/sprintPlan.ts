@@ -1,6 +1,13 @@
 import type { Stream } from "@/model";
 import { personPoints, type PersonCapacity, type PointsSource } from "@/capacity";
-import { Burndown, BurndownSprintInput, computeBurndown, ForecastBasis } from "@/burndown";
+import {
+  Burndown,
+  BurndownSprintInput,
+  computeBurndown,
+  dayNumber,
+  ForecastBasis,
+} from "@/burndown";
+import type { WorkCalendar } from "@/calendar";
 import {
   compareTrackerKeys,
   formatEstimate,
@@ -166,35 +173,62 @@ export interface StreamNeed {
 }
 
 /**
- * The stream's need read off its burndown (see `computeBurndown`): the required pace
- * per sprint; for a stream not started yet, the rest spread evenly from its start to
- * its end; past the deadline, the whole rest.
+ * The stream's need from the sprint `sprintStart … sprintEnd` (`YYYY-MM-DD`), read off
+ * its burndown (see `computeBurndown`) in the burndown's day weights — workdays, or the
+ * team's person-days of each sprint (`capacity` of the sprints in `sprints`): the rest
+ * spread over the weight of the days up to the deadline (from tomorrow; for a stream
+ * not started yet, from its start), times the weight of the sprint's days up to the
+ * deadline — so a sprint of holidays and leaves needs less, the one the deadline falls
+ * in needs all that is left; past the deadline, the whole rest. A running sprint also
+ * needs what was burnt in it so far, as it counts its done tasks as taken. The pace is
+ * the forecast's over the sprint's weight.
  */
 export function streamNeed(
   stream: Stream,
   tasks: readonly StreamTask[],
   today: string,
-  calendar: readonly BurndownSprintInput[],
+  sprints: readonly BurndownSprintInput[],
   basis: ForecastBasis,
+  workCalendar: WorkCalendar,
+  sprintStart: string,
+  sprintEnd: string,
 ): StreamNeed {
   const burndown: Burndown = computeBurndown(
     tasks,
     stream.start,
     stream.end,
     today,
-    calendar,
+    sprints,
     basis,
+    undefined,
+    workCalendar,
   );
-  const { remaining, sprintDays, sprintUnits } = burndown;
-  const pace = burndown.forecast ? burndown.forecast.rate * sprintUnits : undefined;
-  if (burndown.required)
-    return { need: burndown.required.perSprint, overdue: false, pace, remaining };
-  if (burndown.end === undefined || remaining <= 0) return { overdue: false, pace, remaining };
-  if (burndown.today < burndown.start) {
-    const days = burndown.end - burndown.start + 1;
-    return { need: (remaining / Math.max(1, days)) * sprintDays, overdue: false, pace, remaining };
-  }
-  return { need: remaining, overdue: true, pace, remaining };
+  const { remaining, weight, end } = burndown;
+  const weightOf = (from: number, to: number): number => {
+    let sum = 0;
+    for (let day = from; day <= to; day++) sum += weight(day);
+    return sum;
+  };
+  const from = dayNumber(sprintStart) as number;
+  const to = dayNumber(sprintEnd) as number;
+  const pace = burndown.forecast ? burndown.forecast.rate * weightOf(from, to) : undefined;
+  if (end === undefined || remaining <= 0) return { overdue: false, pace, remaining };
+  if (end <= burndown.today && burndown.today >= burndown.start)
+    return { need: remaining, overdue: true, pace, remaining };
+  if (from > end) return { need: 0, overdue: false, pace, remaining };
+  // The days the rest is spread over: from tomorrow, or from the start of a stream not
+  // started yet; only days off among them — each taken as a workday.
+  const first = burndown.today < burndown.start ? burndown.start : burndown.today + 1;
+  const left = weightOf(first, end);
+  const share =
+    left > 0
+      ? weightOf(Math.max(from, first), Math.min(to, end)) / left
+      : (Math.min(to, end) - Math.max(from, first) + 1) / Math.max(1, end - first + 1);
+  // A running sprint: what it burnt already is part of what it took.
+  let burnt = 0;
+  for (let day = Math.max(from, burndown.start); day <= Math.min(to, burndown.today); day++)
+    burnt += burndown.burnt[day - burndown.start] ?? 0;
+  return { need: burnt + remaining * Math.max(0, share), overdue: false, pace, remaining };
 }
 
 /** A task on the plan screen with what the screen marks on it. */
