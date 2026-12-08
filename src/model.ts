@@ -141,6 +141,13 @@ export interface StreamFrontmatter {
    * (see `Stream.performerPaths`); used by the sprint planning (see `sprintPlan.ts`).
    */
   performers: string[];
+  /**
+   * `burndown_plan`: the substream whose `start` / `end` the burndown's plan follows
+   * (the development stage, say), as the raw **linkpath** of the wikilink (see
+   * `parent`). Absent — the stream's own dates. Resolved by the repository (see
+   * `Stream.burndownPlanPath`).
+   */
+  burndownPlan?: string;
   /** `tracker`: the tracker the stream's tasks come from (`jira`); one stream, one tracker. */
   tracker?: string;
   /** `tracker_parent`: the container of the stream's tasks in the tracker — Jira's epic key. */
@@ -197,6 +204,12 @@ export interface Stream extends StreamFrontmatter {
   ownerPath: string | null;
   /** Vault paths of the person notes `performers` resolves to (persons of the project). */
   performerPaths: string[];
+  /**
+   * Vault path of the substream `burndown_plan` resolves to — a stream whose `parent`
+   * is this one — or `null` (the plan follows the stream's own dates). Filled by the
+   * repository.
+   */
+  burndownPlanPath: string | null;
 }
 
 /** The full hierarchy returned by the repository. */
@@ -466,6 +479,7 @@ export function parseStreamFrontmatter(fm: RawFrontmatter | undefined): StreamFr
   const created = asTrimmedString(fm.created);
   const updated = asTrimmedString(fm.updated);
   const owner = asTrimmedString(fm.owner);
+  const burndownPlan = asTrimmedString(fm.burndown_plan);
 
   if (!title || !project || !isStreamStatus(fm.status) || !created || !updated) {
     return null;
@@ -487,6 +501,7 @@ export function parseStreamFrontmatter(fm: RawFrontmatter | undefined): StreamFr
     dependsOn: parseDependsOn(fm.depends_on),
     owner: owner === undefined ? undefined : linkpathOf(owner) || undefined,
     performers: parseDependsOn(fm.performers),
+    burndownPlan: burndownPlan === undefined ? undefined : linkpathOf(burndownPlan) || undefined,
     tracker: asTrimmedString(fm.tracker)?.toLowerCase(),
     trackerParent: asTrimmedString(fm.tracker_parent),
   };

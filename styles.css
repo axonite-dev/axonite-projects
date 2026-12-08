@@ -4448,6 +4448,7 @@
 }
 
 .axonite-projects-burndown-svg .is-ideal {
+  fill: none;
   stroke: var(--text-muted);
   stroke-width: 1.5;
   stroke-dasharray: 6 4;

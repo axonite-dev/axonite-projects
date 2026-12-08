@@ -1448,6 +1448,11 @@ export class ProjectsRepository {
           fm.parent = this.streamLink(renamed, source.path, title);
         });
       }
+      if (other.burndownPlanPath === stream.path) {
+        await this.app.fileManager.processFrontMatter(source, (fm) => {
+          fm.burndown_plan = this.streamLink(renamed, source.path, title);
+        });
+      }
       if (other.dependsOnPaths.includes(stream.path)) {
         const links = [
           ...other.dependsOnPaths.flatMap((path) => {
@@ -2050,6 +2055,22 @@ export class ProjectsRepository {
   }
 
   /**
+   * Writes a stream's `burndown_plan:` — a link to the substream at `planPath` whose
+   * dates the burndown's plan follows — or removes the field when `planPath` is `null`
+   * (the stream's own dates). A plain frontmatter write, no log entry.
+   */
+  async setStreamBurndownPlan(path: string, planPath: string | null): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return;
+    const plan = planPath === null ? null : this.app.vault.getAbstractFileByPath(planPath);
+    const link = plan instanceof TFile ? this.streamLink(plan, path) : null;
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      if (link === null) delete fm.burndown_plan;
+      else fm.burndown_plan = link;
+    });
+  }
+
+  /**
    * Writes a stream's `performers:` — wikilinks to the person notes at `personPaths` —
    * or removes the field for an empty list (anybody may do the work). No log entry.
    */
@@ -2419,6 +2440,7 @@ export class ProjectsRepository {
       danglingDependsOn: [],
       ownerPath: null,
       performerPaths: [],
+      burndownPlanPath: null,
     };
   }
 
@@ -2436,6 +2458,7 @@ export class ProjectsRepository {
     };
     for (const stream of project.streams) {
       stream.parentPath = stream.parent ? resolve(stream.parent, stream) : null;
+      stream.burndownPlanPath = stream.burndownPlan ? resolve(stream.burndownPlan, stream) : null;
       stream.dependsOnPaths = [];
       stream.danglingDependsOn = [];
       for (const raw of stream.dependsOn) {
@@ -2443,6 +2466,11 @@ export class ProjectsRepository {
         if (path === null) stream.danglingDependsOn.push(raw);
         else if (!stream.dependsOnPaths.includes(path)) stream.dependsOnPaths.push(path);
       }
+    }
+    // The burndown follows only a substream of the stream; anything else — its own dates.
+    for (const stream of project.streams) {
+      const plan = project.streams.find((other) => other.path === stream.burndownPlanPath);
+      if (plan?.parentPath !== stream.path) stream.burndownPlanPath = null;
     }
   }
 }

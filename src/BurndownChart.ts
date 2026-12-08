@@ -1,18 +1,20 @@
 /**
  * The tasks screen's burndown (the header's «Burndown» toggle): the stream's story
- * points left day by day (the fact) against the straight line to its `end` (the plan).
- * Read-only; the numbers come from {@link computeBurndown}.
+ * points left day by day (the fact) against the plan to its `end`, burning on workdays only.
+ * The plan's line spans the stream's dates or a substream's ({@link BurndownPlan}) — the
+ * axis and the rest stay the stream's. Read-only; the numbers come from
+ * {@link computeBurndown}.
  */
 
-import { setIcon, setTooltip } from "obsidian";
+import { Menu, setIcon, setTooltip } from "obsidian";
 import { isDayOff, WorkCalendar } from "@/calendar";
-import type { Stream } from "@/model";
 import { formatEstimate, StreamTask } from "@/tasks";
 import {
   Burndown,
   BurndownSprintInput,
   computeBurndown,
   dayString,
+  dayNumber,
   forecastAt,
   rulerAt,
   ForecastBasis,
@@ -21,6 +23,24 @@ import {
   idealAt,
   weekday,
 } from "@/burndown";
+
+/** A stream the plan may follow: the stream itself or one of its substreams. */
+export interface BurndownPlanChoice {
+  path: string;
+  title: string;
+  start?: string;
+  end?: string;
+}
+
+/** Whose dates the plan's line spans, and how the screen picks them. */
+export interface BurndownPlan {
+  /** The stream first, then its substreams. */
+  choices: readonly BurndownPlanChoice[];
+  /** The one followed — one of `choices`. */
+  current: BurndownPlanChoice;
+  /** Follows another choice (the stream's own path — its own dates). */
+  pick(path: string): void;
+}
 
 /** The forecast's basis, one for every stream (plugin settings); `set` stores it and redraws. */
 export interface ForecastBasisStore {
@@ -170,7 +190,7 @@ function paintHead(head: HTMLElement, data: Burndown): void {
 export function renderBurndown(
   container: HTMLElement,
   tasks: readonly StreamTask[],
-  stream: Stream,
+  plan: BurndownPlan,
   today: string,
   sprints: readonly BurndownSprintInput[],
   basisStore: ForecastBasisStore,
@@ -179,17 +199,34 @@ export function renderBurndown(
 ): () => void {
   const basis = basisStore.get();
   let rulerValue = ruler.value;
+  const stream = plan.choices[0] ?? plan.current;
+  const own = plan.current.path === stream.path;
+  // A substream bounds the plan's line only: the axis, the deadline and the rest stay the stream's.
+  const window = own ? undefined : { start: plan.current.start, end: plan.current.end };
   const compute = (): Burndown =>
-    computeBurndown(tasks, stream.start, stream.end, today, sprints, basis, rulerValue);
+    computeBurndown(
+      tasks,
+      stream.start,
+      stream.end,
+      today,
+      sprints,
+      basis,
+      rulerValue,
+      calendar,
+      window,
+    );
   let data = compute();
   const root = container.createDiv({ cls: "axonite-projects-burndown" });
   const head = root.createDiv({ cls: "axonite-projects-burndown-head" });
   paintHead(head, data);
+  if (plan.choices.length > 1) renderPlanPicker(root, plan);
 
+  const whose = own ? "стрима" : `подстрима «${plan.current.title}»`;
   const notes: string[] = [];
-  if (data.end === undefined) notes.push("У стрима нет даты окончания — плановой прямой нет.");
+  if (plan.current.end === undefined)
+    notes.push(`У ${whose} нет даты окончания — плановой линии нет.`);
   else if (!data.ideal && data.scope > 0)
-    notes.push("До срока стрима в объёме не было задач — плановой прямой нет.");
+    notes.push(`До срока ${whose} в объёме не было задач — плановой линии нет.`);
   if (data.unestimated > 0)
     notes.push(`Без оценки: ${tasksWord(data.unestimated)} — на графике не учтены.`);
   if (data.undated > 0)
@@ -290,6 +327,44 @@ export function renderBurndown(
     observer.disconnect();
     root.remove();
   };
+}
+
+/** `d.MM – d.MM` of a choice's dates, or what it lacks. */
+function choiceDates(choice: BurndownPlanChoice): string {
+  const start = dayNumber(choice.start);
+  const end = dayNumber(choice.end);
+  if (start === undefined && end === undefined) return "без сроков";
+  return `${start === undefined ? "…" : shortDate(start)} – ${end === undefined ? "…" : shortDate(end)}`;
+}
+
+/**
+ * «План — по срокам подстрима «Разработка» (1.12 – 19.12)»: the dotted-underlined part
+ * opens a menu of the stream and its substreams, the followed one ticked.
+ */
+function renderPlanPicker(root: HTMLElement, plan: BurndownPlan): void {
+  const line = root.createDiv({ cls: "axonite-projects-burndown-basis" });
+  const own = plan.current.path === plan.choices[0]?.path;
+  line.appendText("План — по срокам ");
+  const pick = line.createSpan({
+    cls: "axonite-projects-capacity-stat",
+    text: own ? "стрима" : `подстрима «${plan.current.title}»`,
+  });
+  setTooltip(pick, "Выбрать, по чьим срокам строить план");
+  line.appendText(` (${choiceDates(plan.current)}).`);
+  pick.addEventListener("click", (event) => {
+    const menu = new Menu();
+    plan.choices.forEach((choice, i) => {
+      menu.addItem((item) =>
+        item
+          .setTitle(`${i === 0 ? "Весь стрим" : choice.title} · ${choiceDates(choice)}`)
+          .setChecked(choice.path === plan.current.path)
+          .onClick(() => {
+            if (choice.path !== plan.current.path) plan.pick(choice.path);
+          }),
+      );
+    });
+    menu.showAtMouseEvent(event);
+  });
 }
 
 /**
@@ -527,8 +602,9 @@ function draw(
 
   // The plan.
   if (data.ideal) {
-    const { from, value, to } = data.ideal;
-    svg(root, "line", { x1: x(from), y1: y(value), x2: x(to), y2: y(0) }, "is-ideal");
+    const { from, points } = data.ideal;
+    const line = points.map((v, i) => `${x(from + i)},${y(v)}`);
+    svg(root, "polyline", { points: line.join(" ") }, "is-ideal");
   }
 
   // The forecast: from today's point down to zero at the recent pace (cut at the axis' end).

@@ -19,7 +19,12 @@ import { renderIntegrationLogo } from "@/AxoniteProjectsSettingTab";
 import { INTEGRATIONS } from "@/integrations";
 import { TaskFilterButton } from "@/TaskFilterPopup";
 import { autoLayoutPositions } from "@/taskLayout";
-import { ForecastBasisStore, renderBurndown } from "@/BurndownChart";
+import {
+  BurndownPlan,
+  BurndownPlanChoice,
+  ForecastBasisStore,
+  renderBurndown,
+} from "@/BurndownChart";
 import { burndownSprints } from "@/burndown";
 import { withPlannedSprints } from "@/sprintPlan";
 import { renderTaskOverview, sprintDates } from "@/TaskOverview";
@@ -540,6 +545,42 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     return true;
   }
 
+  /**
+   * Whose dates the burndown's plan line spans: the stream's own, or the substream its
+   * `burndown_plan` names; picking one writes that field.
+   */
+  private burndownPlan(stream: Stream): BurndownPlan {
+    const choice = (s: Stream): BurndownPlanChoice => ({
+      path: s.path,
+      title: s.title,
+      start: s.start,
+      end: s.end,
+    });
+    const choices = [
+      choice(stream),
+      ...(this.project?.streams ?? [])
+        .filter((s) => s.parentPath === stream.path)
+        .sort(
+          (a, b) =>
+            (a.start ?? "9999").localeCompare(b.start ?? "9999") || a.title.localeCompare(b.title),
+        )
+        .map(choice),
+    ];
+    const current = choices.find((c) => c.path === stream.burndownPlanPath) ?? choices[0];
+    return {
+      choices,
+      current,
+      pick: (path) => {
+        void this.repository
+          .setStreamBurndownPlan(stream.path, path === stream.path ? null : path)
+          .catch((error) => {
+            console.error("Axonite Projects: не удалось выбрать план burndown", error);
+            new Notice("Axonite Projects: не удалось выбрать план. Подробности в консоли.");
+          });
+      },
+    };
+  }
+
   /** `true` when the task was dragged into its slot (it no longer follows its dependencies). */
   private isPinned(path: string): boolean {
     return this.positions.get(path)?.slot !== undefined;
@@ -621,7 +662,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       this.disposeBurndown = renderBurndown(
         root,
         this.tasks,
-        this.stream,
+        this.burndownPlan(this.stream),
         localDay(new Date()),
         burndownSprints(this.tasks, this.project?.teams ?? []),
         this.basisStore,

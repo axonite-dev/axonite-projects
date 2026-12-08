@@ -1,6 +1,6 @@
 /**
  * The burndown of a stream's tasks: the story points left day by day against the
- * planned straight line to the stream's `end`. Pure logic — the drawing is
+ * plan to the stream's `end` — burning on the project's workdays only. Pure logic — the drawing is
  * `renderBurndown` in `BurndownChart.ts`.
  *
  * Days are the axis' cells; a **boundary** `b` is the moment between them — `0` before
@@ -12,6 +12,7 @@
  * Estimates are today's — there is no history of them.
  */
 
+import { isDayOff, PLAIN_WEEK, WorkCalendar } from "@/calendar";
 import type { StreamTask } from "@/tasks";
 import type { Team } from "@/teams";
 
@@ -116,11 +117,14 @@ export interface Burndown {
   /** Points taken out of the scope (canceled) on each day. */
   dropped: number[];
   /**
-   * The plan: a straight line from `from` (the first boundary with points in scope) to
-   * zero at the end of the deadline's day; absent without a deadline or any scope
-   * before it.
+   * The plan: from `value` at `from` (the first boundary with points in scope) to zero
+   * at the end of the deadline's day (`to`), burning evenly over the workdays of the
+   * project's calendar — flat over weekends and holidays (straight when the window has
+   * no workday). `points[i]` is its value at boundary `from + i`. A window starting
+   * after today starts from today's remainder. Absent without a deadline or any scope
+   * before it (see {@link planLine}).
    */
-  ideal?: { from: number; value: number; to: number };
+  ideal?: { from: number; value: number; to: number; points: number[] };
   /**
    * The forecast: the points left today burnt at the pace of the last
    * {@link FORECAST_WINDOW} days (from the axis' start when it is nearer) — a straight
@@ -179,12 +183,75 @@ interface TaskSpan {
   canceled: boolean;
 }
 
+/**
+ * The plan's values at boundaries `from … to`: `value` burnt evenly over the workdays
+ * between them (day `start + b` lies between boundaries `b` and `b + 1`), every day
+ * when none of them is a workday.
+ */
+function planPoints(
+  value: number,
+  start: number,
+  from: number,
+  to: number,
+  calendar: WorkCalendar,
+): number[] {
+  const burns: boolean[] = [];
+  for (let b = from; b < to; b++) burns.push(!isDayOff(start + b, calendar));
+  const workdays = burns.filter(Boolean).length;
+  const share = workdays > 0 ? burns.map((w) => (w ? 1 : 0)) : burns.map(() => 1);
+  const total = workdays > 0 ? workdays : burns.length;
+  const points = [value];
+  let done = 0;
+  for (const s of share) {
+    done += s;
+    points.push(total > 0 ? value * (1 - done / total) : 0);
+  }
+  return points;
+}
+
+/**
+ * The plan of a window from boundary `from` to boundary `to` (relative to the axis'
+ * `start`) over the fact `actual`: from the first boundary at or after `from` with
+ * points left — today's remainder at `from` when the window starts after today (a
+ * boundary before the axis reads as its first) — down to zero at `to`, burning on
+ * workdays only. `undefined` for an empty window or no points. Also the preview of the
+ * plan's ends being dragged on the chart.
+ */
+export function planLine(
+  actual: readonly number[],
+  start: number,
+  from: number,
+  to: number,
+  calendar: WorkCalendar = PLAIN_WEEK,
+): Burndown["ideal"] {
+  if (to <= from || actual.length === 0) return undefined;
+  if (from >= actual.length) {
+    const value = actual[actual.length - 1];
+    return value > 0
+      ? { from, value, to, points: planPoints(value, start, from, to, calendar) }
+      : undefined;
+  }
+  for (let b = Math.max(0, from); b < Math.min(to, actual.length); b++) {
+    if (actual[b] > 0)
+      return {
+        from: b,
+        value: actual[b],
+        to,
+        points: planPoints(actual[b], start, b, to, calendar),
+      };
+  }
+  return undefined;
+}
+
 /** The plan's value at boundary `b`; `undefined` outside it. */
 export function idealAt(burndown: Burndown, b: number): number | undefined {
   const ideal = burndown.ideal;
   if (!ideal || b < ideal.from || b > ideal.to) return undefined;
-  if (ideal.to === ideal.from) return 0;
-  return ideal.value * (1 - (b - ideal.from) / (ideal.to - ideal.from));
+  const i = b - ideal.from;
+  const lo = Math.floor(i);
+  const at = ideal.points[lo];
+  if (lo === i || lo + 1 >= ideal.points.length) return at;
+  return at + (ideal.points[lo + 1] - at) * (i - lo);
 }
 
 /** The forecast's value at boundary `b`; `undefined` outside it (before today, past zero). */
@@ -264,6 +331,14 @@ export function computeBurndown(
   basis: ForecastBasis = DEFAULT_FORECAST_BASIS,
   /** The ruler's SP per sprint; none when absent or not positive. */
   ruler?: number,
+  /** The project's work calendar: the plan burns on its workdays only. */
+  calendar: WorkCalendar = PLAIN_WEEK,
+  /**
+   * The plan line's own window (a substream's dates, `YYYY-MM-DD`): the line runs from
+   * its start (else the axis') to zero at the end of its end's day — none without an
+   * end. Absent — the stream's. The axis is widened to it; the deadline stays `streamEnd`.
+   */
+  planWindow?: { start?: string; end?: string },
 ): Burndown {
   const todayDay = dayNumber(today) as number;
   let unestimated = 0;
@@ -290,12 +365,19 @@ export function computeBurndown(
 
   const known = raw.flatMap((t) => [t.added, t.closed]).filter((d): d is number => d !== undefined);
   const end = dayNumber(streamEnd);
-  const start =
+  const axisStart =
     dayNumber(streamStart) ??
     (raw.some((t) => t.added !== undefined)
       ? Math.min(...raw.flatMap((t) => (t.added === undefined ? [] : [t.added])))
       : Math.min(todayDay, end ?? todayDay));
-  let last = Math.max(start, todayDay, end ?? start, ...known);
+  const planStart = dayNumber(planWindow?.start);
+  const planEnd = planWindow ? dayNumber(planWindow.end) : end;
+  const start = Math.min(
+    axisStart,
+    ...(planStart === undefined ? [] : [planStart]),
+    ...(planWindow && planEnd !== undefined ? [planEnd] : []),
+  );
+  let last = Math.max(start, todayDay, end ?? start, planEnd ?? start, ...known);
 
   // Points done within [from, to] (days, inclusive).
   const burntBetween = (from: number, to: number): number =>
@@ -433,16 +515,11 @@ export function computeBurndown(
     }
   }
 
-  let ideal: Burndown["ideal"];
-  if (end !== undefined && end >= start) {
-    const to = end - start + 1;
-    for (let b = 0; b < Math.min(to, actual.length); b++) {
-      if (actual[b] > 0) {
-        ideal = { from: b, value: actual[b], to };
-        break;
-      }
-    }
-  }
+  const planFrom = planStart ?? start;
+  const ideal =
+    planEnd !== undefined && planEnd >= planFrom
+      ? planLine(actual, start, planFrom - start, planEnd - start + 1, calendar)
+      : undefined;
 
   const scope = spans.reduce((sum, s) => (s.canceled ? sum : sum + s.points), 0);
   return {
