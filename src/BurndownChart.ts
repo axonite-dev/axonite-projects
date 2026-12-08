@@ -15,6 +15,8 @@ import {
   computeBurndown,
   dayString,
   dayNumber,
+  BurnLine,
+  burnLineAt as lineAt,
   forecastAt,
   rulerAt,
   ForecastBasis,
@@ -83,6 +85,11 @@ function svg<K extends keyof SVGElementTagNameMap>(
   if (cls) el.setAttribute("class", cls);
   parent.appendChild(el);
   return el;
+}
+
+/** A sprint's weight in words: «10 раб. дн.» or «54 чел.-дн.». */
+function unitsText(data: Burndown): string {
+  return `${round(data.sprintUnits, 1)} ${data.units === "capacity" ? "чел.-дн." : "раб. дн."}`;
 }
 
 /** `d.MM` of a day number. */
@@ -270,7 +277,12 @@ export function renderBurndown(
       data.forecast?.basis.kind === "sprints" ? data.forecast.basis.perSprint : undefined;
     if (typical !== undefined) input.placeholder = round(typical, 1);
     if (rulerValue !== undefined) input.value = String(rulerValue);
-    row.createSpan({ text: `SP в спринт (${round(data.sprintDays, 1)} дн.)` });
+    row.createSpan({ text: `SP в спринт (${unitsText(data)})` });
+    if (data.units === "capacity")
+      setTooltip(
+        row,
+        "Линейка идёт по ёмкости каждого спринта: в спринт с отпусками и праздниками — меньше",
+      );
     const result = row.createSpan({ cls: "axonite-projects-burndown-ruler-result" });
     const clear = row.createEl("button", {
       cls: "axonite-projects-burndown-ruler-clear clickable-icon",
@@ -400,7 +412,7 @@ function renderNeed(line: HTMLElement, data: Burndown, pick: (value: number) => 
       ? undefined
       : forecast.basis.kind === "sprints"
         ? forecast.basis.perSprint
-        : forecast.rate * data.sprintDays;
+        : forecast.rate * data.sprintUnits;
   if (pace === undefined || pace <= 0) {
     line.appendText(data.stalled ? " — сейчас темп нулевой." : ".");
     return;
@@ -433,7 +445,7 @@ function renderBasis(root: HTMLElement, data: Burndown, store: ForecastBasisStor
     const window = days(FORECAST_WINDOW);
     if (forecast?.basis.kind === "days") {
       line.appendText(
-        `Прогноз — по темпу за последние ${window}: ${round(forecast.rate, 2)} SP в день.`,
+        `Прогноз — по темпу за последние ${window}: ${round(forecast.rate, 2)} SP в рабочий день.`,
       );
     } else line.appendText(`Прогноза нет: за последние ${window} ничего не закрыто.`);
     line.appendText(
@@ -471,14 +483,23 @@ function renderBasis(root: HTMLElement, data: Burndown, store: ForecastBasisStor
   );
   span.addEventListener("click", () => store.set({ ...asked, window: next }));
   const perSprint = forecast?.basis.kind === "sprints" ? forecast.basis.perSprint : 0;
+  const capacity = data.units === "capacity";
   line.appendText(" — ");
   const value = line.createSpan({
     cls: "axonite-projects-burndown-basis-value",
-    text: `${round(perSprint, 1)} SP в спринт`,
+    text: capacity
+      ? `${round(forecast?.rate ?? 0, 2)} SP на чел.-день`
+      : `${round(perSprint, 1)} SP в спринт`,
   });
   setTooltip(
     value,
-    counted.map((sprint) => `${sprint.name}: ${formatEstimate(sprint.done)} SP`).join("\n"),
+    counted
+      .map((sprint) =>
+        capacity && sprint.capacity
+          ? `${sprint.name}: ${formatEstimate(sprint.done)} SP / ${round(sprint.capacity, 1)} чел.-дн. = ${round(sprint.done / sprint.capacity, 2)}`
+          : `${sprint.name}: ${formatEstimate(sprint.done)} SP`,
+      )
+      .join("\n"),
   );
   if (idle > 0) {
     line.appendText(" (");
@@ -493,7 +514,9 @@ function renderBasis(root: HTMLElement, data: Burndown, store: ForecastBasisStor
   }
   if (forecast?.basis.kind === "sprints") {
     line.appendText(
-      ` (${round(forecast.basis.sprintDays, 1)} дн.), ${round(forecast.rate, 2)} SP в день.`,
+      capacity
+        ? ` — ≈ ${round(perSprint, 1)} SP в спринт ёмкостью ${unitsText(data)}; дальше — по ёмкости каждого спринта.`
+        : ` (${unitsText(data)}), ${round(forecast.rate, 2)} SP в рабочий день.`,
     );
   } else line.appendText(".");
   line.appendText(" Рост объёма не учтён.");
@@ -578,7 +601,9 @@ function draw(
       label.textContent =
         !sprint.ended && w >= 72 ? `взято ${formatEstimate(points)}` : formatEstimate(points);
     }
-    const dates = `${shortDate(sprint.start)} – ${shortDate(sprint.end)}`;
+    const dates =
+      `${shortDate(sprint.start)} – ${shortDate(sprint.end)}` +
+      (sprint.capacity !== undefined ? ` · ${round(sprint.capacity, 1)} чел.-дн.` : "");
     const tip = sprint.ended
       ? `${sprint.name} · ${dates}\nЗакрыто: ${formatEstimate(sprint.done)} SP` +
         (sprint.active ? "" : "\nЗадач стрима в работе не было — в прогноз не входит")
@@ -607,16 +632,20 @@ function draw(
     svg(root, "polyline", { points: line.join(" ") }, "is-ideal");
   }
 
-  // The forecast: from today's point down to zero at the recent pace (cut at the axis' end).
+  // A forecast-like line's vertices, cut at the axis' end: a day's boundaries, then zero.
+  const burnPoints = (line: BurnLine): string => {
+    const end = Math.min(line.to, data.days);
+    const at = (b: number): number => lineAt(line, b) ?? 0;
+    const vertices: string[] = [];
+    for (let b = line.from; b < end; b++) vertices.push(`${x(b)},${y(at(b))}`);
+    vertices.push(`${x(end)},${y(at(end))}`);
+    return vertices.join(" ");
+  };
+
+  // The forecast: from today's point down to zero at the recent pace, day by day.
   if (data.forecast) {
     const to = Math.min(data.forecast.to, data.days);
-    const value = forecastAt(data, to) ?? 0;
-    svg(
-      root,
-      "line",
-      { x1: x(now), y1: y(data.remaining), x2: x(to), y2: y(value) },
-      "is-forecast",
-    );
+    svg(root, "polyline", { points: burnPoints(data.forecast) }, "is-forecast");
     if (data.forecast.to <= data.days) {
       svg(root, "circle", { cx: x(to), cy: y(0), r: 3.5 }, "is-forecast-dot");
       const label = svg(root, "text", { x: x(to), y: y(0) - 8 }, "is-forecast-label");
@@ -627,8 +656,7 @@ function draw(
   // The ruler: the same kind of line at the pace asked.
   if (data.ruler) {
     const to = Math.min(data.ruler.to, data.days);
-    const value = rulerAt(data, to) ?? 0;
-    svg(root, "line", { x1: x(now), y1: y(data.remaining), x2: x(to), y2: y(value) }, "is-ruler");
+    svg(root, "polyline", { points: burnPoints(data.ruler) }, "is-ruler");
     if (data.ruler.to <= data.days) {
       svg(root, "circle", { cx: x(to), cy: y(0), r: 3.5 }, "is-ruler-dot");
       // Above the forecast's label when the two would meet.
@@ -657,6 +685,8 @@ function draw(
 
   // Hover: a guide at the nearest day's end and the day's numbers.
   const guide = svg(root, "line", { x1: 0, x2: 0, y1: PAD.top, y2: PAD.top + plotH }, "is-guide");
+  // The plan's own dot, under the main one (fact, else forecast, else ruler).
+  const planDot = svg(root, "circle", { cx: 0, cy: 0, r: 4 }, "is-guide-dot is-ideal-dot");
   const dot = svg(root, "circle", { cx: 0, cy: 0, r: 4 }, "is-guide-dot");
   const tip = chart.createDiv({ cls: "axonite-projects-burndown-tip" });
   const hit = svg(
@@ -705,7 +735,12 @@ function draw(
     root.addClass("is-hovered");
     guide.setAttribute("x1", String(x(b)));
     guide.setAttribute("x2", String(x(b)));
-    const shown = left ?? ahead ?? asked ?? plan;
+    const shown = left ?? ahead ?? asked;
+    planDot.toggleClass("is-hidden", plan === undefined);
+    if (plan !== undefined) {
+      planDot.setAttribute("cx", String(x(b)));
+      planDot.setAttribute("cy", String(y(plan)));
+    }
     dot.toggleClass("is-hidden", shown === undefined);
     if (shown !== undefined) {
       dot.setAttribute("cx", String(x(b)));

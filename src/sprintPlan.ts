@@ -185,8 +185,8 @@ export function streamNeed(
     calendar,
     basis,
   );
-  const { remaining, sprintDays } = burndown;
-  const pace = burndown.forecast ? burndown.forecast.rate * sprintDays : undefined;
+  const { remaining, sprintDays, sprintUnits } = burndown;
+  const pace = burndown.forecast ? burndown.forecast.rate * sprintUnits : undefined;
   if (burndown.required)
     return { need: burndown.required.perSprint, overdue: false, pace, remaining };
   if (burndown.end === undefined || remaining <= 0) return { overdue: false, pace, remaining };

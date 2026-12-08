@@ -4455,6 +4455,7 @@
 }
 
 .axonite-projects-burndown-svg .is-forecast {
+  fill: none;
   stroke: var(--interactive-accent);
   stroke-width: 2;
   stroke-dasharray: 2 4;
@@ -4473,6 +4474,7 @@
 }
 
 .axonite-projects-burndown-svg .is-ruler {
+  fill: none;
   stroke: var(--color-orange);
   stroke-width: 2;
   stroke-dasharray: 8 3 2 3;
@@ -4538,6 +4540,10 @@
   fill: var(--interactive-accent);
   stroke: var(--background-primary);
   stroke-width: 1.5;
+}
+
+.axonite-projects-burndown-svg .is-guide-dot.is-ideal-dot {
+  fill: var(--text-muted);
 }
 
 .axonite-projects-burndown-svg .is-guide {

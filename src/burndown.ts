@@ -41,6 +41,8 @@ export interface BurndownSprintInput {
   name: string;
   start: string;
   end: string;
+  /** The team's person-days in the sprint (`capacity_days`, else computed), when known. */
+  capacity?: number;
 }
 
 /** A sprint on the axis with the stream's points burnt in it. */
@@ -48,6 +50,10 @@ export interface SprintBurn {
   name: string;
   start: number;
   end: number;
+  /** The sprint's workdays by the project's calendar. */
+  workdays: number;
+  /** The team's person-days in it, when known (see {@link BurndownSprintInput.capacity}). */
+  capacity?: number;
   /** The stream's `done` points `finished` within the sprint's days. */
   done: number;
   /** The sprint is over (it ended before today). */
@@ -66,12 +72,23 @@ export interface SprintBurn {
   active: boolean;
 }
 
-/** A straight line from today's point down to zero at `rate` SP per day (boundary `to`, day `finish`). */
+/**
+ * A line from today's point down to zero: every day after today burns `rate` SP per
+ * unit of its weight — a workday 1, a day off 0, or, by sprints' capacity, the sprint's
+ * person-days spread over its workdays (see {@link Burndown.units}). `points[k]` is its
+ * value at boundary `from + k` (`from` — the end of today), down to boundary `to`
+ * (fractional) where it reaches zero, on day `finish`.
+ */
 export interface BurnLine {
   rate: number;
+  from: number;
+  points: number[];
   to: number;
   finish: number;
 }
+
+/** A line still above zero after this many days is not drawn (the pace is all but nil). */
+const MAX_LINE_DAYS = 3650;
 
 /** Without sprints, the length of a sprint the ruler's SP per sprint is spread over. */
 export const DEFAULT_SPRINT_DAYS = 14;
@@ -126,36 +143,46 @@ export interface Burndown {
    */
   ideal?: { from: number; value: number; to: number; points: number[] };
   /**
-   * The forecast: the points left today burnt at the pace of the last
-   * {@link FORECAST_WINDOW} days (from the axis' start when it is nearer) — a straight
-   * line from today's point to zero at boundary `to` (fractional; it may lie past the
-   * axis when the finish is further than {@link FORECAST_HORIZON}); `rate` is SP per
-   * day, `finish` the day it reaches zero. Absent before the start, with nothing left,
-   * or when nothing was burnt in the window (then {@link stalled}).
+   * The forecast: the points left today burnt at the pace of the counted sprints (or of
+   * the last {@link FORECAST_WINDOW} days) — a {@link BurnLine} from today's point,
+   * broken by the days' weights (it may run past the axis when the finish is further
+   * than {@link FORECAST_HORIZON}); `rate` is SP per unit of weight. Absent before the
+   * start, with nothing left, or when nothing was burnt (then {@link stalled}).
    */
   forecast?: {
-    /** SP per day. */
-    rate: number;
     /**
-     * What the pace was read from: the sprints counted (their statistic `perSprint` SP,
-     * their mean length `sprintDays`), or the last `days` days when there are none.
+     * What the pace was read from: the sprints counted (their statistic `perSprint` SP
+     * a sprint of {@link sprintUnits}, their mean length `sprintDays`), or the last
+     * `days` days when there are none.
      */
     basis:
       | { kind: "sprints"; counted: number; perSprint: number; sprintDays: number }
       | { kind: "days"; days: number };
   } & BurnLine;
   /**
-   * The ruler: what if the stream took `perSprint` SP a sprint — a line from today's
-   * point like the forecast's, at `perSprint` / {@link sprintDays} SP a day.
+   * The ruler: what if the stream took `perSprint` SP a sprint of {@link sprintUnits} —
+   * a {@link BurnLine} like the forecast's, at `perSprint / sprintUnits` a unit.
    */
   ruler?: { perSprint: number } & BurnLine;
+  /**
+   * What a day weighs: `capacity` — the sprint's person-days spread over its workdays
+   * (the counted sprints all have their capacity; a day in no sprint with one takes
+   * their mean per workday), `workdays` — a workday 1. A day off weighs 0 either way.
+   */
+  units: "workdays" | "capacity";
+  /**
+   * A sprint's weight in {@link units}: the counted sprints' mean person-days (or
+   * workdays), else every sprint's workdays, else those of {@link DEFAULT_SPRINT_DAYS}.
+   */
+  sprintUnits: number;
   /** A sprint's length in days: the forecast's sprints' mean, else every sprint's, else 14. */
   sprintDays: number;
   /**
    * What it takes to make the deadline: the points left today burnt by the end of
-   * `end`'s day — `perSprint` SP a sprint of {@link sprintDays}, over `days` days (from
-   * tomorrow) that make `sprints` sprints. Absent without a deadline, before the start,
-   * with nothing left, or when the deadline is today or past (`days` ≤ 0 is not given).
+   * `end`'s day — `perSprint` SP a sprint of {@link sprintUnits}, over the weight of
+   * the `days` days from tomorrow (that make `sprints` sprints of {@link sprintDays}).
+   * Absent without a deadline, before the start, with nothing left, or when the
+   * deadline is today or past (`days` ≤ 0 is not given).
    */
   required?: { perSprint: number; days: number; sprints: number };
   /** Nothing was burnt in the forecast's window while points are left. */
@@ -181,6 +208,13 @@ interface TaskSpan {
   /** Day index it was closed, when it is. */
   closed?: number;
   canceled: boolean;
+}
+
+/** The workdays among days `from … to` (inclusive) by the calendar. */
+function workdaysBetween(from: number, to: number, calendar: WorkCalendar): number {
+  let count = 0;
+  for (let day = from; day <= to; day++) if (!isDayOff(day, calendar)) count++;
+  return count;
 }
 
 /**
@@ -256,24 +290,54 @@ export function idealAt(burndown: Burndown, b: number): number | undefined {
 
 /** The forecast's value at boundary `b`; `undefined` outside it (before today, past zero). */
 export function forecastAt(burndown: Burndown, b: number): number | undefined {
-  return lineAt(burndown, burndown.forecast, b);
+  return burnLineAt(burndown.forecast, b);
 }
 
 /** The ruler's value at boundary `b`; `undefined` outside it. */
 export function rulerAt(burndown: Burndown, b: number): number | undefined {
-  return lineAt(burndown, burndown.ruler, b);
+  return burnLineAt(burndown.ruler, b);
 }
 
-function lineAt(burndown: Burndown, line: BurnLine | undefined, b: number): number | undefined {
-  const now = burndown.actual.length - 1;
-  if (!line || b < now || b > line.to) return undefined;
-  return Math.max(0, burndown.remaining - line.rate * (b - now));
+/** A {@link BurnLine}'s value at boundary `b`; `undefined` outside it. */
+export function burnLineAt(line: BurnLine | undefined, b: number): number | undefined {
+  if (!line || b < line.from || b > line.to) return undefined;
+  const k = b - line.from;
+  const lo = Math.floor(k);
+  const last = line.points.length - 1;
+  if (lo >= last) {
+    // The last day: from its first boundary down to zero at `to`.
+    const span = line.to - (line.from + last);
+    return span > 0 ? line.points[last] * (1 - (k - last) / span) : 0;
+  }
+  const at = line.points[lo];
+  return Math.max(0, at + (line.points[lo + 1] - at) * (k - lo));
 }
 
 function median(values: readonly number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/**
+ * The team whose sprints are the stream's calendar: the one whose sprint notes share
+ * the most Jira sprints with the tasks (`jira_sprint` ↔ `tracker_sprint_id`), if any.
+ */
+export function burndownTeam(
+  tasks: readonly StreamTask[],
+  teams: readonly Team[],
+): Team | undefined {
+  const ids = new Set(tasks.flatMap((task) => (task.trackerSprint ? [task.trackerSprint.id] : [])));
+  let best: Team | undefined;
+  let bestCount = 0;
+  for (const team of teams) {
+    const count = team.sprints.filter((s) => s.jiraSprint && ids.has(s.jiraSprint)).length;
+    if (count > bestCount) {
+      best = team;
+      bestCount = count;
+    }
+  }
+  return best;
 }
 
 /**
@@ -285,20 +349,23 @@ function median(values: readonly number[]): number {
 export function burndownSprints(
   tasks: readonly StreamTask[],
   teams: readonly Team[],
+  /** The team's person-days by sprint note path (see {@link BurndownSprintInput.capacity}). */
+  capacities?: ReadonlyMap<string, number>,
 ): BurndownSprintInput[] {
-  const ids = new Set(tasks.flatMap((task) => (task.trackerSprint ? [task.trackerSprint.id] : [])));
-  let best: Team | undefined;
-  let bestCount = 0;
-  for (const team of teams) {
-    const count = team.sprints.filter((s) => s.jiraSprint && ids.has(s.jiraSprint)).length;
-    if (count > bestCount) {
-      best = team;
-      bestCount = count;
-    }
-  }
+  const best = burndownTeam(tasks, teams);
   if (best) {
     return best.sprints.flatMap((s) =>
-      s.start && s.end ? [{ id: s.jiraSprint, name: s.title, start: s.start, end: s.end }] : [],
+      s.start && s.end
+        ? [
+            {
+              id: s.jiraSprint,
+              name: s.title,
+              start: s.start,
+              end: s.end,
+              capacity: capacities?.get(s.path),
+            },
+          ]
+        : [],
     );
   }
   const byId = new Map<string, BurndownSprintInput>();
@@ -418,6 +485,9 @@ export function computeBurndown(
           name: sprint.name,
           start: from,
           end: to,
+          workdays: workdaysBetween(from, to, calendar),
+          capacity:
+            sprint.capacity !== undefined && sprint.capacity > 0 ? sprint.capacity : undefined,
           done: burntBetween(from, to),
           ended: to < todayDay,
           taken: to < todayDay ? undefined : takenInto(sprint),
@@ -427,52 +497,105 @@ export function computeBurndown(
     })
     .sort((a, b) => a.start - b.start);
 
-  // The forecast: today's remainder at the pace of the last sprints (or days).
+  // The pace: the last ended sprints the stream was worked in — by their capacity when
+  // every one of them has it, else by their workdays.
   const remaining = raw.reduce((sum, t) => (t.closed === undefined ? sum + t.points : sum), 0);
-  const lineFrom = (rate: number): BurnLine => {
-    const to = todayDay - start + 1 + remaining / rate;
-    return { rate, to, finish: start + Math.ceil(to) - 1 };
+  const ended = sprints.filter((sprint) => sprint.ended && sprint.active);
+  const counted = basis.window > 0 ? ended.slice(-basis.window) : ended;
+  const mean = (values: readonly number[]): number =>
+    values.reduce((sum, v) => sum + v, 0) / values.length;
+  const stat = (values: readonly number[]): number =>
+    basis.stat === "mean" ? mean(values) : median(values);
+  const units: Burndown["units"] =
+    counted.length > 0 && counted.every((sprint) => sprint.capacity !== undefined)
+      ? "capacity"
+      : "workdays";
+  const lengths = sprints.map((sprint) => sprint.end - sprint.start + 1);
+  const sprintDays =
+    counted.length > 0
+      ? mean(counted.map((sprint) => sprint.end - sprint.start + 1))
+      : lengths.length > 0
+        ? mean(lengths)
+        : DEFAULT_SPRINT_DAYS;
+  const sprintUnits = Math.max(
+    1e-9,
+    units === "capacity"
+      ? mean(counted.map((sprint) => sprint.capacity as number))
+      : counted.length > 0
+        ? mean(counted.map((sprint) => sprint.workdays))
+        : sprints.length > 0
+          ? mean(sprints.map((sprint) => sprint.workdays))
+          : workdaysBetween(todayDay + 1, todayDay + DEFAULT_SPRINT_DAYS, calendar),
+  );
+
+  // What a day weighs: by capacity, the person-days of its sprint over the sprint's
+  // workdays (a day in no sprint with a capacity — their mean per workday).
+  const perWorkday = sprints
+    .filter((sprint) => sprint.capacity !== undefined && sprint.workdays > 0)
+    .map((sprint) => (sprint.capacity as number) / sprint.workdays);
+  const meanPerWorkday = perWorkday.length > 0 ? mean(perWorkday) : 1;
+  const weight = (day: number): number => {
+    if (isDayOff(day, calendar)) return 0;
+    if (units === "workdays") return 1;
+    const sprint = sprints.find((s) => s.start <= day && day <= s.end);
+    return sprint?.capacity !== undefined && sprint.workdays > 0
+      ? sprint.capacity / sprint.workdays
+      : meanPerWorkday;
   };
+  // A line from today's point at `rate` SP a unit; none when it never reaches zero.
+  const lineFrom = (rate: number): BurnLine | undefined => {
+    const from = todayDay - start + 1;
+    const points = [remaining];
+    let value = remaining;
+    for (let k = 0; k < MAX_LINE_DAYS; k++) {
+      const burn = rate * weight(todayDay + 1 + k);
+      if (burn > 0 && burn >= value - 1e-9) {
+        return { rate, from, points, to: from + k + value / burn, finish: todayDay + 1 + k };
+      }
+      value -= burn;
+      points.push(value);
+    }
+    return undefined;
+  };
+
+  // The forecast: today's remainder at the pace of the last sprints (or days).
   let forecast: Burndown["forecast"];
   let stalled = false;
   if (todayDay >= start && remaining > 0) {
-    const ended = sprints.filter((sprint) => sprint.ended && sprint.active);
-    const counted = basis.window > 0 ? ended.slice(-basis.window) : ended;
     let rate: number;
     let pace: NonNullable<Burndown["forecast"]>["basis"];
     if (counted.length > 0) {
-      const values = counted.map((sprint) => sprint.done);
-      const perSprint =
-        basis.stat === "mean"
-          ? values.reduce((sum, v) => sum + v, 0) / values.length
-          : median(values);
-      const sprintDays =
-        counted.reduce((sum, sprint) => sum + sprint.end - sprint.start + 1, 0) / counted.length;
-      rate = perSprint / sprintDays;
-      pace = { kind: "sprints", counted: counted.length, perSprint, sprintDays };
+      // By capacity: the points per person-day of each sprint, their statistic.
+      rate =
+        units === "capacity"
+          ? stat(counted.map((sprint) => sprint.done / (sprint.capacity as number)))
+          : stat(counted.map((sprint) => sprint.done)) / sprintUnits;
+      pace = {
+        kind: "sprints",
+        counted: counted.length,
+        perSprint: rate * sprintUnits,
+        sprintDays,
+      };
     } else {
       const from = Math.max(start, todayDay - FORECAST_WINDOW + 1);
       const days = todayDay - from + 1;
-      rate = burntBetween(from, todayDay) / days;
+      rate = burntBetween(from, todayDay) / Math.max(1, workdaysBetween(from, todayDay, calendar));
       pace = { kind: "days", days };
     }
-    if (rate > 0) {
-      forecast = { ...lineFrom(rate), basis: pace };
+    const line = rate > 0 ? lineFrom(rate) : undefined;
+    if (line) {
+      forecast = { ...line, basis: pace };
       last = Math.max(last, Math.min(forecast.finish, todayDay + FORECAST_HORIZON));
     } else stalled = true;
   }
 
-  const lengths = sprints.map((sprint) => sprint.end - sprint.start + 1);
-  const sprintDays =
-    forecast?.basis.kind === "sprints"
-      ? forecast.basis.sprintDays
-      : lengths.length > 0
-        ? lengths.reduce((sum, n) => sum + n, 0) / lengths.length
-        : DEFAULT_SPRINT_DAYS;
   let rulerLine: Burndown["ruler"];
   if (ruler !== undefined && ruler > 0 && todayDay >= start && remaining > 0) {
-    rulerLine = { ...lineFrom(ruler / sprintDays), perSprint: ruler };
-    last = Math.max(last, Math.min(rulerLine.finish, todayDay + FORECAST_HORIZON));
+    const line = lineFrom(ruler / sprintUnits);
+    if (line) {
+      rulerLine = { ...line, perSprint: ruler };
+      last = Math.max(last, Math.min(rulerLine.finish, todayDay + FORECAST_HORIZON));
+    }
   }
   const days = last - start + 1;
 
@@ -507,8 +630,14 @@ export function computeBurndown(
   if (end !== undefined && remaining > 0 && todayDay >= start) {
     const left = end - start + 1 - elapsed;
     if (left > 0) {
+      // The weight of the days left; only days off left — as if each weighed a workday.
+      let weightLeft = 0;
+      for (let day = todayDay + 1; day <= end; day++) weightLeft += weight(day);
       required = {
-        perSprint: (remaining / left) * sprintDays,
+        perSprint:
+          weightLeft > 0
+            ? (remaining / weightLeft) * sprintUnits
+            : (remaining / left) * sprintUnits,
         days: left,
         sprints: left / sprintDays,
       };
@@ -535,6 +664,8 @@ export function computeBurndown(
     forecast,
     ruler: rulerLine,
     required,
+    units,
+    sprintUnits,
     sprintDays,
     stalled,
     sprints,

@@ -773,6 +773,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
           this.taskTrackerPort,
           this.taskFilterStore,
           this.forecastBasisStore,
+          (project, team) => this.sprintCapacityDays(project, team),
         ),
     );
     // A task's slot is kept by its path: a renamed task, stream or folder takes it along.
@@ -2789,6 +2790,43 @@ export default class AxoniteProjectsPlugin extends Plugin {
     return [...team.sprints, ...created].sort((a, b) =>
       (a.start ?? "").localeCompare(b.start ?? ""),
     );
+  }
+
+  /**
+   * The team's person-days in each of its dated sprints, by note path, for the
+   * burndown's forecast: the note's `capacity_days` when written, else the capacity of
+   * its roster (the team's members while it has none) over the duty cache — the shifts
+   * the cache does not hold count as no duty.
+   */
+  async sprintCapacityDays(project: Project, team: Team): Promise<Map<string, number>> {
+    const schedules = project.periodTracks
+      .filter((track) => track.source && track.schedule)
+      .map((track) => this.cachedTrackShifts(track));
+    const result = new Map<string, number>();
+    for (const sprint of team.sprints) {
+      if (!sprint.start || !sprint.end) continue;
+      if (sprint.capacityDays !== undefined) {
+        result.set(sprint.path, sprint.capacityDays);
+        continue;
+      }
+      let participants: SprintParticipant[];
+      try {
+        participants = (await this.repository.sprintParticipants(project, team, sprint))
+          .participants;
+      } catch {
+        participants = teamParticipants(team, project.persons);
+      }
+      const capacity = sprintCapacity(
+        sprint,
+        participants,
+        team.dutyLoad,
+        dutyDaysByEmail(schedules, dayIndexOf(sprint.start), dayIndexOf(sprint.end)),
+        project.calendar,
+        team.cadence?.days,
+      );
+      if (capacity) result.set(sprint.path, capacity.days);
+    }
+    return result;
   }
 
   /** Writes `capacity_days` into the team's ended sprints that lack it. */

@@ -25,7 +25,8 @@ import {
   ForecastBasisStore,
   renderBurndown,
 } from "@/BurndownChart";
-import { burndownSprints } from "@/burndown";
+import { burndownSprints, burndownTeam } from "@/burndown";
+import type { Team } from "@/teams";
 import { withPlannedSprints } from "@/sprintPlan";
 import { renderTaskOverview, sprintDates } from "@/TaskOverview";
 import { renderTaskCard } from "@/TaskCard";
@@ -346,6 +347,9 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   private eagleMode = false;
   /** Stops the burndown's chart (or the eagle eye) from following its size; set while it is drawn. */
   private disposeBurndown: (() => void) | null = null;
+  /** The burndown team's sprint capacities, by stream (see {@link loadCapacities}). */
+  private capacities: { stream: string; key: string; map: Map<string, number> } | null = null;
+  private capacityToken = 0;
   /** The burndown's ruler (SP per sprint), kept in the leaf's state; dropped with another stream. */
   private ruler: number | undefined;
   /** The projection's column groups while {@link sprintsMode} draws them. */
@@ -377,6 +381,14 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     private readonly tracker: TaskTrackerPort,
     private readonly filterStore: TaskFilterStore,
     private readonly basisStore: ForecastBasisStore,
+    /**
+     * The team's person-days by sprint note path — `capacity_days`, else computed from
+     * the roster, absences and the duty cache — for the burndown's forecast.
+     */
+    private readonly sprintCapacities: (
+      project: Project,
+      team: Team,
+    ) => Promise<Map<string, number>>,
   ) {
     super(leaf);
     this.navigation = false;
@@ -581,6 +593,33 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     };
   }
 
+  /**
+   * Reads the team's sprint capacities anew (the roster, absences or duty may have
+   * changed with the vault) and redraws when they differ from those drawn; a later
+   * call drops an earlier one's answer.
+   */
+  private loadCapacities(project: Project, team: Team): void {
+    const token = ++this.capacityToken;
+    const stream = this.streamPath;
+    void this.sprintCapacities(project, team)
+      .then((map) => {
+        if (token !== this.capacityToken || stream !== this.streamPath) return;
+        const key = JSON.stringify([...map].sort(([a], [b]) => a.localeCompare(b)));
+        if (this.capacities?.stream === stream && this.capacities.key === key) return;
+        this.capacities = { stream, key, map };
+        if (this.burndownMode) this.refresh();
+      })
+      .catch((error) => {
+        console.error("Axonite Projects: не удалось посчитать ёмкость спринтов", error);
+        if (token !== this.capacityToken || stream !== this.streamPath) return;
+        // Without capacities the forecast goes by workdays.
+        if (this.capacities?.stream !== stream) {
+          this.capacities = { stream, key: "", map: new Map() };
+          if (this.burndownMode) this.refresh();
+        }
+      });
+  }
+
   /** `true` when the task was dragged into its slot (it no longer follows its dependencies). */
   private isPinned(path: string): boolean {
     return this.positions.get(path)?.slot !== undefined;
@@ -659,12 +698,19 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       return;
     }
     if (this.burndownMode) {
+      const team = burndownTeam(this.tasks, this.project?.teams ?? []);
+      const capacities = this.capacities?.stream === this.streamPath ? this.capacities.map : null;
+      if (team && this.project) this.loadCapacities(this.project, team);
+      if (team && !capacities) {
+        root.createDiv({ cls: "axonite-projects-tasks-empty", text: "Считаю ёмкость спринтов…" });
+        return;
+      }
       this.disposeBurndown = renderBurndown(
         root,
         this.tasks,
         this.burndownPlan(this.stream),
         localDay(new Date()),
-        burndownSprints(this.tasks, this.project?.teams ?? []),
+        burndownSprints(this.tasks, this.project?.teams ?? [], capacities ?? undefined),
         this.basisStore,
         {
           value: this.ruler,
