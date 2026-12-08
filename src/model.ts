@@ -1065,6 +1065,100 @@ export function diffTodoTasks(previous: TodoTask[], next: TodoTask[]): TodoTaskC
   return changes;
 }
 
+/** A batch of edits to the `## ToDo` list (by item name, case ignored) — see {@link editTodoTasks}. */
+export interface TodoEdit {
+  /** New open items, appended in this order. */
+  add?: readonly string[];
+  /** Items to tick (`✅ <today>` appended); an already ticked one is left alone. */
+  complete?: readonly string[];
+  /** Items to untick (the `✅` mark dropped); an open one is left alone. */
+  reopen?: readonly string[];
+  /** Items to delete, with the lines nested under them. */
+  remove?: readonly string[];
+}
+
+/**
+ * The stream note with `edit` applied to its `## ToDo` list: the named items are
+ * removed, reopened and completed (a ticked item gets Obsidian's `✅ <today>` mark,
+ * reopening drops it), then the new items are appended ({@link insertEmptyTodoTask},
+ * the section made at its place when missing). An item is found by its name
+ * ({@link parseTodoTasks}' text, case ignored) — the first one in the wanted state
+ * when names repeat. The watcher logs the ticks and reopens, as for an edit by hand.
+ *
+ * @throws {Error} naming the items not found, before anything is changed.
+ */
+export function editTodoTasks(content: string, edit: TodoEdit, today: string): string {
+  const key = (text: string): string => text.trim().toLocaleLowerCase();
+  let lines = content.split("\n");
+  const section = locateSection(lines, TODO_HEADING);
+  const items: { line: number; key: string; done: boolean }[] = [];
+  if (section) {
+    for (let i = section.bodyStart; i < section.bodyEnd; i++) {
+      const match = TODO_ITEM.exec(lines[i]);
+      if (!match) continue;
+      items.push({
+        line: i,
+        key: key(match[2].replace(TODO_DONE_MARK, "")),
+        done: match[1] !== " ",
+      });
+    }
+  }
+
+  // Resolve every name first, so a miss changes nothing.
+  const taken = new Set<number>();
+  const missing: string[] = [];
+  const pick = (name: string, prefer?: boolean): number | null => {
+    const wanted = key(name);
+    const free = items.filter((item) => item.key === wanted && !taken.has(item.line));
+    const found = free.find((item) => prefer === undefined || item.done === prefer) ?? free[0];
+    if (!found) {
+      missing.push(name);
+      return null;
+    }
+    taken.add(found.line);
+    return found.line;
+  };
+  const removed = (edit.remove ?? []).map((name) => pick(name));
+  const reopened = (edit.reopen ?? []).map((name) => pick(name, true));
+  const completed = (edit.complete ?? []).map((name) => pick(name, false));
+  if (missing.length > 0) {
+    throw new Error(`В ToDo нет пунктов: ${missing.map((name) => `«${name}»`).join(", ")}.`);
+  }
+
+  for (const line of reopened) {
+    if (line === null) continue;
+    lines[line] = lines[line].replace(/\[[xX]\]/, "[ ]").replace(TODO_DONE_MARK, "");
+  }
+  for (const line of completed) {
+    if (line === null || !/\[ \]/.test(lines[line])) continue;
+    lines[line] = `${lines[line].replace(/\[ \]/, "[x]").trimEnd()} ✅ ${today}`;
+  }
+  // Delete bottom-up, each item with the lines indented deeper under it.
+  const indent = (line: string): number => /^\s*/.exec(line)?.[0].length ?? 0;
+  let end = section?.bodyEnd ?? lines.length;
+  for (const line of removed
+    .filter((line): line is number => line !== null)
+    .sort((a, b) => b - a)) {
+    let stop = line + 1;
+    while (stop < end && lines[stop].trim() !== "" && indent(lines[stop]) > indent(lines[line])) {
+      stop++;
+    }
+    lines.splice(line, stop - line);
+    end -= stop - line;
+  }
+
+  let result = lines.join("\n");
+  for (const text of edit.add ?? []) {
+    const name = text.replace(/\s+/g, " ").trim();
+    if (name.length === 0) continue;
+    const inserted = insertEmptyTodoTask(result);
+    lines = inserted.content.split("\n");
+    lines[inserted.cursorLine] += name;
+    result = lines.join("\n");
+  }
+  return result.endsWith("\n") ? result : `${result}\n`;
+}
+
 /**
  * Emoji prefix per ToDo event in the change log — a ticked checkbox for a
  * completion, a U-turn for a reopen — so the event kind reads at a glance, the

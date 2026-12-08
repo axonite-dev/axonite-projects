@@ -4,14 +4,24 @@ import { sanitizePathName } from "@/layout";
 import type { McpTool } from "@/mcpServer";
 import {
   asIsoDate,
+  editTodoTasks,
   parseScheduleChangeMessage,
+  parseTodoTasks,
   Project,
   readStreamSection,
   Stream,
   StreamDates,
   StreamSection,
+  TodoEdit,
   writeStreamSection,
 } from "@/model";
+import { formatDate } from "@/datetime";
+import {
+  editStreamLinks,
+  linksSectionIsTable,
+  NewStreamLink,
+  parseStreamLinks,
+} from "@/streamLinks";
 import type { ProjectsRepository } from "@/repository";
 import { STREAM_PRIORITIES, STREAM_STATUSES, StreamPriority, StreamStatus } from "@/settings";
 import { parseSubstreamMirror } from "@/substreamLog";
@@ -63,9 +73,13 @@ export const MCP_INSTRUCTIONS = [
   "Всё хранится заметками Markdown в волте; идентификатор стрима и задачи — путь заметки в волте (например «Projects/Pay/Streams/2026/11/Оплата/Tasks/API.md»).",
   "План проекта — Гант стримов: у стрима сроки start / end (YYYY-MM-DD, включительно), статус (backlog → active → paused / blocked → done / canceled), приоритет, depends_on (finish-to-start: стрим начинается после конца тех, кого ждёт). Вложенность — один уровень: подстрим (этап) у стрима верхнего уровня. Связи: стрим не связывают с его подстримом, а подстрим может быть предшественником только подстрима того же стрима.",
   "Планирование: прочитай проект (list_streams), затем создай стрим и его подстримы одним вызовом create_streams — с parent, сроками и depends_on; правь их update_stream (сроки — с причиной reason, она попадёт в лог). У стрима и подстрима есть цель (goal: зачем, какой результат) и DoD (dod: проверяемый критерий завершения) — задавай их, когда они ясны. Нарушения связей по датам не запрещены — Гант рисует их красным; держи сроки согласованными.",
-  "Декомпозиция стрима: прочитай стрим (get_stream) и его задачи (list_tasks), затем создай черновики одним вызовом create_tasks — со связями depends_on (задача ждёт перечисленные), предварительной оценкой estimate в story points (1, 2, 3, 5, 8, 13) и описанием.",
-  "Новые задачи локальные и в Jira не уходят. Флаг draft — задача не проработана; снимай его (update_task, remove_flags) только когда у задачи есть понятное описание, критерии готовности и оценка. Флаг attention — вопрос к человеку: сформулируй его в описании. Флаг blocked — задача заблокирована извне.",
-  "Описание — Markdown; используй заголовки ### и мельче (# и ## понижаются автоматически). Удобный шаблон: цель, что сделать, критерии готовности, открытые вопросы.",
+  "Декомпозиция стрима: прочитай стрим (get_stream) и его задачи (list_tasks), затем создай черновики одним вызовом create_tasks — со связями depends_on (задача ждёт перечисленные), предварительной оценкой estimate в story points (1, 2, 3, 5, 8, 13) и коротким описанием там, где названия мало.",
+  "Новые задачи локальные и в Jira не уходят. Флаг draft — задача не проработана; снимай его (update_task, remove_flags) только когда ясно, что сделать и как проверить готовность, и есть оценка. Флаг attention — вопрос к человеку: задай его в описании одной строкой «Вопрос: …». Флаг blocked — задача заблокирована извне.",
+  "У стрима есть чек-лист ToDo (мелкие дела, не задачи: задачи — create_tasks) и таблица ссылок (тредики, страницы, макеты, задачи Jira) — get_stream отдаёт их полями todo и links, update_stream правит (todo_add / todo_done / todo_reopen / todo_remove, links_add / links_remove), create_streams задаёт сразу (todo, links).",
+  "Пункт ToDo отвечает на вопрос «что нужно сделать?»: одно действие, начинается с глагола в неопределённой форме, коротко — до 6–8 слов, без пояснений и точки в конце. Хорошо: «Согласовать макет оплаты с дизайном», «Завести эпик в Jira». Плохо: «Макет оплаты», «Нужно не забыть обсудить с командой, как мы будем…». Не влезает в строку — значит, это задача (create_tasks) или несколько пунктов.",
+  "Описания читают люди — пиши коротко и только то, чего не видно из названия и полей. Задача: 1–3 предложения, что сделать; критерий готовности — списком, только если он не очевиден; всего не больше 8 строк. Стрим: 2–5 строк, что это за работа; цель, DoD, ToDo и ссылки — в свои поля, не в описание.",
+  "В описание не пиши: пересказ стрима, проекта и соседних задач; название, оценку, исполнителя, связи и флаги (они в полях); общие слова («обеспечить качество», «согласовать с командой», «протестировать»); риски, альтернативы и планы на всякий случай; пустые разделы и заголовки ради шаблона. Нечего добавить к названию — не передавай description вовсе. Не знаешь — не выдумывай: поставь attention и спроси.",
+  "Описание — Markdown; заголовки ### и мельче — только если без них не прочесть (# и ## понижаются автоматически).",
   "Задачи из Jira (tracked: true) только читай: менять у них можно только флаги. Задачи есть только у стримов верхнего уровня (can_have_tasks: true).",
   "Стрим, связанный с эпиком Jira (epic), меняй осторожно: его задачи приходят из Jira. Удалить (delete_stream) можно только пустой набросок.",
 ].join("\n");
@@ -225,21 +239,78 @@ export function demoteHeadings(text: string): string {
     .join("\n");
 }
 
+/** Whether the `## ToDo` section holds nothing but checkbox items, so {@link parseTodoTasks} tells all of it. */
+function todoSectionIsList(content: string): boolean {
+  return (readStreamSection(content, "ToDo") ?? "")
+    .split("\n")
+    .every((line) => line.trim() === "" || /^\s*[-*+]\s+\[[ xX]\]/.test(line));
+}
+
 /**
  * A note's body without its frontmatter and without the `## Логи`, `## Цель` and
- * `## DoD` sections (the last two are given as fields of their own, {@link streamGoalJson}).
+ * `## DoD` sections (the last two are given as fields of their own, {@link streamGoalJson}),
+ * nor `## ToDo` and `## Ссылки` while they hold only their list and table (given as
+ * `todo` and `links`, {@link streamNoteJson}).
  */
 export function streamBody(content: string): string {
   const info = getFrontMatterInfo(content);
-  const sections: StreamSection[] = ["Логи", "Цель", "DoD"];
+  const sections: StreamSection[] = [
+    "Логи",
+    "Цель",
+    "DoD",
+    ...(todoSectionIsList(content) ? (["ToDo"] as const) : []),
+    ...(linksSectionIsTable(content) ? (["Ссылки"] as const) : []),
+  ];
   return sections
     .reduce((body, name) => writeStreamSection(body, name, null), content.slice(info.contentStart))
     .trim();
 }
 
-/** A stream note's goal, DoD and the rest of its body, as answered to the agent. */
-function streamNoteJson(content: string): { goal?: string; dod?: string; body: string } {
-  return { ...streamGoalJson(content), body: streamBody(content) };
+/** A stream note's goal, DoD, ToDo, links and the rest of its body, as answered to the agent. */
+function streamNoteJson(content: string): Record<string, unknown> {
+  return {
+    ...streamGoalJson(content),
+    todo: parseTodoTasks(content).map((task) => ({ text: task.text, done: task.done })),
+    links: parseStreamLinks(content),
+    body: streamBody(content),
+  };
+}
+
+/** The `todo_*` arguments of `update_stream` as a {@link TodoEdit}, or `undefined` when none is given. */
+function todoEditOf(args: Record<string, unknown>): TodoEdit | undefined {
+  const edit: TodoEdit = {
+    add: stringList(args.todo_add, "todo_add"),
+    complete: stringList(args.todo_done, "todo_done"),
+    reopen: stringList(args.todo_reopen, "todo_reopen"),
+    remove: stringList(args.todo_remove, "todo_remove"),
+  };
+  return Object.values(edit).some((list) => list.length > 0) ? edit : undefined;
+}
+
+/** A list of links to add, each `{ url, title?, description? }`. */
+function linkList(value: unknown, what: string): NewStreamLink[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new McpToolError(`${what} — список ссылок.`);
+  return value.map((raw, index) => {
+    const at = `${what}[${index}]`;
+    if (typeof raw === "string") {
+      if (raw.trim().length === 0) throw new McpToolError(`${at}: пустой url.`);
+      return { url: raw.trim() };
+    }
+    if (typeof raw !== "object" || raw === null) {
+      throw new McpToolError(`${at} — объект { url, title?, description? }.`);
+    }
+    const link = raw as Record<string, unknown>;
+    const url = optionalString(link, "url")?.trim();
+    if (!url) throw new McpToolError(`${at}: нет url.`);
+    const title = optionalString(link, "title")?.trim() || undefined;
+    const description = optionalString(link, "description")?.trim() || undefined;
+    return {
+      url,
+      ...(title !== undefined ? { title } : {}),
+      ...(description !== undefined ? { description } : {}),
+    };
+  });
 }
 
 /** A stream note's goal and DoD as answered to the agent: only the sections that have text. */
@@ -383,6 +454,8 @@ export interface DraftStream {
   description?: string;
   goal?: string;
   dod?: string;
+  todo: string[];
+  links: NewStreamLink[];
 }
 
 /** What a reference of a `create_streams` call names: a draft of the batch or an existing stream. */
@@ -566,6 +639,8 @@ function parseStreamDraft(raw: unknown, index: number): DraftStream {
     ...(description !== undefined ? { description } : {}),
     ...(goal !== undefined ? { goal } : {}),
     ...(dod !== undefined ? { dod } : {}),
+    todo: stringList(args.todo, `${what}.todo`),
+    links: linkList(args.links, `${what}.links`),
   };
 }
 
@@ -857,7 +932,34 @@ export function createMcpTools(host: McpHost): McpTool[] {
     description: "Путь заметки стрима в волте (из list_streams) или его точное название.",
   };
   const TASK_ARG = { type: "string", description: "Путь заметки задачи в волте (из list_tasks)." };
+  const TASK_DESCRIPTION = {
+    type: "string",
+    description:
+      "Коротко: 1–3 предложения, что сделать, и критерий готовности, если не очевиден; до 8 строк. Без пересказа стрима, общих слов и повтора полей. Нечего добавить к названию — не передавай.",
+  };
+  const STREAM_DESCRIPTION = {
+    type: "string",
+    description:
+      "2–5 строк: что это за работа. Цель, DoD, ToDo и ссылки — в свои поля. Без общих слов и пересказа соседних стримов.",
+  };
+  const TODO_ITEMS = {
+    type: "array",
+    items: { type: "string" },
+    description:
+      "Пункты «что нужно сделать»: глагол в неопределённой форме, одно действие, до 6–8 слов, без пояснений и точки. Например: «Согласовать макет оплаты с дизайном».",
+  };
+  const GOAL_HINT = "1–2 предложения: зачем и какой результат.";
+  const DOD_HINT = "Проверяемый критерий завершения: 1–3 пункта, без общих слов.";
   const FLAGS_SCHEMA = { type: "array", items: { type: "string", enum: [...TASK_FLAGS] } };
+  const LINK_SCHEMA = {
+    type: "object",
+    properties: {
+      url: { type: "string" },
+      title: { type: "string", description: "Текст ссылки; без него в ячейке сам url." },
+      description: { type: "string" },
+    },
+    required: ["url"],
+  };
 
   return [
     {
@@ -902,7 +1004,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
       name: "get_stream",
       title: "Стрим",
       description:
-        "Стрим целиком: поля, текст заметки (описание, ToDo — без раздела логов), последние записи лога, подстримы и задачи кратко.",
+        "Стрим целиком: поля, цель и DoD, todo (пункты раздела ToDo: text, done), links (таблица раздела «Ссылки»: link — ячейка как написана, url, title, description), остальной текст заметки (body, без логов), последние записи лога, подстримы и задачи кратко.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1051,7 +1153,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
       title: "Создать стримы",
       description: [
         "Создаёт в проекте стримы и подстримы — весь план одним вызовом (например, стрим и его этапы для Ганта).",
-        "У каждого: title; необязательные ref (метка для ссылок внутри вызова), parent (чей это подстрим: ref стрима этого вызова, путь или точное название стрима верхнего уровня), start и end (YYYY-MM-DD, включительно, оба сразу), depends_on (кого ждёт, finish-to-start: ref, путь или название стрима), status (по умолчанию backlog), priority (по умолчанию medium, у подстрима — как у родителя), type (ключ или название типа из list_projects), owner (ответственный) и performers (исполнители) — имена или пути сотрудников проекта, description (Markdown, в раздел «Описание»), goal (цель: зачем стрим, какой результат — раздел «Цель») и dod (критерий завершения, по которому стрим закрывают — раздел «DoD»).",
+        "У каждого: title; необязательные ref (метка для ссылок внутри вызова), parent (чей это подстрим: ref стрима этого вызова, путь или точное название стрима верхнего уровня), start и end (YYYY-MM-DD, включительно, оба сразу), depends_on (кого ждёт, finish-to-start: ref, путь или название стрима), status (по умолчанию backlog), priority (по умолчанию medium, у подстрима — как у родителя), type (ключ или название типа из list_projects), owner (ответственный) и performers (исполнители) — имена или пути сотрудников проекта, description (Markdown, в раздел «Описание»), goal (цель: зачем стрим, какой результат — раздел «Цель») и dod (критерий завершения, по которому стрим закрывают — раздел «DoD»), todo (пункты чек-листа — раздел «ToDo») и links (ссылки { url, title?, description? } — таблица раздела «Ссылки»).",
         "Вложенность в один уровень. Подстрим ждёт только подстримы своего стрима; стрим не связывают с его подстримом.",
         "Сначала проверяется весь набор (ссылки, вложенность, циклы, имена заметок), потом всё пишется. Ответ — созданные стримы с путями (и ref).",
       ].join("\n"),
@@ -1077,9 +1179,11 @@ export function createMcpTools(host: McpHost): McpTool[] {
                 type: { type: "string" },
                 owner: { type: "string" },
                 performers: { type: "array", items: { type: "string" } },
-                description: { type: "string" },
-                goal: { type: "string" },
-                dod: { type: "string" },
+                description: STREAM_DESCRIPTION,
+                goal: { type: "string", description: GOAL_HINT },
+                dod: { type: "string", description: DOD_HINT },
+                todo: TODO_ITEMS,
+                links: { type: "array", items: LINK_SCHEMA },
               },
               required: ["title"],
             },
@@ -1157,6 +1261,8 @@ export function createMcpTools(host: McpHost): McpTool[] {
                   : {}),
                 ...(draft.goal !== undefined ? { goal: demoteHeadings(draft.goal) } : {}),
                 ...(draft.dod !== undefined ? { dod: demoteHeadings(draft.dod) } : {}),
+                todo: draft.todo,
+                links: draft.links,
               });
               paths[index] = file.path;
               // The next drafts resolve this one as a parent from the index.
@@ -1191,6 +1297,8 @@ export function createMcpTools(host: McpHost): McpTool[] {
       title: "Изменить стрим",
       description: [
         "Меняет стрим или подстрим: title (заметка переименуется — ответ даёт новый путь), description (Markdown, заменяет раздел «Описание»), goal и dod (Markdown, заменяют разделы «Цель» и «DoD»; null или пустая строка — убрать раздел), status (смена пишется в лог), priority, start / end (YYYY-MM-DD; можно один — второй останется прежним; оба null — снять сроки; смена пишется в лог с причиной reason), parent (путь или название стрима верхнего уровня; null — вынести в корень), add_depends_on / remove_depends_on (путь или название стрима проекта), owner (имя или путь сотрудника; null — снять), performers (список, заменяет прежний; [] — снять), type (ключ или название; null — снять), log (запись в лог стрима).",
+        "ToDo (чек-лист стрима): todo_add — новые пункты в конец списка; todo_done / todo_reopen — отметить выполненным / снова открыть (по тексту пункта из get_stream; отметка и переоткрытие пишутся в лог сами); todo_remove — удалить пункт (с вложенными строками).",
+        "Ссылки (таблица «Ссылка / Описание»: тредики Slack, страницы Confluence, задачи Jira, макеты): links_add — { url, title?, description? } (url уже в таблице не дублируется); links_remove — по url, тексту ячейки или title.",
         "Изменения в логе подстрима повторяются в логе родителя, как в самом плагине.",
       ].join("\n"),
       inputSchema: {
@@ -1198,9 +1306,9 @@ export function createMcpTools(host: McpHost): McpTool[] {
         properties: {
           stream: STREAM_ARG,
           title: { type: "string" },
-          description: { type: "string" },
-          goal: { type: ["string", "null"] },
-          dod: { type: ["string", "null"] },
+          description: STREAM_DESCRIPTION,
+          goal: { type: ["string", "null"], description: GOAL_HINT },
+          dod: { type: ["string", "null"], description: DOD_HINT },
           status: { type: "string", enum: [...STREAM_STATUSES] },
           priority: { type: "string", enum: [...STREAM_PRIORITIES] },
           start: { type: ["string", "null"], format: "date" },
@@ -1216,6 +1324,12 @@ export function createMcpTools(host: McpHost): McpTool[] {
           performers: { type: "array", items: { type: "string" } },
           type: { type: ["string", "null"] },
           log: { type: "string", description: "Текст записи в лог стрима." },
+          todo_add: TODO_ITEMS,
+          todo_done: { type: "array", items: { type: "string" } },
+          todo_reopen: { type: "array", items: { type: "string" } },
+          todo_remove: { type: "array", items: { type: "string" } },
+          links_add: { type: "array", items: LINK_SCHEMA },
+          links_remove: { type: "array", items: { type: "string" } },
         },
         required: ["stream"],
       },
@@ -1232,6 +1346,13 @@ export function createMcpTools(host: McpHost): McpTool[] {
           const priority = priorityOf(args.priority, "priority");
           const reason = optionalString(args, "reason")?.trim() || undefined;
           const log = optionalString(args, "log")?.trim() || undefined;
+          const todo = todoEditOf(args);
+          const linksAdd = linkList(args.links_add, "links_add");
+          const linksRemove = stringList(args.links_remove, "links_remove");
+          const links =
+            linksAdd.length > 0 || linksRemove.length > 0
+              ? { add: linksAdd, remove: linksRemove }
+              : undefined;
 
           let dates: StreamDates | null | undefined;
           if (args.start === null || args.end === null) {
@@ -1333,6 +1454,14 @@ export function createMcpTools(host: McpHost): McpTool[] {
             const target = app.vault.getAbstractFileByPath(path);
             return target instanceof TFile ? target : null;
           };
+          // A ToDo item or link that is not there refuses the call before anything is written.
+          const current = before.get(stream.path) ?? "";
+          try {
+            if (todo) editTodoTasks(current, todo, formatDate(new Date()));
+            if (links) editStreamLinks(current, links);
+          } catch (error) {
+            throw new McpToolError(errorText(error));
+          }
 
           if (priority !== undefined && priority !== stream.priority) {
             await repository.setStreamPriority(file, priority);
@@ -1373,6 +1502,8 @@ export function createMcpTools(host: McpHost): McpTool[] {
             // The status watcher logs the change, as for an edit in the note.
             await repository.setStreamStatus(file, status);
           }
+          if (todo) await repository.updateStreamTodo(stream.path, todo);
+          if (links) await repository.updateStreamLinks(stream.path, links);
           if (log !== undefined) await host.addStreamLog(stream.path, log);
           let path = stream.path;
           let moved: { from: string; to: string }[] = [];
@@ -1473,7 +1604,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
               properties: {
                 ref: { type: "string" },
                 title: { type: "string" },
-                description: { type: "string" },
+                description: TASK_DESCRIPTION,
                 estimate: { type: "number", minimum: 0 },
                 flags: FLAGS_SCHEMA,
                 assignee: { type: "string" },
@@ -1567,7 +1698,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
         properties: {
           task: TASK_ARG,
           title: { type: "string" },
-          description: { type: "string" },
+          description: TASK_DESCRIPTION,
           estimate: { type: ["number", "null"], minimum: 0 },
           add_flags: FLAGS_SCHEMA,
           remove_flags: FLAGS_SCHEMA,

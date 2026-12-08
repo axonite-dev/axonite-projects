@@ -547,6 +547,12 @@ frontmatter: без записи в `## Логи` и без `updated`.
 заголовком. В лог это не пишется. Агент через MCP задаёт их полями `goal` / `dod`
 в `create_streams` и `update_stream` (`null` — удалить).
 
+`## ToDo` и `## Ссылки` агент через MCP читает полями `todo` / `links` в
+`get_stream` и правит в `update_stream` (`todo_add`, `todo_done`, `todo_reopen`,
+`todo_remove`; `links_add`, `links_remove`) или задаёт сразу в `create_streams`
+(`todo`, `links`). Отмеченный пункт получает `✅ <дата>`, а наблюдатель пишет в лог
+то же, что при отметке руками; ссылка встаёт новой строкой таблицы.
+
 ```markdown
 ---
 title:

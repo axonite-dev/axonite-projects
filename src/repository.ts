@@ -7,7 +7,13 @@ import {
   StreamPriority,
   StreamStatus,
 } from "@/settings";
-import { formatDateTime, formatLogTimestamp, pad2, parseLogTimestamp } from "@/datetime";
+import {
+  formatDate,
+  formatDateTime,
+  formatLogTimestamp,
+  pad2,
+  parseLogTimestamp,
+} from "@/datetime";
 import {
   buildAbsencePath,
   buildPeriodPath,
@@ -27,6 +33,7 @@ import {
 import {
   appendLogEntry,
   asIsoDate,
+  editTodoTasks,
   KindDef,
   LogEntry,
   LogEntryChange,
@@ -47,8 +54,10 @@ import {
   Stream,
   StreamDates,
   streamWikilink,
+  TodoEdit,
   writeStreamSection,
 } from "@/model";
+import { editStreamLinks, NewStreamLink } from "@/streamLinks";
 import {
   cadenceSprintsDue,
   parseSprintFrontmatter,
@@ -190,6 +199,10 @@ export interface NewStreamInput {
   goal?: string;
   /** Markdown for `## DoD`. */
   dod?: string;
+  /** Open items of `## ToDo`. */
+  todo?: readonly string[];
+  /** Rows of the `## Ссылки` table. */
+  links?: readonly NewStreamLink[];
 }
 
 /** A stream's goal and definition of done — `null` where the note has no such section. */
@@ -1305,7 +1318,13 @@ export class ProjectsRepository {
       "DoD",
       fields.dod ?? null,
     );
-    return this.app.vault.create(notePath, withGoal);
+    const withTodo = fields.todo?.length
+      ? editTodoTasks(withGoal, { add: fields.todo }, formatDate(new Date()))
+      : withGoal;
+    const withLinks = fields.links?.length
+      ? editStreamLinks(withTodo, { add: fields.links })
+      : withTodo;
+    return this.app.vault.create(notePath, withLinks);
   }
 
   /** The `## Цель` and `## DoD` sections of the stream note at `path`. */
@@ -1330,6 +1349,34 @@ export class ProjectsRepository {
       if (sections.dod !== undefined) next = writeStreamSection(next, "DoD", sections.dod);
       return next;
     });
+  }
+
+  /**
+   * Edits the `## ToDo` list of the stream note at `path` ({@link editTodoTasks}). No log
+   * entry here: the status watcher logs the ticks and reopens, as for an edit by hand.
+   *
+   * @throws {Error} when an item to change is not in the list (nothing is written).
+   */
+  async updateStreamTodo(path: string, edit: TodoEdit): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return;
+    const today = formatDate(new Date());
+    await this.app.vault.process(file, (content) => editTodoTasks(content, edit, today));
+  }
+
+  /**
+   * Edits the `## Ссылки` table of the stream note at `path` ({@link editStreamLinks}).
+   * No log entry: links are not progress on the stream.
+   *
+   * @throws {Error} when a link to remove is not in the table (nothing is written).
+   */
+  async updateStreamLinks(
+    path: string,
+    edit: { add?: readonly NewStreamLink[]; remove?: readonly string[] },
+  ): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return;
+    await this.app.vault.process(file, (content) => editStreamLinks(content, edit));
   }
 
   /**
