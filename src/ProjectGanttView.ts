@@ -3801,7 +3801,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     this.makeIconPicker(statusIcon, `Статус: ${STREAM_STATUS_LABELS[row.status]}`, (menu) =>
       this.fillStatusMenu(menu, row),
     );
-    const health = isSubstream ? undefined : this.health.get(row.path);
+    const health = this.health.get(row.path);
     if (health) this.renderHealthMark(label, row, health);
     // Created for every parent and shown only while its children stick out of its
     // window: the chart scrolls sideways, so the child's bar poking out of the envelope
@@ -5173,7 +5173,7 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
         .setIcon("file-text")
         .onClick(() => this.openStream(row.path)),
     );
-    if (this.repository.canHaveTasks(row.path)) {
+    if (this.repository.hasTaskBoard(row.path)) {
       menu.addItem((item) =>
         item
           .setTitle("Задачи")
@@ -5427,9 +5427,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
-   * Recomputes {@link health} for the top-level streams of {@link currentProject} that
-   * have tasks: each one's burndown over every task, its forecast by the teams' sprint
-   * capacities. Nothing until those are loaded for the project.
+   * Recomputes {@link health} for the streams of {@link currentProject} that have tasks
+   * — top-level ones and substreams (over the tasks of their stage): each one's burndown
+   * over every task, its forecast by the teams' sprint capacities. Nothing until those
+   * are loaded for the project.
    */
   private computeHealth(): void {
     this.health = new Map();
@@ -5440,10 +5441,10 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
     const today = isoOfDayIndex(todayDayIndex());
     const basis = this.forecastBasis();
     for (const stream of project.streams) {
-      if (stream.parentPath !== null || !stream.end) continue;
+      if (!stream.end) continue;
       if (stream.status === "done" || stream.status === "canceled") continue;
       try {
-        if (!this.repository.canHaveTasks(stream.path)) continue;
+        if (!this.repository.hasTaskBoard(stream.path)) continue;
         const tasks = this.repository.listStreamTasks(stream.path, persons);
         if (tasks.length === 0) continue;
         const burndown = computeBurndown(

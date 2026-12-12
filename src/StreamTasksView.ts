@@ -12,7 +12,12 @@ import {
   WorkspaceLeaf,
 } from "obsidian";
 import { asNumber, Project, Stream } from "@/model";
-import { EntityCreateError, ProjectsRepository, RootFolderMissingError } from "@/repository";
+import {
+  EntityCreateError,
+  ProjectsRepository,
+  RootFolderMissingError,
+  TaskHome,
+} from "@/repository";
 import { StreamsRefreshTarget } from "@/StreamsWidget";
 import { tintMenuIcon } from "@/menuIcons";
 import { renderIntegrationLogo } from "@/AxoniteProjectsSettingTab";
@@ -29,7 +34,7 @@ import { burndownSprints, burndownTeam } from "@/burndown";
 import type { Team } from "@/teams";
 import { withPlannedSprints } from "@/sprintPlan";
 import { renderTaskOverview, sprintDates } from "@/TaskOverview";
-import { renderTaskCard } from "@/TaskCard";
+import { renderTaskCard, taskCardMarks } from "@/TaskCard";
 import {
   clearGroupClouds,
   cloudPads,
@@ -77,6 +82,8 @@ export const STREAM_TASKS_VIEW_TYPE = "axonite-stream-tasks";
 
 /** Icon of the tasks screen (tab, the stream panel's button, the Gantt's menu item). */
 export const STREAM_TASKS_ICON = "list-checks";
+/** The icon of a task's stage — the substream it is in. */
+const STAGE_ICON = "milestone";
 
 /** Persisted leaf state of a tasks screen: the stream note's vault path. */
 interface StreamTasksViewState {
@@ -177,6 +184,7 @@ const DRAFT_TASK: StreamTask = {
   created: "",
   pullRequests: [],
   planSprintPath: null,
+  substreamPath: null,
 };
 
 /** An inline field open on the screen; kept across redraws so a vault change does not drop it. */
@@ -284,6 +292,13 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   private project: Project | null = null;
   /** Every task of the stream — renames, deletes and the stored positions need them all. */
   private tasks: StreamTask[] = [];
+  /**
+   * Every task of the stream's `Tasks/` — for a substream's board, its parent's too: a
+   * rename or a delete re-points or drops the links of all of them.
+   */
+  private siblings: StreamTask[] = [];
+  /** Where the tasks live (see `ProjectsRepository.taskHome`); `null` — the stream has none. */
+  private home: TaskHome | null = null;
   /** The tasks passing the filter: the ones on the board. */
   private visible: StreamTask[] = [];
   private edit: TaskEdit | null = null;
@@ -535,7 +550,9 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.stream = null;
     this.project = null;
     this.tasks = [];
+    this.siblings = [];
     this.visible = [];
+    this.home = null;
     const { projects } = this.repository.buildTree();
     for (const project of projects) {
       const stream = project.streams.find((candidate) => candidate.path === this.streamPath);
@@ -549,10 +566,15 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     const persons = new Set(this.project.persons.map((person) => person.path));
     // A task planned into a sprint locally (`plan_sprint`) stands in it on the sprints'
     // projection, the burndown's strip and the automatic layout — the plan wins over Jira.
+    this.home = this.repository.taskHome(this.streamPath);
     this.tasks = withPlannedSprints(
       this.repository.listStreamTasks(this.streamPath, persons),
       this.project.teams.flatMap((team) => team.sprints),
     );
+    this.siblings =
+      this.home?.stagePath === null
+        ? this.tasks
+        : this.repository.listStreamTasks(this.streamPath, persons, true);
     this.visible = filterTasks(this.tasks, this.filterStore.get());
     return true;
   }
@@ -690,10 +712,10 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       return;
     }
     this.renderHeader(root, this.stream);
-    if (!this.repository.canHaveTasks(this.streamPath)) {
+    if (this.home === null) {
       root.createDiv({
         cls: "axonite-projects-tasks-empty",
-        text: "Задачи есть только у стримов верхнего уровня.",
+        text: "Задачи есть только у стримов верхнего уровня и их подстримов.",
       });
       return;
     }
@@ -1159,6 +1181,22 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
    * «Эпик Jira», which opens the picker.
    */
   private renderTrackerState(header: HTMLElement, stream: Stream): void {
+    const ownerPath = this.home?.ownerPath;
+    if (this.home?.stagePath && ownerPath) {
+      const owner = this.project?.streams.find((candidate) => candidate.path === ownerPath);
+      const parent = header.createEl("button", {
+        cls: "axonite-projects-tasks-epic clickable-icon",
+      });
+      parent.type = "button";
+      setIcon(parent.createSpan({ cls: "axonite-projects-tasks-title-icon" }), "corner-left-up");
+      parent.createSpan({ text: owner?.title ?? "Стрим" });
+      setTooltip(parent, "Задачи стрима целиком");
+      parent.addEventListener(
+        "click",
+        () => void openStreamTasksTab(this.app.workspace, ownerPath),
+      );
+      return;
+    }
     const epic = header.createEl("button", { cls: "axonite-projects-tasks-epic clickable-icon" });
     epic.type = "button";
     epic.appendChild(renderIntegrationLogo(INTEGRATIONS.jira.logo));
@@ -1308,6 +1346,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         menu.showAtMouseEvent(event);
       },
     });
+    if (!draft) this.renderStageMark(card, task);
     if (!draft) {
       this.cardEls.set(task.path, card);
       if (this.selection.has(task.path)) card.addClass("is-selected");
@@ -1470,6 +1509,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       this.fillAssigneeMenu(submenu, task);
     });
     this.fillGroupMenu(menu, task);
+    this.fillStageItem(menu, task);
     if (this.isPinned(task.path)) {
       menu.addItem((item) =>
         item
@@ -1486,7 +1526,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         .setTitle("Удалить задачу")
         .setIcon("trash-2")
         .setWarning(true)
-        .onClick(() => void this.run(() => this.repository.deleteTask(task, this.tasks))),
+        .onClick(() => void this.run(() => this.repository.deleteTask(task, this.siblings))),
     );
     menu.showAtMouseEvent(event);
   }
@@ -1535,6 +1575,97 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
           .onClick(() => void this.setGroup(targets, null)),
       );
     }
+  }
+
+  /** The substreams of the stream whose tasks these are — the stages a task may be in. */
+  private stages(): Stream[] {
+    const owner = this.home?.ownerPath;
+    if (!owner) return [];
+    return (this.project?.streams ?? [])
+      .filter((stream) => stream.parentPath === owner && this.repository.hasTaskBoard(stream.path))
+      .sort(
+        (a, b) =>
+          (a.start ?? "9999").localeCompare(b.start ?? "9999") || a.title.localeCompare(b.title),
+      );
+  }
+
+  /** The card menu's «Этап» item, while the stream has substreams. */
+  private fillStageItem(menu: Menu, task: StreamTask): void {
+    if (this.stages().length === 0) return;
+    menu.addItem((item) => {
+      item.setTitle(this.stageCount(task, "Этап")).setIcon(STAGE_ICON);
+      const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
+      submenu.setUseNativeMenu(false);
+      this.fillStageMenu(submenu, task);
+    });
+  }
+
+  private stageCount(task: StreamTask, title: string): string {
+    const count = this.stageTargets(task).length;
+    return count > 1 ? `${title} (${count})` : title;
+  }
+
+  /** The selection when the card is in it, else the card alone. */
+  private stageTargets(task: StreamTask): StreamTask[] {
+    const paths = this.selection.has(task.path) ? [...this.selection] : [task.path];
+    const found = this.tasks.filter((candidate) => paths.includes(candidate.path));
+    return found.length > 0 ? found : [task];
+  }
+
+  /**
+   * The stream's substreams with the task's ticked, then «Без этапа»; a pick moves the
+   * selection when the card is in it. On a substream's board a task moved elsewhere
+   * leaves it.
+   */
+  private fillStageMenu(menu: Menu, task: StreamTask): void {
+    const targets = this.stageTargets(task);
+    for (const stage of this.stages()) {
+      menu.addItem((item) =>
+        item
+          .setTitle(stage.title)
+          .setChecked(targets.every((target) => target.substreamPath === stage.path))
+          .onClick(() => void this.setStage(targets, stage.path)),
+      );
+    }
+    menu.addSeparator();
+    menu.addItem((item) =>
+      item
+        .setTitle("Без этапа")
+        .setChecked(targets.every((target) => target.substreamPath === null))
+        .onClick(() => void this.setStage(targets, null)),
+    );
+  }
+
+  private async setStage(targets: readonly StreamTask[], stagePath: string | null): Promise<void> {
+    for (const task of targets) {
+      if (task.substreamPath === stagePath) continue;
+      if (!(await this.run(() => this.repository.setTaskSubstream(task.path, stagePath)))) break;
+    }
+  }
+
+  /**
+   * The card's stage mark on the stream's own board: the substream's name, a click
+   * opening the stage menu.
+   */
+  private renderStageMark(card: HTMLElement, task: StreamTask): void {
+    if (this.home?.stagePath !== null || task.substreamPath === null) return;
+    const stage = this.project?.streams.find((stream) => stream.path === task.substreamPath);
+    if (!stage) return;
+    // Right after the tracker key, so the pull requests and «open» keep their places.
+    const top = taskCardMarks(card);
+    const mark = createEl("button", { cls: "axonite-projects-task-stage clickable-icon" });
+    const key = top.querySelector(".axonite-projects-task-key");
+    top.insertBefore(mark, key ? key.nextSibling : top.firstChild);
+    mark.type = "button";
+    setIcon(mark.createSpan({ cls: "axonite-projects-task-stage-icon" }), STAGE_ICON);
+    mark.createSpan({ cls: "axonite-projects-task-stage-name", text: stage.title });
+    setTooltip(mark, `Этап: ${stage.title}`);
+    mark.addEventListener("click", (event) => {
+      const menu = new Menu();
+      menu.setUseNativeMenu(false);
+      this.fillStageMenu(menu, task);
+      menu.showAtMouseEvent(event);
+    });
   }
 
   /**
@@ -1789,7 +1920,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       return;
     }
     this.render();
-    await this.run(() => this.repository.renameTask(task, title, this.tasks));
+    await this.run(() => this.repository.renameTask(task, title, this.siblings));
   }
 
   private async commitEstimate(task: StreamTask, value: string): Promise<void> {

@@ -184,6 +184,17 @@ export interface StreamTask {
    * {@link gatherGroups}, `taskGroups.ts`).
    */
   group?: string;
+  /**
+   * `substream`: the raw linkpath of the substream (a stage of the stream) the task is
+   * in — local, never pulled over nor pushed. The task stays in its stream's `Tasks/`;
+   * the substream's board shows the tasks naming it.
+   */
+  substream?: string;
+  /**
+   * Vault path of the substream `substream` resolves to — only a substream of the task's
+   * own stream counts, else `null`. Filled by the repository.
+   */
+  substreamPath: string | null;
 }
 
 /** `plan_*: none` — the plan says «nothing» (no sprint, nobody, no estimate), whatever the tracker says. */
@@ -283,6 +294,8 @@ export function parseTaskFrontmatter(
           ? parseTaskStatus(fm.plan_status)
           : undefined,
     group: asTrimmedString(fm.group),
+    substream: linkpathOf(asTrimmedString(fm.substream) ?? "") || undefined,
+    substreamPath: null,
   };
 }
 
@@ -511,6 +524,8 @@ export interface NewTaskFields {
   dependsOn?: readonly string[];
   /** The `## Описание` section's text. */
   description?: string;
+  /** `[[…]]` link to the substream (the stage) the task is in. */
+  substream?: string;
 }
 
 /** Serializes a new local task note: flat frontmatter and the description heading. */
@@ -535,6 +550,7 @@ export function serializeTaskNote(
       ? ["depends_on:", ...dependsOn.map((link) => `  - ${JSON.stringify(link)}`)]
       : []),
     ...(flags.length > 0 ? ["flags:", ...flags.map((flag) => `  - ${flag}`)] : []),
+    ...(fields.substream !== undefined ? [`substream: ${JSON.stringify(fields.substream)}`] : []),
     `created: ${created}`,
     "---",
     "",

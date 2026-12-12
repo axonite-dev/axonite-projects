@@ -175,6 +175,23 @@ export interface NewTaskInput {
   /** Vault paths of the task notes it waits for. */
   dependsOnPaths?: readonly string[];
   description?: string;
+  /**
+   * Vault path of the substream (a stage of the stream) the task is in; a task created on
+   * a substream's board is in that substream whatever this says.
+   */
+  substreamPath?: string;
+}
+
+/**
+ * Where a stream's tasks live: the `Tasks/` folder `dir` of the top-level stream
+ * `ownerPath`; for a substream (`stagePath`) — its parent's, the substream's tasks being
+ * those whose `substream` names it.
+ */
+export interface TaskHome {
+  dir: string;
+  ownerPath: string;
+  /** The substream whose tasks these are; `null` for the stream's own board. */
+  stagePath: string | null;
 }
 
 /** The optional fields of a new stream ({@link ProjectsRepository.createStream}). */
@@ -1587,21 +1604,67 @@ export class ProjectsRepository {
     return streamPath.slice(0, streamPath.lastIndexOf("/"));
   }
 
-  /** `true` when the note at `streamPath` is a top-level stream — the only kind with tasks. */
+  /**
+   * `true` when the note at `streamPath` is a top-level stream — one with a `Tasks/` folder
+   * of its own, whose tasks the tracker's pull, the sprint plan and the stream's health read.
+   */
   canHaveTasks(streamPath: string): boolean {
     return this.topStreamDir(streamPath) !== null;
   }
 
+  /** `true` when the stream has a tasks board: a top-level stream, or a substream of one. */
+  hasTaskBoard(streamPath: string): boolean {
+    return this.taskHome(streamPath) !== null;
+  }
+
   /**
-   * The task notes of the top-level stream at `streamPath` (`<stream>/Tasks/*.md`,
-   * `type: task`), with `depends_on` resolved among them and `assignee` among
-   * `personPaths` (the persons of the stream's project). `[]` for a substream, a
-   * stream without tasks, or a path that is not a stream.
+   * Where the tasks of the stream at `streamPath` live (see {@link TaskHome}): its own
+   * `Tasks/`, or — for a substream with no folder of its own — its parent's; `null` when
+   * it has none.
    */
-  listStreamTasks(streamPath: string, personPaths: ReadonlySet<string>): StreamTask[] {
+  taskHome(streamPath: string): TaskHome | null {
     const dir = this.topStreamDir(streamPath);
-    if (dir === null) return [];
-    const folder = this.app.vault.getAbstractFileByPath(buildTaskPath(dir, "").folder);
+    if (dir !== null) return { dir, ownerPath: streamPath, stagePath: null };
+    if (!this.isStreamNotePath(streamPath)) return null;
+    const parentPath = this.streamParentPath(streamPath);
+    const parentDir = parentPath === null ? null : this.topStreamDir(parentPath);
+    if (parentPath === null || parentDir === null) return null;
+    return { dir: parentDir, ownerPath: parentPath, stagePath: streamPath };
+  }
+
+  /** `true` for a stream note under the root folder (by its path). */
+  private isStreamNotePath(path: string): boolean {
+    const relative = toRootRelative(this.settings.rootFolder.trim(), path);
+    return relative !== null && classifyEntityPath(relative)?.kind === "stream";
+  }
+
+  /** The vault path the stream note's `parent` resolves to, or `null`. */
+  private streamParentPath(streamPath: string): string | null {
+    const raw: unknown = this.app.metadataCache.getCache(streamPath)?.frontmatter?.parent;
+    const linkpath = typeof raw === "string" ? linkpathOf(raw.trim()) : "";
+    if (!linkpath) return null;
+    const target = this.app.metadataCache.getFirstLinkpathDest(linkpath, streamPath);
+    return target && target.path !== streamPath && this.isStreamNotePath(target.path)
+      ? target.path
+      : null;
+  }
+
+  /**
+   * The task notes of the stream at `streamPath` (`type: task` in its {@link taskHome}),
+   * with `depends_on` resolved among them, `assignee` among `personPaths` (the persons of
+   * the stream's project) and `substream` among the owner's substreams. A substream's are
+   * those naming it — unless `whole` — their links to the stream's other tasks kept as
+   * dangling, so the board leaves them out and a rewrite keeps them. `[]` for a stream
+   * without tasks or a path that is not a stream.
+   */
+  listStreamTasks(
+    streamPath: string,
+    personPaths: ReadonlySet<string>,
+    whole = false,
+  ): StreamTask[] {
+    const home = this.taskHome(streamPath);
+    if (home === null) return [];
+    const folder = this.app.vault.getAbstractFileByPath(buildTaskPath(home.dir, "").folder);
     if (!(folder instanceof TFolder)) return [];
     const tasks: StreamTask[] = [];
     for (const child of folder.children) {
@@ -1611,6 +1674,16 @@ export class ProjectsRepository {
       if (task) tasks.push(task);
     }
     const paths = new Set(tasks.map((task) => task.path));
+    const stages = new Map<string, boolean>();
+    const isStage = (path: string): boolean => {
+      let stage = stages.get(path);
+      if (stage === undefined) {
+        const other = this.taskHome(path);
+        stage = other?.stagePath === path && other.ownerPath === home.ownerPath;
+        stages.set(path, stage);
+      }
+      return stage;
+    };
     for (const task of tasks) {
       for (const raw of task.dependsOn) {
         const target = this.app.metadataCache.getFirstLinkpathDest(raw, task.path);
@@ -1632,18 +1705,35 @@ export class ProjectsRepository {
         const target = this.app.metadataCache.getFirstLinkpathDest(task.planAssignee, task.path);
         task.planAssigneePath = target && personPaths.has(target.path) ? target.path : null;
       }
+      if (task.substream) {
+        const target = this.app.metadataCache.getFirstLinkpathDest(task.substream, task.path);
+        task.substreamPath = target && isStage(target.path) ? target.path : null;
+      }
     }
-    return tasks;
+    if (home.stagePath === null || whole) return tasks;
+    const stage = tasks.filter((task) => task.substreamPath === home.stagePath);
+    const kept = new Set(stage.map((task) => task.path));
+    for (const task of stage) {
+      const outside = new Set(task.dependsOnPaths.filter((path) => !kept.has(path)));
+      if (outside.size === 0) continue;
+      task.dependsOnPaths = task.dependsOnPaths.filter((path) => kept.has(path));
+      for (const raw of task.dependsOn) {
+        const target = this.app.metadataCache.getFirstLinkpathDest(raw, task.path);
+        if (target && outside.has(target.path)) task.danglingDependsOn.push(raw);
+      }
+    }
+    return stage;
   }
 
   /**
-   * Creates a local task note in the `Tasks/` folder of the top-level stream at
-   * `streamPath`, named after `title` (a taken name gets « 2», « 3», …), status `todo`,
-   * with `flags` (a quick sketch is a `draft`) and, when given, its estimate, assignee
-   * (a person note's path), the tasks it waits for (task note paths) and description —
-   * written at once, in one note.
+   * Creates a local task note in the `Tasks/` folder of the stream at `streamPath` (a
+   * substream's go to its parent's, naming the substream — see {@link taskHome}), named
+   * after `title` (a taken name gets « 2», « 3», …), status `todo`, with `flags` (a quick
+   * sketch is a `draft`) and, when given, its estimate, assignee (a person note's path),
+   * the tasks it waits for (task note paths), substream and description — written at
+   * once, in one note.
    *
-   * @throws {EntityCreateError} for a substream or an unusable title.
+   * @throws {EntityCreateError} for a stream without tasks or an unusable title.
    */
   async createTask(
     streamPath: string,
@@ -1651,11 +1741,12 @@ export class ProjectsRepository {
     flags: readonly TaskFlag[] = ["draft"],
     fields: NewTaskInput = {},
   ): Promise<TFile> {
-    const dir = this.topStreamDir(streamPath);
-    const stream = this.app.vault.getAbstractFileByPath(streamPath);
-    if (dir === null || !(stream instanceof TFile)) {
-      throw new EntityCreateError("Задачи есть только у стримов верхнего уровня.");
+    const home = this.taskHome(streamPath);
+    const stream = home === null ? null : this.app.vault.getAbstractFileByPath(home.ownerPath);
+    if (home === null || !(stream instanceof TFile)) {
+      throw new EntityCreateError("Задачи есть только у стримов верхнего уровня и их подстримов.");
     }
+    const dir = home.dir;
     const name = this.toFolderName(title);
     const notePath = this.freeTaskPath(dir, name);
     await this.ensureFolder(buildTaskPath(dir, name).folder);
@@ -1664,6 +1755,9 @@ export class ProjectsRepository {
       return target instanceof TFile ? this.plainLink(target, notePath) : null;
     };
     const assignee = fields.assigneePath ? link(fields.assigneePath) : null;
+    const stagePath = home.stagePath ?? fields.substreamPath ?? null;
+    const stageFile = stagePath === null ? null : this.app.vault.getAbstractFileByPath(stagePath);
+    const substream = stageFile instanceof TFile ? this.streamLink(stageFile, notePath) : null;
     const content = serializeTaskNote(
       title.trim(),
       this.streamLink(stream, notePath),
@@ -1676,6 +1770,7 @@ export class ProjectsRepository {
           .map(link)
           .filter((value): value is string => value !== null),
         ...(fields.description !== undefined ? { description: fields.description } : {}),
+        ...(substream !== null ? { substream } : {}),
       },
     );
     return this.app.vault.create(notePath, content);
@@ -1839,6 +1934,17 @@ export class ProjectsRepository {
   async clearTaskPlan(path: string): Promise<void> {
     await this.updateTask(path, (fm) => {
       for (const field of PLAN_FIELDS) delete fm[field];
+    });
+  }
+
+  /** Writes a task's `substream` — a link to the substream at `substreamPath` — or removes it for `null`. */
+  async setTaskSubstream(path: string, substreamPath: string | null): Promise<void> {
+    const target =
+      substreamPath === null ? null : this.app.vault.getAbstractFileByPath(substreamPath);
+    const link = target instanceof TFile ? this.streamLink(target, path) : null;
+    await this.updateTask(path, (fm) => {
+      if (link === null) delete fm.substream;
+      else fm.substream = link;
     });
   }
 

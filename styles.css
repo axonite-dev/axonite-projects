@@ -6962,3 +6962,34 @@
     var(--axonite-group-bg, var(--background-primary))
   );
 }
+
+/* ---------- Этап задачи (подстрим) на доске стрима ---------- */
+
+.axonite-projects-task-stage {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  height: auto;
+  padding: 0 2px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.axonite-projects-task-stage-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.axonite-projects-task-stage-icon .svg-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.axonite-projects-task-stage-name {
+  overflow: hidden;
+  max-width: 9em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

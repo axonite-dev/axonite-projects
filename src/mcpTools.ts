@@ -97,7 +97,7 @@ export const MCP_INSTRUCTIONS = [
   "В описание не пиши: пересказ стрима, проекта и соседних задач; название, оценку, исполнителя, связи и флаги (они в полях); общие слова («обеспечить качество», «согласовать с командой», «протестировать»); риски, альтернативы и планы на всякий случай; пустые разделы и заголовки ради шаблона. Нечего добавить к названию — не передавай description вовсе. Не знаешь — не выдумывай: поставь attention и спроси.",
   "Описание — Markdown; заголовки ### и мельче — только если без них не прочесть (# и ## понижаются автоматически).",
   "Ход работы по задаче — status (update_task): todo → in_progress → review → done, canceled — отказались. Спринт задачи — sprint (спринты даёт list_sprints), визуальная группа на доске — group или group_tasks для нескольких сразу; layout_tasks раскладывает доску заново.",
-  "Задачи из Jira (tracked: true): название, описание и связи у них не меняются. status, estimate, assignee и sprint пишутся черновиком плана — в Jira ничего не уходит, черновик виден в jira_changes; discard_jira_changes отменяет их. Задачи есть только у стримов верхнего уровня (can_have_tasks: true).",
+  "Задачи из Jira (tracked: true): название, описание и связи у них не меняются. status, estimate, assignee и sprint пишутся черновиком плана — в Jira ничего не уходит, черновик виден в jira_changes; discard_jira_changes отменяет их. Задачи есть у стримов верхнего уровня и их подстримов (can_have_tasks: true): задачи подстрима (этапа) лежат в стриме с полем substream — их видно и на доске стрима, и на доске подстрима; связи между задачами разных этапов одного стрима допустимы.",
   "Стрим, связанный с эпиком Jira (epic), меняй осторожно: его задачи приходят из Jira. Удалить (delete_stream) можно только пустой набросок.",
 ].join("\n");
 
@@ -361,6 +361,8 @@ export interface DraftTask {
   estimate?: number;
   flags: TaskFlag[];
   assignee?: string;
+  /** The substream (a stage of the stream) the task goes into: its path or title. */
+  substream?: string;
   dependsOn: string[];
 }
 
@@ -459,9 +461,11 @@ function parseDraft(raw: unknown, index: number): DraftTask {
   const estimate = estimateOf(args.estimate, `${what}.estimate`) ?? undefined;
   const description = optionalString(args, "description");
   const assignee = optionalString(args, "assignee")?.trim() || undefined;
+  const substream = optionalString(args, "substream")?.trim() || undefined;
   return {
     ...(ref !== undefined ? { ref } : {}),
     title,
+    ...(substream !== undefined ? { substream } : {}),
     ...(description !== undefined ? { description } : {}),
     ...(estimate !== undefined ? { estimate } : {}),
     flags: args.flags === undefined ? ["draft"] : flagList(args.flags, `${what}.flags`),
@@ -847,12 +851,41 @@ export function createMcpTools(host: McpHost): McpTool[] {
   /** The stream a task-holding stream ref names; refuses a stream without tasks. */
   const findTaskStream = (ref: string): StreamHome => {
     const home = findStream(ref);
-    if (!repository.canHaveTasks(home.stream.path)) {
+    if (!repository.hasTaskBoard(home.stream.path)) {
       throw new McpToolError(
-        `У «${home.stream.title}» задач нет: они есть только у стримов верхнего уровня.`,
+        `У «${home.stream.title}» задач нет: они есть только у стримов верхнего уровня и их подстримов.`,
       );
     }
     return home;
+  };
+
+  /** Every task of the stream's `Tasks/` — a substream's parent's whole set. */
+  const allTasks = (home: StreamHome): StreamTask[] =>
+    repository.listStreamTasks(
+      home.stream.path,
+      new Set(home.project.persons.map((person) => person.path)),
+      true,
+    );
+
+  /**
+   * A substream of the top-level stream `ownerPath` that may hold its tasks (a stage), by
+   * path or exact title.
+   */
+  const findStage = (project: Project, ownerPath: string, ref: string): string => {
+    const stages = project.streams.filter(
+      (stream) =>
+        stream.parentPath === ownerPath &&
+        repository.taskHome(stream.path)?.ownerPath === ownerPath,
+    );
+    const byPath = stages.find((stream) => stream.path === ref || stream.path === withMd(ref));
+    if (byPath) return byPath.path;
+    const titled = stages.filter((stream) => sameText(stream.title, ref));
+    if (titled.length === 1) return titled[0].path;
+    throw new McpToolError(
+      titled.length > 1
+        ? `Подстримов «${ref}» несколько — укажи путь.`
+        : `Подстрим «${ref}» не найден у стрима${stages.length > 0 ? ` — есть: ${stages.map((stream) => stream.title).join(", ")}` : ": у него нет подстримов"}.`,
+    );
   };
 
   const findTask = (ref: string): TaskHome => {
@@ -986,6 +1019,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
       ...(place.name !== undefined ? { sprint: place.name } : {}),
       ...(place.path !== null ? { sprint_path: place.path } : {}),
       ...(task.group !== undefined ? { group: task.group } : {}),
+      ...(task.substreamPath !== null ? { substream: task.substreamPath } : {}),
       tracked: raw.trackerId !== undefined,
       ...(raw.trackerKey ? { tracker_key: raw.trackerKey } : {}),
       ...(raw.trackerUrl ? { tracker_url: raw.trackerUrl } : {}),
@@ -1023,7 +1057,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
   };
 
   const streamJson = (project: Project, stream: Stream): Record<string, unknown> => {
-    const canHaveTasks = repository.canHaveTasks(stream.path);
+    const canHaveTasks = repository.hasTaskBoard(stream.path);
     const tasks = canHaveTasks ? streamTasks({ project, stream }) : [];
     return {
       path: stream.path,
@@ -1115,7 +1149,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
       name: "list_streams",
       title: "Стримы проекта",
       description:
-        "Стримы проекта: путь, название, статус, приоритет, сроки (start/end), parent (путь стрима, чей это подстрим), depends_on (пути стримов, которых он ждёт), тип, эпик Jira, ответственный, исполнители, can_have_tasks (задачи есть только у стримов верхнего уровня) и число задач. Закрытые (done / canceled) скрыты, пока не попросишь.",
+        "Стримы проекта: путь, название, статус, приоритет, сроки (start/end), parent (путь стрима, чей это подстрим), depends_on (пути стримов, которых он ждёт), тип, эпик Jira, ответственный, исполнители, can_have_tasks (задачи есть у стримов верхнего уровня и их подстримов) и число задач. Закрытые (done / canceled) скрыты, пока не попросишь.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1161,7 +1195,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
             ? Math.floor(args.logs)
             : DEFAULT_LOG_ENTRIES;
         const logs = count > 0 ? (await repository.readLogEntries(file)).slice(-count) : [];
-        const tasks = repository.canHaveTasks(home.stream.path) ? streamTasks(home) : [];
+        const tasks = repository.hasTaskBoard(home.stream.path) ? streamTasks(home) : [];
         return {
           ...streamJson(home.project, home.stream),
           project: home.project.name,
@@ -1772,7 +1806,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
           }
           if (stream.status !== "backlog") refuse(`не в бэклоге (${stream.status})`);
           if (stream.trackerParent) refuse(`связан с эпиком ${stream.trackerParent}`);
-          if (repository.canHaveTasks(stream.path) && streamTasks(home).length > 0) {
+          if (repository.hasTaskBoard(stream.path) && streamTasks(home).length > 0) {
             refuse("с задачами");
           }
           const file = app.vault.getAbstractFileByPath(stream.path);
@@ -1800,7 +1834,8 @@ export function createMcpTools(host: McpHost): McpTool[] {
       title: "Создать задачи",
       description: [
         "Создаёт в стриме локальные задачи — всю декомпозицию одним вызовом. В Jira ничего не уходит.",
-        'У каждой задачи: title; необязательные ref (метка для ссылок внутри вызова), description (Markdown), estimate (SP), flags (по умолчанию ["draft"]), assignee (имя или путь сотрудника проекта), depends_on — чего задача ждёт: ref задачи этого вызова, путь или точное название существующей задачи стрима.',
+        'У каждой задачи: title; необязательные ref (метка для ссылок внутри вызова), description (Markdown), estimate (SP), flags (по умолчанию ["draft"]), assignee (имя или путь сотрудника проекта), substream — подстрим (этап) стрима, путь или название, depends_on — чего задача ждёт: ref задачи этого вызова, путь или точное название существующей задачи стрима (у подстрима — и задачи других этапов стрима).',
+        "stream может быть подстримом: задачи лягут в стрим с этим этапом.",
         "Сначала проверяется весь набор (названия, ссылки, циклы), потом всё пишется. Занятое имя заметки получает « 2». Ответ — созданные задачи с путями (и ref).",
         'layout: "auto" — разложить доску задач стрима заново, как кнопка «Разложить автоматически»; без него новые задачи встают по зависимостям.',
       ].join("\n"),
@@ -1821,6 +1856,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
                 estimate: { type: "number", minimum: 0 },
                 flags: FLAGS_SCHEMA,
                 assignee: { type: "string" },
+                substream: { type: "string" },
                 depends_on: { type: "array", items: { type: "string" } },
               },
               required: ["title"],
@@ -1848,7 +1884,18 @@ export function createMcpTools(host: McpHost): McpTool[] {
           const assignees = drafts.map((draft) =>
             draft.assignee === undefined ? undefined : findPerson(home.project, draft.assignee),
           );
-          const { links, order } = planDrafts(drafts, streamTasks(home));
+          const owner = repository.taskHome(home.stream.path);
+          const stages = drafts.map((draft) => {
+            if (draft.substream === undefined || owner === null) return undefined;
+            const stage = findStage(home.project, owner.ownerPath, draft.substream);
+            if (owner.stagePath !== null && stage !== owner.stagePath) {
+              throw new McpToolError(
+                `«${draft.title}»: задачи создаются в подстриме «${home.stream.title}» — substream другого не бывает.`,
+              );
+            }
+            return stage;
+          });
+          const { links, order } = planDrafts(drafts, allTasks(home));
 
           const paths: string[] = [];
           for (const index of order) {
@@ -1864,6 +1911,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
                 ...(draft.description !== undefined
                   ? { description: demoteHeadings(draft.description) }
                   : {}),
+                ...(stages[index] !== undefined ? { substreamPath: stages[index] } : {}),
               });
               paths[index] = file.path;
             } catch (error) {
@@ -1878,7 +1926,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
           await watch.settle(paths);
 
           if (layout === "auto") autoLayout(home);
-          const tasks = streamTasks(home);
+          const tasks = allTasks(home);
           const byPath = new Map(tasks.map((task) => [task.path, task]));
           return {
             stream: home.stream.path,
@@ -1898,7 +1946,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
       name: "update_task",
       title: "Изменить задачу",
       description: [
-        "Меняет задачу. Поля: title (заметка переименуется — ответ даёт новый путь), description (Markdown, заменяет описание целиком), status (todo / in_progress / review / done / canceled), estimate (SP; null — убрать), assignee (имя или путь сотрудника; null — снять), sprint (название или путь спринта из list_sprints, «Команда/Спринт» при совпадении названий; null — убрать из спринта), group (имя визуальной группы на доске; null — убрать из группы), add_flags / remove_flags, add_depends_on / remove_depends_on (путь или точное название задачи стрима), local_only (true — не отправлять в трекер).",
+        "Меняет задачу. Поля: title (заметка переименуется — ответ даёт новый путь), description (Markdown, заменяет описание целиком), status (todo / in_progress / review / done / canceled), estimate (SP; null — убрать), assignee (имя или путь сотрудника; null — снять), sprint (название или путь спринта из list_sprints, «Команда/Спринт» при совпадении названий; null — убрать из спринта), group (имя визуальной группы на доске; null — убрать из группы), substream (подстрим стрима — этап задачи, путь или название; null — без этапа; можно и у задачи из Jira), add_flags / remove_flags, add_depends_on / remove_depends_on (путь или точное название задачи стрима), local_only (true — не отправлять в трекер).",
         "Локальной задаче status ставит и даты работы: started — при первом уходе из todo, finished — при переходе в done / canceled.",
         "Задача из Jira (tracked): title, description, связи и local_only не меняются. status, estimate, assignee и sprint пишутся черновиком плана (как на экране планирования спринта) — в Jira ничего не уходит, ответ показывает их в jira_changes; значение, равное Jira, черновик снимает. discard_jira_changes: true — отменить все черновики задачи.",
       ].join("\n"),
@@ -1913,6 +1961,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
           assignee: { type: ["string", "null"] },
           sprint: { type: ["string", "null"] },
           group: { type: ["string", "null"] },
+          substream: { type: ["string", "null"] },
           add_flags: FLAGS_SCHEMA,
           remove_flags: FLAGS_SCHEMA,
           add_depends_on: { type: "array", items: { type: "string" } },
@@ -1940,6 +1989,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
           const assigneeArg = nullableString(args, "assignee");
           const sprintArg = nullableString(args, "sprint");
           const groupArg = nullableString(args, "group");
+          const substreamArg = nullableString(args, "substream");
           const localOnly = optionalBoolean(args, "local_only");
           const discard = optionalBoolean(args, "discard_jira_changes") ?? false;
 
@@ -2022,6 +2072,13 @@ export function createMcpTools(host: McpHost): McpTool[] {
                 ? null
                 : groupArg.trim();
 
+          const substream =
+            substreamArg === undefined
+              ? undefined
+              : substreamArg === null || substreamArg.trim().length === 0
+                ? null
+                : findStage(project, home.stream.path, substreamArg.trim());
+
           const before = await watch.snapshot(tasks.map((other) => other.path));
           // What the task holds now: a tracked one's drafts over the tracker's values.
           const current = tracked ? plannedTask(task) : task;
@@ -2062,6 +2119,9 @@ export function createMcpTools(host: McpHost): McpTool[] {
           if (group !== undefined && group !== (task.group ?? null)) {
             if (group !== null) gatherGroupRows(home, new Map([[task.path, group]]));
             await repository.setTaskGroup(task.path, group);
+          }
+          if (substream !== undefined && substream !== task.substreamPath) {
+            await repository.setTaskSubstream(task.path, substream);
           }
           if (dependsOn.join("\n") !== task.dependsOnPaths.join("\n")) {
             await repository.setTaskDependencies(task, dependsOn);

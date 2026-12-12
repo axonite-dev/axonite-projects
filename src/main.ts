@@ -789,7 +789,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       name: "Открыть задачи стрима",
       checkCallback: (checking) => {
         const file = this.app.workspace.getActiveFile();
-        if (!file || !this.repository.canHaveTasks(file.path)) return false;
+        if (!file || !this.repository.hasTaskBoard(file.path)) return false;
         if (!checking) void openStreamTasksTab(this.app.workspace, file.path);
         return true;
       },

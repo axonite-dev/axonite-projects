@@ -87,8 +87,10 @@ interface StreamPanelData {
   readonly kind: string | null;
   /** Kinds the parent project offers (for the picker dropdown). */
   readonly kinds: KindDef[];
-  /** The stream is a top-level one with a folder of its own — it can have tasks. */
+  /** The stream has a tasks board — a top-level stream, or a substream of one. */
   readonly hasTasks: boolean;
+  /** The stream is a top-level one with a folder of its own — it may be linked to an epic. */
+  readonly canLinkEpic: boolean;
   /** The Jira epic the stream's tasks come from (`tracker_parent`), or `null`. */
   readonly epic: string | null;
 }
@@ -107,9 +109,10 @@ function computeStreamPanelData(
   const project = repository.projectNoteForStream(file);
   const kind = readStreamKindFromDoc(doc);
   const kinds = repository.projectKindsForStream(file);
-  const hasTasks = repository.canHaveTasks(file.path);
-  const epic = hasTasks ? readTrackerParentFromDoc(doc) : null;
-  return { file, status, priority, project, kind, kinds, hasTasks, epic };
+  const hasTasks = repository.hasTaskBoard(file.path);
+  const canLinkEpic = repository.canHaveTasks(file.path);
+  const epic = canLinkEpic ? readTrackerParentFromDoc(doc) : null;
+  return { file, status, priority, project, kind, kinds, hasTasks, canLinkEpic, epic };
 }
 
 /** A cheap content signature of a kinds list, for {@link streamPanelDataEqual}. */
@@ -129,6 +132,7 @@ function streamPanelDataEqual(a: StreamPanelData | null, b: StreamPanelData | nu
     a.project?.name === b.project?.name &&
     a.kind === b.kind &&
     a.hasTasks === b.hasTasks &&
+    a.canLinkEpic === b.canLinkEpic &&
     a.epic === b.epic &&
     kindsSignature(a.kinds) === kindsSignature(b.kinds)
   );
@@ -242,7 +246,8 @@ class StreamStatusPanel implements Panel {
     }
 
     // «Задачи», next to the Gantt jump: icon-only, opens the stream's tasks screen in a
-    // tab of its own (the note stays). Only a top-level stream has tasks.
+    // tab of its own (the note stays). A top-level stream and its substreams have tasks;
+    // only a top-level one is linked to an epic.
     if (this.data.hasTasks) {
       const tasksButton = panel.createEl("button", { cls: "axonite-projects-gantt-btn" });
       tasksButton.type = "button";
@@ -256,7 +261,8 @@ class StreamStatusPanel implements Panel {
         event.stopPropagation();
         this.onOpenTasks(this.data.file);
       });
-
+    }
+    if (this.data.canLinkEpic) {
       // The Jira epic the tasks come from: its mark and key, or the faint mark alone.
       const epicButton = panel.createEl("button", { cls: "axonite-projects-epic-btn" });
       epicButton.type = "button";
