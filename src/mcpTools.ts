@@ -25,17 +25,33 @@ import {
 import type { ProjectsRepository } from "@/repository";
 import { STREAM_PRIORITIES, STREAM_STATUSES, StreamPriority, StreamStatus } from "@/settings";
 import { parseSubstreamMirror } from "@/substreamLog";
-import { withPlannedSprints } from "@/sprintPlan";
+import {
+  isOpenTask,
+  placeOf,
+  planAssigneeFor,
+  planEstimateFor,
+  plannedTask,
+  planStatusFor,
+  planValueFor,
+  trackerChanges,
+  withPlannedSprints,
+} from "@/sprintPlan";
+import type { Sprint } from "@/teams";
 import { autoLayoutPositions } from "@/taskLayout";
 import {
   filterTasks,
+  gatherPlacement,
+  isTrackerTask,
+  PLAN_NONE,
   placeTasks,
   prunePositions,
   StreamTask,
   TASK_FLAGS,
+  TASK_STATUSES,
   TaskFilter,
   TaskFlag,
   TaskPosition,
+  TaskStatus,
   taskDependencyTargets,
 } from "@/tasks";
 
@@ -80,7 +96,8 @@ export const MCP_INSTRUCTIONS = [
   "Описания читают люди — пиши коротко и только то, чего не видно из названия и полей. Задача: 1–3 предложения, что сделать; критерий готовности — списком, только если он не очевиден; всего не больше 8 строк. Стрим: 2–5 строк, что это за работа; цель, DoD, ToDo и ссылки — в свои поля, не в описание.",
   "В описание не пиши: пересказ стрима, проекта и соседних задач; название, оценку, исполнителя, связи и флаги (они в полях); общие слова («обеспечить качество», «согласовать с командой», «протестировать»); риски, альтернативы и планы на всякий случай; пустые разделы и заголовки ради шаблона. Нечего добавить к названию — не передавай description вовсе. Не знаешь — не выдумывай: поставь attention и спроси.",
   "Описание — Markdown; заголовки ### и мельче — только если без них не прочесть (# и ## понижаются автоматически).",
-  "Задачи из Jira (tracked: true) только читай: менять у них можно только флаги. Задачи есть только у стримов верхнего уровня (can_have_tasks: true).",
+  "Ход работы по задаче — status (update_task): todo → in_progress → review → done, canceled — отказались. Спринт задачи — sprint (спринты даёт list_sprints), визуальная группа на доске — group или group_tasks для нескольких сразу; layout_tasks раскладывает доску заново.",
+  "Задачи из Jira (tracked: true): название, описание и связи у них не меняются. status, estimate, assignee и sprint пишутся черновиком плана — в Jira ничего не уходит, черновик виден в jira_changes; discard_jira_changes отменяет их. Задачи есть только у стримов верхнего уровня (can_have_tasks: true).",
   "Стрим, связанный с эпиком Jira (epic), меняй осторожно: его задачи приходят из Jira. Удалить (delete_stream) можно только пустой набросок.",
 ].join("\n");
 
@@ -197,6 +214,20 @@ function statusOf(value: unknown, what: string): StreamStatus | undefined {
     throw new McpToolError(`«${what}» — один из статусов: ${STREAM_STATUSES.join(", ")}.`);
   }
   return value as StreamStatus;
+}
+
+function taskStatusOf(value: unknown, what: string): TaskStatus | undefined {
+  if (value === undefined || value === null) return undefined;
+  const name = typeof value === "string" ? value.trim() : value;
+  if (name === "cancelled") return "canceled";
+  if (typeof name !== "string" || !(TASK_STATUSES as readonly string[]).includes(name)) {
+    throw new McpToolError(`«${what}» — один из статусов задачи: ${TASK_STATUSES.join(", ")}.`);
+  }
+  return name as TaskStatus;
+}
+
+function taskStatusList(value: unknown, what: string): TaskStatus[] {
+  return stringList(value, what).map((item) => taskStatusOf(item, what) as TaskStatus);
 }
 
 function priorityOf(value: unknown, what: string): StreamPriority | undefined {
@@ -772,14 +803,46 @@ export function createMcpTools(host: McpHost): McpTool[] {
     throw new McpToolError(`Стрим «${ref}» не найден — пути стримов даёт list_streams.`);
   };
 
+  /** Every sprint note of the project's teams. */
+  const sprintsOf = (project: Project): Sprint[] => project.teams.flatMap((team) => team.sprints);
+
+  /**
+   * A stream's tasks as their notes hold them: a tracked task's `plan_*` drafts beside the
+   * tracker's values (see `sprintPlan.ts`), `trackerSprint` the tracker's own.
+   */
   const streamTasks = (home: StreamHome): StreamTask[] =>
-    withPlannedSprints(
-      repository.listStreamTasks(
-        home.stream.path,
-        new Set(home.project.persons.map((person) => person.path)),
-      ),
-      home.project.teams.flatMap((team) => team.sprints),
+    repository.listStreamTasks(
+      home.stream.path,
+      new Set(home.project.persons.map((person) => person.path)),
     );
+
+  /** Lays out a stream's visible tasks anew, as the board's «Разложить автоматически». */
+  const autoLayout = (home: StreamHome): void => {
+    const tasks = withPlannedSprints(streamTasks(home), sprintsOf(home.project));
+    const visible = filterTasks(tasks, host.taskFilter());
+    const positions = new Map(Object.entries(host.taskPositions(home.stream.path)));
+    const next = autoLayoutPositions(visible, positions, placeTasks(visible, positions));
+    host.saveTaskPositions(home.stream.path, prunePositions(tasks, next));
+  };
+
+  /**
+   * Gathers the rows of the tasks `grouped` (now in groups) on the board, as the board
+   * does on «Сгруппировать»: columns and pins stay.
+   */
+  const gatherGroupRows = (home: StreamHome, grouped: ReadonlyMap<string, string | null>): void => {
+    const tasks = streamTasks(home).map((task) =>
+      grouped.has(task.path) ? { ...task, group: grouped.get(task.path) ?? undefined } : task,
+    );
+    const visible = filterTasks(tasks, host.taskFilter());
+    const positions = new Map(Object.entries(host.taskPositions(home.stream.path)));
+    const placement = gatherPlacement(placeTasks(visible, positions), visible);
+    const next = new Map(positions);
+    for (const task of visible) {
+      const row = placement.rowOf.get(task.path);
+      if (row !== undefined) next.set(task.path, { ...next.get(task.path), row });
+    }
+    host.saveTaskPositions(home.stream.path, prunePositions(tasks, next));
+  };
 
   /** The stream a task-holding stream ref names; refuses a stream without tasks. */
   const findTaskStream = (ref: string): StreamHome => {
@@ -825,6 +888,35 @@ export function createMcpTools(host: McpHost): McpTool[] {
   const personName = (project: Project, path: string | null): string | undefined =>
     path === null ? undefined : project.persons.find((person) => person.path === path)?.title;
 
+  /** A sprint note of `project`'s teams, by path or title (`«Команда» / «Спринт»` disambiguates). */
+  const findSprint = (project: Project, ref: string): Sprint => {
+    const sprints = sprintsOf(project);
+    const byPath = sprints.find((sprint) => sprint.path === ref || sprint.path === withMd(ref));
+    if (byPath) return byPath;
+    const slash = ref.lastIndexOf("/");
+    const teamRef = slash > 0 ? ref.slice(0, slash).trim() : undefined;
+    const titleRef = slash > 0 ? ref.slice(slash + 1).trim() : ref;
+    const titled = project.teams
+      .filter((team) => teamRef === undefined || sameText(team.title, teamRef))
+      .flatMap((team) => team.sprints.filter((sprint) => sameText(sprint.title, titleRef)));
+    if (titled.length === 1) return titled[0];
+    throw new McpToolError(
+      titled.length > 1
+        ? `Спринтов «${ref}» несколько — укажи путь: ${titled.map((sprint) => sprint.path).join(", ")}.`
+        : `Спринт «${ref}» не найден в проекте «${project.name}» — список даёт list_sprints.`,
+    );
+  };
+
+  /** Where a sprint stands against today. */
+  const sprintState = (sprint: Sprint, today: string): string =>
+    !sprint.start || !sprint.end
+      ? "undated"
+      : sprint.end < today
+        ? "past"
+        : sprint.start > today
+          ? "future"
+          : "current";
+
   /** A stream of `project` by path or exact title. */
   const findProjectStream = (project: Project, ref: string): Stream => {
     const byPath = project.streams.find(
@@ -869,25 +961,66 @@ export function createMcpTools(host: McpHost): McpTool[] {
   const errorText = (error: unknown): string =>
     error instanceof Error ? error.message : String(error);
 
-  const taskJson = (project: Project, task: StreamTask): Record<string, unknown> => ({
-    path: task.path,
-    title: task.title,
-    status: task.status,
-    ...(task.estimate !== undefined ? { estimate: task.estimate } : {}),
-    ...(task.assigneePath !== null
-      ? { assignee: personName(project, task.assigneePath) ?? task.assigneePath }
-      : task.assignee
-        ? { assignee: task.assignee }
+  /**
+   * A task as the agent sees it. A tracked task shows the plan's drafts (`plan_*`) as its
+   * status, estimate, assignee and sprint, and lists them under `jira_changes`.
+   */
+  const taskJson = (project: Project, raw: StreamTask): Record<string, unknown> => {
+    const sprints = sprintsOf(project);
+    const task = isTrackerTask(raw) ? plannedTask(raw) : raw;
+    const place = placeOf(raw, sprints);
+    const changes = trackerChanges(raw, sprints, (path) => personName(project, path) ?? path);
+    return {
+      path: task.path,
+      title: task.title,
+      status: task.status,
+      ...(task.estimate !== undefined ? { estimate: task.estimate } : {}),
+      ...(task.assigneePath !== null
+        ? { assignee: personName(project, task.assigneePath) ?? task.assigneePath }
+        : task.assignee
+          ? { assignee: task.assignee }
+          : {}),
+      flags: task.flags,
+      depends_on: task.dependsOnPaths,
+      ...(task.danglingDependsOn.length > 0 ? { dangling_depends_on: task.danglingDependsOn } : {}),
+      ...(place.name !== undefined ? { sprint: place.name } : {}),
+      ...(place.path !== null ? { sprint_path: place.path } : {}),
+      ...(task.group !== undefined ? { group: task.group } : {}),
+      tracked: raw.trackerId !== undefined,
+      ...(raw.trackerKey ? { tracker_key: raw.trackerKey } : {}),
+      ...(raw.trackerUrl ? { tracker_url: raw.trackerUrl } : {}),
+      ...(raw.trackerStatus ? { tracker_status: raw.trackerStatus } : {}),
+      ...(changes.length > 0
+        ? {
+            jira_changes: changes.map((change) => ({
+              field: change.field,
+              from: change.from,
+              to: change.to,
+            })),
+          }
         : {}),
-    flags: task.flags,
-    depends_on: task.dependsOnPaths,
-    ...(task.danglingDependsOn.length > 0 ? { dangling_depends_on: task.danglingDependsOn } : {}),
-    tracked: task.trackerId !== undefined,
-    ...(task.trackerKey ? { tracker_key: task.trackerKey } : {}),
-    ...(task.trackerStatus ? { tracker_status: task.trackerStatus } : {}),
-    ...(task.trackerSprint ? { sprint: task.trackerSprint.name } : {}),
-    ...(task.localOnly ? { local_only: true } : {}),
-  });
+      ...(task.localOnly ? { local_only: true } : {}),
+      ...(task.created ? { created: task.created } : {}),
+      ...(task.started ? { started: task.started } : {}),
+      ...(task.finished ? { finished: task.finished } : {}),
+      ...(task.pullRequests.length > 0
+        ? {
+            pull_requests: task.pullRequests.map((pr) => ({
+              url: pr.url,
+              ...(pr.title ? { title: pr.title } : {}),
+              ...(pr.status ? { status: pr.status } : {}),
+              ...(pr.review
+                ? {
+                    review: pr.review.state,
+                    ...(pr.review.since ? { review_since: pr.review.since } : {}),
+                    ...(pr.review.open !== undefined ? { review_open: pr.review.open } : {}),
+                  }
+                : {}),
+            })),
+          }
+        : {}),
+    };
+  };
 
   const streamJson = (project: Project, stream: Stream): Record<string, unknown> => {
     const canHaveTasks = repository.canHaveTasks(stream.path);
@@ -1056,8 +1189,10 @@ export function createMcpTools(host: McpHost): McpTool[] {
     {
       name: "list_tasks",
       title: "Задачи стрима",
-      description:
-        "Задачи стрима: путь, название, статус (todo / in_progress / review / done / canceled), оценка в SP, исполнитель, флаги (draft — не проработана, attention — вопрос к человеку, blocked), depends_on (пути задач, которых она ждёт), tracked (из Jira) с ключом и спринтом.",
+      description: [
+        "Задачи стрима: путь, название, статус (todo / in_progress / review / done / canceled), оценка в SP, исполнитель, флаги (draft — не проработана, attention — вопрос к человеку, blocked — заблокирована извне, out_of_scope — вне объёма стрима), depends_on (пути задач, которых она ждёт), спринт (sprint, sprint_path), группа (group), tracked (из Jira) с ключом, ссылкой и статусом Jira, jira_changes — изменения, которые план ещё должен внести в Jira, started / finished — когда работа началась и закончилась, pull_requests с состоянием ревью.",
+        "Фильтры: status — только эти статусы; assignee — исполнитель (имя или путь; пустая строка — без исполнителя); sprint — спринт (название или путь; пустая строка — без спринта); flag — с этим флагом.",
+      ].join("\n"),
       inputSchema: {
         type: "object",
         properties: {
@@ -1066,23 +1201,52 @@ export function createMcpTools(host: McpHost): McpTool[] {
             type: "boolean",
             description: "Показать и done / canceled (по умолчанию да).",
           },
+          status: { type: "array", items: { type: "string", enum: [...TASK_STATUSES] } },
+          assignee: { type: "string" },
+          sprint: { type: "string" },
+          flag: { type: "string", enum: [...TASK_FLAGS] },
         },
         required: ["stream"],
       },
       annotations: { readOnlyHint: true },
       run: async (args) => {
         const home = findTaskStream(requiredString(args, "stream"));
+        const { project } = home;
         const closed = optionalBoolean(args, "include_closed") ?? true;
+        const statuses = taskStatusList(args.status, "status");
+        const assigneeRef = optionalString(args, "assignee")?.trim();
+        const assignee =
+          assigneeRef === undefined
+            ? undefined
+            : assigneeRef.length === 0
+              ? null
+              : findPerson(project, assigneeRef);
+        const sprintRef = optionalString(args, "sprint")?.trim();
+        const sprint =
+          sprintRef === undefined
+            ? undefined
+            : sprintRef.length === 0
+              ? null
+              : findSprint(project, sprintRef).path;
+        const flag = flagList(args.flag === undefined ? undefined : [args.flag], "flag")[0];
+        const sprints = sprintsOf(project);
         return streamTasks(home)
-          .filter((task) => closed || (task.status !== "done" && task.status !== "canceled"))
+          .filter((raw) => {
+            const task = isTrackerTask(raw) ? plannedTask(raw) : raw;
+            if (!closed && !isOpenTask(task)) return false;
+            if (statuses.length > 0 && !statuses.includes(task.status)) return false;
+            if (assignee !== undefined && task.assigneePath !== assignee) return false;
+            if (sprint !== undefined && placeOf(raw, sprints).path !== sprint) return false;
+            return flag === undefined || task.flags.includes(flag);
+          })
           .sort((a, b) => a.created.localeCompare(b.created))
-          .map((task) => taskJson(home.project, task));
+          .map((task) => taskJson(project, task));
       },
     },
     {
       name: "get_task",
       title: "Задача",
-      description: "Задача целиком: поля как в list_tasks и описание (Markdown).",
+      description: "Задача целиком: поля как в list_tasks, стрим и описание (Markdown).",
       inputSchema: { type: "object", properties: { task: TASK_ARG }, required: ["task"] },
       annotations: { readOnlyHint: true },
       run: async (args) => {
@@ -1115,6 +1279,55 @@ export function createMcpTools(host: McpHost): McpTool[] {
             .filter((team) => team.memberPaths.includes(person.path))
             .map((team) => team.title),
         }));
+      },
+    },
+    {
+      name: "list_sprints",
+      title: "Спринты проекта",
+      description:
+        "Спринты команд проекта — куда можно взять задачу (update_task, sprint): путь, название, команда, номер, даты, state (past / current / future / undated). По умолчанию — текущие, будущие и последний прошедший у каждой команды.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          project: { type: "string", description: "Название или путь проекта." },
+          team: { type: "string", description: "Только эта команда (название)." },
+          include_past: { type: "boolean", description: "Все прошедшие спринты тоже." },
+        },
+        required: ["project"],
+      },
+      annotations: { readOnlyHint: true },
+      run: async (args) => {
+        const project = findProject(requiredString(args, "project"));
+        const teamRef = optionalString(args, "team")?.trim();
+        const teams = project.teams.filter(
+          (team) => !teamRef || sameText(team.title, teamRef) || team.path === withMd(teamRef),
+        );
+        if (teamRef && teams.length === 0) {
+          throw new McpToolError(
+            `Команда «${teamRef}» не найдена. Есть: ${project.teams.map((team) => team.title).join(", ") || "—"}.`,
+          );
+        }
+        const past = optionalBoolean(args, "include_past") ?? false;
+        const today = formatDate(new Date());
+        return teams.flatMap((team) => {
+          const lastPast = team.sprints
+            .filter((sprint) => sprintState(sprint, today) === "past")
+            .sort((a, b) => (a.end ?? "").localeCompare(b.end ?? ""))
+            .pop();
+          return team.sprints
+            .filter(
+              (sprint) => past || sprintState(sprint, today) !== "past" || sprint === lastPast,
+            )
+            .map((sprint) => ({
+              path: sprint.path,
+              title: sprint.title,
+              team: team.title,
+              ...(sprint.number !== undefined ? { number: sprint.number } : {}),
+              ...(sprint.start ? { start: sprint.start } : {}),
+              ...(sprint.end ? { end: sprint.end } : {}),
+              state: sprintState(sprint, today),
+            }));
+        });
       },
     },
     {
@@ -1664,13 +1877,8 @@ export function createMcpTools(host: McpHost): McpTool[] {
           }
           await watch.settle(paths);
 
+          if (layout === "auto") autoLayout(home);
           const tasks = streamTasks(home);
-          if (layout === "auto") {
-            const visible = filterTasks(tasks, host.taskFilter());
-            const positions = new Map(Object.entries(host.taskPositions(home.stream.path)));
-            const next = autoLayoutPositions(visible, positions, placeTasks(visible, positions));
-            host.saveTaskPositions(home.stream.path, prunePositions(tasks, next));
-          }
           const byPath = new Map(tasks.map((task) => [task.path, task]));
           return {
             stream: home.stream.path,
@@ -1690,8 +1898,9 @@ export function createMcpTools(host: McpHost): McpTool[] {
       name: "update_task",
       title: "Изменить задачу",
       description: [
-        "Меняет локальную задачу: title (заметка переименуется — ответ даёт новый путь), description (Markdown, заменяет описание целиком), estimate (SP; null — убрать), add_flags / remove_flags, add_depends_on / remove_depends_on (путь или точное название задачи стрима), assignee (имя или путь сотрудника; null — снять).",
-        "У задачи из Jira (tracked) меняются только флаги. Статус этим инструментом не меняется.",
+        "Меняет задачу. Поля: title (заметка переименуется — ответ даёт новый путь), description (Markdown, заменяет описание целиком), status (todo / in_progress / review / done / canceled), estimate (SP; null — убрать), assignee (имя или путь сотрудника; null — снять), sprint (название или путь спринта из list_sprints, «Команда/Спринт» при совпадении названий; null — убрать из спринта), group (имя визуальной группы на доске; null — убрать из группы), add_flags / remove_flags, add_depends_on / remove_depends_on (путь или точное название задачи стрима), local_only (true — не отправлять в трекер).",
+        "Локальной задаче status ставит и даты работы: started — при первом уходе из todo, finished — при переходе в done / canceled.",
+        "Задача из Jira (tracked): title, description, связи и local_only не меняются. status, estimate, assignee и sprint пишутся черновиком плана (как на экране планирования спринта) — в Jira ничего не уходит, ответ показывает их в jira_changes; значение, равное Jira, черновик снимает. discard_jira_changes: true — отменить все черновики задачи.",
       ].join("\n"),
       inputSchema: {
         type: "object",
@@ -1699,12 +1908,17 @@ export function createMcpTools(host: McpHost): McpTool[] {
           task: TASK_ARG,
           title: { type: "string" },
           description: TASK_DESCRIPTION,
+          status: { type: "string", enum: [...TASK_STATUSES] },
           estimate: { type: ["number", "null"], minimum: 0 },
+          assignee: { type: ["string", "null"] },
+          sprint: { type: ["string", "null"] },
+          group: { type: ["string", "null"] },
           add_flags: FLAGS_SCHEMA,
           remove_flags: FLAGS_SCHEMA,
           add_depends_on: { type: "array", items: { type: "string" } },
           remove_depends_on: { type: "array", items: { type: "string" } },
-          assignee: { type: ["string", "null"] },
+          local_only: { type: "boolean" },
+          discard_jira_changes: { type: "boolean" },
         },
         required: ["task"],
       },
@@ -1713,37 +1927,52 @@ export function createMcpTools(host: McpHost): McpTool[] {
         writing(async (watch) => {
           const home = findTask(requiredString(args, "task"));
           const { task, tasks, project } = home;
+          const tracked = isTrackerTask(task);
           const title = optionalString(args, "title")?.trim();
           if (title !== undefined && title.length === 0) throw new McpToolError("title пуст.");
           const description = optionalString(args, "description");
+          const status = taskStatusOf(args.status, "status");
           const estimate = estimateOf(args.estimate, "estimate");
           const addFlags = flagList(args.add_flags, "add_flags");
           const removeFlags = flagList(args.remove_flags, "remove_flags");
           const addDeps = stringList(args.add_depends_on, "add_depends_on");
           const removeDeps = stringList(args.remove_depends_on, "remove_depends_on");
-          const assigneeArg = args.assignee;
-          if (
-            assigneeArg !== undefined &&
-            assigneeArg !== null &&
-            typeof assigneeArg !== "string"
-          ) {
-            throw new McpToolError("assignee — строка или null.");
-          }
+          const assigneeArg = nullableString(args, "assignee");
+          const sprintArg = nullableString(args, "sprint");
+          const groupArg = nullableString(args, "group");
+          const localOnly = optionalBoolean(args, "local_only");
+          const discard = optionalBoolean(args, "discard_jira_changes") ?? false;
 
-          if (task.trackerId !== undefined) {
+          if (tracked) {
             const shared = [
               title !== undefined && "title",
               description !== undefined && "description",
-              estimate !== undefined && "estimate",
               addDeps.length > 0 && "add_depends_on",
               removeDeps.length > 0 && "remove_depends_on",
-              assigneeArg !== undefined && "assignee",
+              localOnly !== undefined && "local_only",
             ].filter(Boolean);
             if (shared.length > 0) {
               throw new McpToolError(
-                `${task.trackerKey ?? task.title} — задача из Jira: у неё меняются только флаги (не ${shared.join(", ")}).`,
+                `${task.trackerKey ?? task.title} — задача из Jira: ${shared.join(", ")} у неё не меняются.`,
               );
             }
+            if (discard) {
+              const drafts = [
+                status !== undefined && "status",
+                estimate !== undefined && "estimate",
+                assigneeArg !== undefined && "assignee",
+                sprintArg !== undefined && "sprint",
+              ].filter(Boolean);
+              if (drafts.length > 0) {
+                throw new McpToolError(
+                  `discard_jira_changes снимает все черновики — не передавай вместе с ним ${drafts.join(", ")}.`,
+                );
+              }
+            }
+          } else if (discard) {
+            throw new McpToolError(
+              `«${task.title}» — локальная задача: изменений для Jira у неё нет.`,
+            );
           }
 
           const resolveTask = (ref: string): string => {
@@ -1780,17 +2009,59 @@ export function createMcpTools(host: McpHost): McpTool[] {
               : assigneeArg === null || assigneeArg.trim().length === 0
                 ? null
                 : findPerson(project, assigneeArg);
+          const sprint =
+            sprintArg === undefined
+              ? undefined
+              : sprintArg === null || sprintArg.trim().length === 0
+                ? null
+                : findSprint(project, sprintArg.trim());
+          const group =
+            groupArg === undefined
+              ? undefined
+              : groupArg === null || groupArg.trim().length === 0
+                ? null
+                : groupArg.trim();
 
           const before = await watch.snapshot(tasks.map((other) => other.path));
+          // What the task holds now: a tracked one's drafts over the tracker's values.
+          const current = tracked ? plannedTask(task) : task;
+          if (discard) await repository.clearTaskPlan(task.path);
           let flags = task.flags.filter((flag) => !removeFlags.includes(flag));
           for (const flag of addFlags) if (!flags.includes(flag)) flags.push(flag);
           flags = TASK_FLAGS.filter((flag) => flags.includes(flag));
           if (flags.join() !== task.flags.join()) await repository.setTaskFlags(task.path, flags);
-          if (estimate !== undefined && estimate !== (task.estimate ?? null)) {
-            await repository.setTaskEstimate(task.path, estimate);
+          if (status !== undefined && status !== current.status) {
+            if (tracked) await repository.setTaskPlanStatus(task.path, planStatusFor(task, status));
+            else await repository.setTaskStatus(task.path, status);
           }
-          if (assigneePath !== undefined && assigneePath !== task.assigneePath) {
-            await repository.setTaskAssignee(task.path, assigneePath);
+          if (estimate !== undefined && estimate !== (current.estimate ?? null)) {
+            if (tracked) {
+              await repository.setTaskPlanEstimate(task.path, planEstimateFor(task, estimate));
+            } else {
+              await repository.setTaskEstimate(task.path, estimate);
+            }
+          }
+          if (assigneePath !== undefined && assigneePath !== current.assigneePath) {
+            if (tracked) {
+              await repository.setTaskPlanAssignee(task.path, planAssigneeFor(task, assigneePath));
+            } else {
+              await repository.setTaskAssignee(task.path, assigneePath);
+            }
+          }
+          if (sprint !== undefined) {
+            const next = planValueFor(task, sprint);
+            const stored =
+              task.planSprint === undefined || task.planSprint === PLAN_NONE
+                ? (task.planSprint ?? null)
+                : (task.planSprintPath ?? task.planSprint);
+            if (next !== stored) await repository.setTaskPlanSprint(task.path, next);
+          }
+          if (localOnly !== undefined && localOnly !== task.localOnly) {
+            await repository.setTaskLocalOnly(task.path, localOnly);
+          }
+          if (group !== undefined && group !== (task.group ?? null)) {
+            if (group !== null) gatherGroupRows(home, new Map([[task.path, group]]));
+            await repository.setTaskGroup(task.path, group);
           }
           if (dependsOn.join("\n") !== task.dependsOnPaths.join("\n")) {
             await repository.setTaskDependencies(task, dependsOn);
@@ -1814,6 +2085,83 @@ export function createMcpTools(host: McpHost): McpTool[] {
             ...(after ? taskJson(project, after) : { path }),
             description: await repository.readTaskDescription(path),
           };
+        }),
+    },
+    {
+      name: "group_tasks",
+      title: "Сгруппировать задачи",
+      description:
+        "Кладёт задачи стрима в визуальную группу (облако на доске; group — имя, новое или существующее) или убирает из групп (group: null). Задачи группы встают на доске одна под другой, колонки не меняются. Работает и для задач из Jira: группа локальная.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          stream: STREAM_ARG,
+          tasks: {
+            type: "array",
+            minItems: 1,
+            items: { type: "string" },
+            description: "Пути или точные названия задач стрима.",
+          },
+          group: { type: ["string", "null"] },
+        },
+        required: ["stream", "tasks", "group"],
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+      run: (args) =>
+        writing(async (watch) => {
+          const home = findTaskStream(requiredString(args, "stream"));
+          const refs = stringList(args.tasks, "tasks");
+          if (refs.length === 0) throw new McpToolError("Нужен непустой список tasks.");
+          if (args.group === undefined) throw new McpToolError("Нужен group (имя или null).");
+          const groupArg = nullableString(args, "group");
+          const group =
+            groupArg === null || groupArg === undefined || groupArg.trim().length === 0
+              ? null
+              : groupArg.trim();
+          const tasks = streamTasks(home);
+          const targets = refs.map((ref) => {
+            const byPath = tasks.find((task) => task.path === ref || task.path === withMd(ref));
+            if (byPath) return byPath;
+            const titled = tasks.filter((task) => sameText(task.title, ref));
+            if (titled.length === 1) return titled[0];
+            throw new McpToolError(
+              titled.length > 1
+                ? `Задач «${ref}» в стриме несколько — укажи путь.`
+                : `Задача «${ref}» не найдена в стриме.`,
+            );
+          });
+          const changed = targets.filter((task) => (task.group ?? null) !== group);
+          if (changed.length > 0) {
+            const before = await watch.snapshot(changed.map((task) => task.path));
+            if (group !== null) {
+              gatherGroupRows(home, new Map(changed.map((task) => [task.path, group])));
+            }
+            for (const task of changed) await repository.setTaskGroup(task.path, group);
+            await watch.settle(
+              changed.map((task) => task.path),
+              before,
+            );
+          }
+          const after = new Map(streamTasks(home).map((task) => [task.path, task]));
+          return {
+            stream: home.stream.path,
+            group,
+            tasks: targets.map((task) => taskJson(home.project, after.get(task.path) ?? task)),
+          };
+        }),
+    },
+    {
+      name: "layout_tasks",
+      title: "Разложить доску задач",
+      description:
+        "Раскладывает доску задач стрима заново, как кнопка «Разложить автоматически»: колонки — по зависимостям, строки — с наименьшим числом пересечений, группы вместе. Ручная раскладка человека теряется — вызывай, когда задач и связей стало заметно больше или человек попросил.",
+      inputSchema: { type: "object", properties: { stream: STREAM_ARG }, required: ["stream"] },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+      run: (args) =>
+        serialized(async () => {
+          const home = findTaskStream(requiredString(args, "stream"));
+          autoLayout(home);
+          return { stream: home.stream.path, laid_out: streamTasks(home).length };
         }),
     },
     {
