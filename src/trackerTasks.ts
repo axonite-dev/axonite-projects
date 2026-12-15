@@ -9,10 +9,13 @@ import { StreamTask, TASK_STATUSES, TaskStatus } from "@/tasks";
  * sync (`main.ts`) applies through the repository.
  *
  * Who owns what (docs/tasks.md, «Задачи стрима»): the tracker alone owns the status and
- * the assignee, so those are always taken. Title, description, estimate and links are
- * shared: each is compared with the **base** — the tracker's value at the last sync —
- * and taken only while the note still holds that value; a field edited locally keeps
- * the local value (an outgoing change, or a conflict, for Задачи 20–21).
+ * the assignee, so those are always taken; the estimate too, a local one becoming the
+ * plan's draft (`plan_estimate`). Title, description and links are shared: each is
+ * compared with the **base** — the tracker's value at the last sync. A title or a
+ * description is taken only while the note still holds the base; one edited locally
+ * stays. Links are merged one by one: the tracker's, plus the ones made here, less the
+ * ones dropped here. What the note's title and links then differ from the base in is an
+ * outgoing change (`trackerChanges` in `sprintPlan.ts`).
  */
 
 /** The tracker this module knows — the only one for now. */
@@ -185,6 +188,8 @@ export interface TaskPullPlan {
   title?: string;
   /** The estimate to write; `null` removes it. */
   estimate?: number | null;
+  /** A locally edited estimate, kept as the plan's draft (`plan_estimate`); `null` — none. */
+  planEstimate?: number | null;
   /** The description section to write (headings demoted). */
   description?: string;
   /** Tracker ids the task is to wait for (its links to local tasks are kept). */
@@ -200,7 +205,9 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
 /**
  * Plans the pull of `issue` into the stream: a new note, or the fields of `local` to
  * rewrite. `inEpic` are the tracker ids of the container's issues (known locally or in
- * this pull) — a link to anything else is not a link between the stream's tasks.
+ * this pull) — a link to anything else is not a link between the stream's tasks;
+ * `noted` are those with a note already: a link to an issue whose note was deleted was
+ * not dropped by hand, so it comes back with the note.
  */
 export function planTaskPull(
   issue: TrackerIssue,
@@ -208,6 +215,7 @@ export function planTaskPull(
   base: TrackerBase | undefined,
   projectMap: Readonly<Record<string, string>> | undefined,
   inEpic: ReadonlySet<string>,
+  noted: ReadonlySet<string>,
 ): TaskPullPlan {
   const { status, mapped } = mapTrackerStatus(issue.status, projectMap);
   const remote: TrackerBase = {
@@ -237,34 +245,44 @@ export function planTaskPull(
     dependsOn: [...local.dependsOn].sort(),
   };
   // A field is taken while the note holds the base's value (no base: the tracker is
-  // the master); else the note keeps its own and the base stays, so the difference is
-  // still seen later.
+  // the master); else the note keeps its own.
   const take = <T>(field: keyof TrackerBase, same: (a: T, b: T) => boolean): boolean => {
     const mine = now[field] as T;
     return base === undefined || same(mine, base[field] as T);
   };
   const eq = <T>(a: T, b: T): boolean => a === b;
   const takeTitle = take<string>("title", eq);
-  const takeEstimate = take<number | null>("estimate", eq);
   const takeDescription = take<string>("description", eq);
-  const takeDeps = take<string[]>("dependsOn", sameIds);
-  const pick = <T>(taken: boolean, field: keyof TrackerBase, mineEqual: boolean): T =>
-    (taken || mineEqual ? remote[field] : (base as TrackerBase)[field]) as T;
+  const draftEstimate =
+    !take<number | null>("estimate", eq) &&
+    now.estimate !== remote.estimate &&
+    local.task.planEstimate === undefined;
+  // The links: the tracker's with the ones made and dropped here applied.
+  const was = base?.dependsOn ?? now.dependsOn;
+  const dropped = was.filter((id) => noted.has(id) && !now.dependsOn.includes(id));
+  const made = now.dependsOn.filter((id) => !was.includes(id));
+  const dependsOn = [...new Set([...remote.dependsOn, ...made])]
+    .filter((id) => !dropped.includes(id))
+    .sort();
   return {
     issue,
     existing: local.task,
     status,
     mapped,
     title: takeTitle && now.title !== remote.title ? remote.title : undefined,
-    estimate: takeEstimate && now.estimate !== remote.estimate ? remote.estimate : undefined,
+    estimate: now.estimate !== remote.estimate ? remote.estimate : undefined,
+    planEstimate: draftEstimate ? now.estimate : undefined,
     description:
       takeDescription && now.description !== remote.description ? description : undefined,
-    dependsOn: takeDeps && !sameIds(now.dependsOn, remote.dependsOn) ? remote.dependsOn : undefined,
+    dependsOn: sameIds(now.dependsOn, dependsOn) ? undefined : dependsOn,
+    // The base is what the tracker holds now, so a local edit shows as a change from it;
+    // only a description edited locally keeps its own (it is not sent yet).
     base: {
-      title: pick(takeTitle, "title", now.title === remote.title),
-      estimate: pick(takeEstimate, "estimate", now.estimate === remote.estimate),
-      description: pick(takeDescription, "description", now.description === remote.description),
-      dependsOn: pick(takeDeps, "dependsOn", sameIds(now.dependsOn, remote.dependsOn)),
+      ...remote,
+      description:
+        takeDescription || now.description === remote.description
+          ? remote.description
+          : (base as TrackerBase).description,
     },
   };
 }

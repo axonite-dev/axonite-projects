@@ -75,6 +75,8 @@ async function requestJson(service: string, params: RequestUrlParam): Promise<un
         asText(asArray(json?.errorMessages)[0]) ??
         asText(error?.detail) ??
         asText(error?.title) ??
+        // Jira's refusal of a field: `errors: { summary: "…" }`.
+        asText(Object.values(asObject(json?.errors) ?? {})[0]) ??
         (json ? undefined : responseText(response)?.slice(0, 200));
       throw new Error(`${service}: HTTP ${response.status}${detail ? ` — ${detail}` : ""}`);
     }
@@ -106,6 +108,31 @@ export function postJson(
     headers,
     body: JSON.stringify(body),
   });
+}
+
+/** PUTs `body` as JSON to `url` and returns the JSON answer (none — `undefined`) — see {@link requestJson}. */
+export function putJson(
+  service: string,
+  url: string,
+  headers: Record<string, string>,
+  body: unknown,
+): Promise<unknown> {
+  return requestJson(service, {
+    url,
+    method: "PUT",
+    contentType: "application/json",
+    headers,
+    body: JSON.stringify(body),
+  });
+}
+
+/** DELETEs `url` — see {@link requestJson}. */
+export function deleteJson(
+  service: string,
+  url: string,
+  headers: Record<string, string>,
+): Promise<unknown> {
+  return requestJson(service, { url, method: "DELETE", headers });
 }
 
 /**

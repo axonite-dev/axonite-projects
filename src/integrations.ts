@@ -267,6 +267,50 @@ export interface TasksProvider {
   findUsers(auth: IntegrationAuth, email: string): Promise<TrackerUser[]>;
   /** The container's page in the tracker. */
   containerUrl(auth: IntegrationAuth, key: string): string;
+  /**
+   * Writes `update` into the issue: each field on its own, so one refused leaves the
+   * others written. Per change given — a field's name, `link:<key>` for a link —:
+   * `null` — written (or already so), else the reason it was not.
+   */
+  updateIssue(
+    auth: IntegrationAuth,
+    update: TrackerIssueUpdate,
+  ): Promise<Record<string, string | null>>;
+  /** The issues of the tracker's sprint `sprintId` (sub-tasks left out), with their epics. */
+  fetchSprintTasks(auth: IntegrationAuth, sprintId: string): Promise<TrackerSprintTask[]>;
+  /** The board's open sprints (active and future, dated or not) — to find a sprint by name. */
+  openSprints(auth: IntegrationAuth, board: string): Promise<{ id: string; name: string }[]>;
+}
+
+/** An issue of a tracker's sprint, as the sprint plan shows those of no stream. */
+export interface TrackerSprintTask {
+  id: string;
+  key: string;
+  url: string;
+  title: string;
+  /** The key of the tracker's project — whose status map applies. */
+  projectKey: string;
+  status: TrackerStatus;
+  assignee?: TrackerUser;
+  estimate?: number;
+  /** The issue's parent — its epic; absent when it has none. */
+  epic?: { key: string; title: string; url: string };
+}
+
+/** What to write into a tracker's issue; an absent field is left as it is. */
+export interface TrackerIssueUpdate {
+  key: string;
+  title?: string;
+  /** The issues it is to wait for (`added`), or no longer (id and key of each). */
+  links?: { id: string; key: string; added: boolean }[];
+  /** The tracker's sprint id; `null` — out of every sprint (the backlog). */
+  sprint?: string | null;
+  /** Story points; `null` — no estimate. */
+  estimate?: number | null;
+  /** The assignee's account id; `null` — nobody. */
+  assignee?: string | null;
+  /** The status to move to: any one `accepts` takes; `label` names it in a refusal. */
+  status?: { label: string; accepts: (status: TrackerStatus) => boolean };
 }
 
 /** The `reviews` capability: whose move it is on a code host's open pull requests. */

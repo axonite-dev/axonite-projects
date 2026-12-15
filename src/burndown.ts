@@ -13,7 +13,7 @@
  */
 
 import { isDayOff, PLAIN_WEEK, WorkCalendar } from "@/calendar";
-import type { StreamTask } from "@/tasks";
+import { withPlannedEstimate, type StreamTask } from "@/tasks";
 import type { Team } from "@/teams";
 
 const DAY_MS = 86_400_000;
@@ -411,7 +411,10 @@ export function computeBurndown(
   planWindow?: { start?: string; end?: string },
 ): Burndown {
   // A task flagged out of the stream's scope counts nowhere (`inStreamScope`).
-  const tasks = allTasks.filter((task) => !task.flags.includes("out_of_scope"));
+  // A tracked task's estimate not sent to the tracker yet counts already.
+  const tasks = allTasks
+    .filter((task) => !task.flags.includes("out_of_scope"))
+    .map(withPlannedEstimate);
   const todayDay = dayNumber(today) as number;
   let unestimated = 0;
   let undated = 0;

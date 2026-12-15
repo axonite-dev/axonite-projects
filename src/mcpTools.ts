@@ -2082,7 +2082,6 @@ export function createMcpTools(host: McpHost): McpTool[] {
           const before = await watch.snapshot(tasks.map((other) => other.path));
           // What the task holds now: a tracked one's drafts over the tracker's values.
           const current = tracked ? plannedTask(task) : task;
-          if (discard) await repository.clearTaskPlan(task.path);
           let flags = task.flags.filter((flag) => !removeFlags.includes(flag));
           for (const flag of addFlags) if (!flags.includes(flag)) flags.push(flag);
           flags = TASK_FLAGS.filter((flag) => flags.includes(flag));
@@ -2130,6 +2129,11 @@ export function createMcpTools(host: McpHost): McpTool[] {
             await repository.setTaskDescription(task.path, demoteHeadings(description));
           }
           let path = task.path;
+          if (discard) {
+            const folder = allTasks(home);
+            const own = folder.find((other) => other.path === task.path);
+            if (own) path = await repository.discardTrackerChanges(own, folder, null);
+          }
           if (title !== undefined && title !== task.title) {
             path = await repository.renameTask(task, title, tasks);
           }

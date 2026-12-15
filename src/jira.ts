@@ -1,5 +1,14 @@
 import { htmlToMarkdown } from "obsidian";
-import { asArray, asObject, asText, getJson, mapLimit, postJson } from "@/apiJson";
+import {
+  asArray,
+  asObject,
+  asText,
+  deleteJson,
+  getJson,
+  mapLimit,
+  postJson,
+  putJson,
+} from "@/apiJson";
 import type {
   BoardSprint,
   SprintIssue,
@@ -8,7 +17,9 @@ import type {
   TasksProvider,
   TrackerContainer,
   TrackerIssue,
+  TrackerIssueUpdate,
   TrackerSprintRef,
+  TrackerSprintTask,
   TrackerStatus,
   TrackerStatusCategory,
   TrackerUser,
@@ -575,6 +586,16 @@ function isBlocksLink(type: unknown): boolean {
   );
 }
 
+/** The name of the site's «Blocks» link type (`GET /rest/api/3/issueLinkType`). */
+async function blocksLinkType(auth: IntegrationAuth): Promise<string> {
+  const body = asObject(
+    await getJson("Jira", `${siteBase(auth)}/rest/api/3/issueLinkType`, headers(auth)),
+  );
+  const name = asText(asObject(asArray(body?.issueLinkTypes).find(isBlocksLink))?.name);
+  if (!name) throw new Error("Jira: на сайте нет типа связи «Blocks»");
+  return name;
+}
+
 /** A search hit as a {@link TrackerIssue}; `null` without an id, a key or a status. */
 function issueOf(raw: unknown, base: string, pointFields: readonly string[]): TrackerIssue | null {
   const item = asObject(raw);
@@ -980,5 +1001,185 @@ export const jiraTasks: TasksProvider = {
 
   containerUrl(auth: IntegrationAuth, key: string): string {
     return `${siteBase(auth)}/browse/${encodeURIComponent(key.trim())}`;
+  },
+
+  /**
+   * Each field of `update` written on its own, the edits before the status (a done
+   * issue may refuse edits): the title — `summary`; each link — a «Blocks» one made
+   * (`POST /rest/api/3/issueLink`) unless the issue has it, or deleted
+   * (`DELETE …/issueLink/{id}`) when it does; the sprint — `POST /rest/agile/1.0/sprint/{id}/issue`, or
+   * `…/backlog/issue` out of every sprint; the story points — the first of the site's
+   * points fields the issue's edit screen has (`editmeta`), `PUT /rest/api/3/issue/{key}`;
+   * the assignee — `PUT …/assignee`; the status — the first transition into a status
+   * `accepts` takes (`GET` / `POST …/transitions`), nothing when the issue already is in one.
+   */
+  async updateIssue(
+    auth: IntegrationAuth,
+    update: TrackerIssueUpdate,
+  ): Promise<Record<string, string | null>> {
+    const base = siteBase(auth);
+    const key = encodeURIComponent(update.key.trim());
+    const issueUrl = `${base}/rest/api/3/issue/${key}`;
+    const result: Record<string, string | null> = {};
+    const attempt = async (field: string, run: () => Promise<void>): Promise<void> => {
+      try {
+        await run();
+        result[field] = null;
+      } catch (error) {
+        result[field] = error instanceof Error ? error.message : String(error);
+      }
+    };
+    if (update.title !== undefined) {
+      const summary = update.title;
+      await attempt("title", async () => {
+        await putJson("Jira", issueUrl, xsrfFree(auth), { fields: { summary } });
+      });
+    }
+    if (update.links && update.links.length > 0) {
+      // Read once for them all; a failed read is each link's own refusal.
+      const held = getJson("Jira", `${issueUrl}?fields=issuelinks`, headers(auth)).then((raw) =>
+        asArray(asObject(asObject(raw)?.fields)?.issuelinks).flatMap((rawLink) => {
+          const link = asObject(rawLink);
+          const id = asText(link?.id);
+          const blocker = asText(asObject(link?.inwardIssue)?.id);
+          return id && blocker && isBlocksLink(link?.type) ? [{ id, blocker }] : [];
+        }),
+      );
+      for (const link of update.links) {
+        await attempt(`link:${link.key}`, async () => {
+          const found = (await held).filter((item) => item.blocker === link.id);
+          if (!link.added) {
+            for (const { id } of found) {
+              const url = `${base}/rest/api/3/issueLink/${encodeURIComponent(id)}`;
+              await deleteJson("Jira", url, xsrfFree(auth));
+            }
+            return;
+          }
+          if (found.length > 0) return;
+          // «inward blocks outward»: the one waited for is the inward issue.
+          await postJson("Jira", `${base}/rest/api/3/issueLink`, xsrfFree(auth), {
+            type: { name: await blocksLinkType(auth) },
+            inwardIssue: { key: link.key },
+            outwardIssue: { key: update.key.trim() },
+          });
+        });
+      }
+    }
+    if (update.sprint !== undefined) {
+      const sprint = update.sprint;
+      await attempt("sprint", async () => {
+        const url =
+          sprint === null
+            ? `${base}/rest/agile/1.0/backlog/issue`
+            : `${base}/rest/agile/1.0/sprint/${encodeURIComponent(sprint)}/issue`;
+        await postJson("Jira", url, xsrfFree(auth), { issues: [update.key.trim()] });
+      });
+    }
+    if (update.estimate !== undefined) {
+      const estimate = update.estimate;
+      await attempt("estimate", async () => {
+        const known = await siteFields(auth);
+        const meta = asObject(
+          asObject(await getJson("Jira", `${issueUrl}/editmeta`, headers(auth)))?.fields,
+        );
+        const field = known.points.find((id) => meta?.[id] !== undefined);
+        if (!field) throw new Error("Jira: поле сторипоинтов не редактируется у этой задачи");
+        await putJson("Jira", issueUrl, xsrfFree(auth), { fields: { [field]: estimate } });
+      });
+    }
+    if (update.assignee !== undefined) {
+      const assignee = update.assignee;
+      await attempt("assignee", async () => {
+        await putJson("Jira", `${issueUrl}/assignee`, xsrfFree(auth), { accountId: assignee });
+      });
+    }
+    if (update.status !== undefined) {
+      const target = update.status;
+      await attempt("status", async () => {
+        const issue = asObject(await getJson("Jira", `${issueUrl}?fields=status`, headers(auth)));
+        const current = statusOf(asObject(issue?.fields)?.status);
+        if (current && target.accepts(current)) return;
+        const body = asObject(await getJson("Jira", `${issueUrl}/transitions`, headers(auth)));
+        const transition = asArray(body?.transitions).find((raw) => {
+          const to = statusOf(asObject(raw)?.to);
+          return to !== null && target.accepts(to);
+        });
+        const id = asText(asObject(transition)?.id);
+        if (!id) {
+          throw new Error(
+            `Jira: из «${current?.name ?? "?"}» нет перехода в статус «${target.label}»`,
+          );
+        }
+        await postJson("Jira", `${issueUrl}/transitions`, xsrfFree(auth), {
+          transition: { id },
+        });
+      });
+    }
+    return result;
+  },
+
+  /**
+   * The sprint's issues (`GET /rest/api/3/search/jql`, `sprint = <id>`, sub-tasks left
+   * out, every page): status, assignee, story points and the parent — the epic.
+   */
+  async fetchSprintTasks(auth: IntegrationAuth, sprintId: string): Promise<TrackerSprintTask[]> {
+    const id = sprintId.trim();
+    if (!/^\d+$/.test(id)) throw new Error(`Jira: «${id}» — не id спринта`);
+    const base = siteBase(auth);
+    const known = await siteFields(auth);
+    const fields = ["summary", "status", "assignee", "project", "parent", ...known.points].join(
+      ",",
+    );
+    const jql = `sprint = ${id} AND issuetype not in subTaskIssueTypes() ORDER BY key`;
+    const result: TrackerSprintTask[] = [];
+    let token: string | undefined;
+    for (let page = 0; page < 50; page++) {
+      const url =
+        `${base}/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}` +
+        `&fields=${encodeURIComponent(fields)}&maxResults=${ISSUE_PAGE}` +
+        (token ? `&nextPageToken=${encodeURIComponent(token)}` : "");
+      const body = asObject(await getJson("Jira", url, headers(auth)));
+      for (const raw of asArray(body?.issues)) {
+        const issue = issueOf(raw, base, known.points);
+        if (!issue) continue;
+        const parent = asObject(asObject(asObject(raw)?.fields)?.parent);
+        const epicKey = asText(parent?.key);
+        result.push({
+          id: issue.id,
+          key: issue.key,
+          url: issue.url,
+          title: issue.title,
+          projectKey: issue.projectKey,
+          status: issue.status,
+          assignee: issue.assignee,
+          estimate: issue.estimate,
+          ...(epicKey
+            ? {
+                epic: {
+                  key: epicKey,
+                  title: asText(asObject(parent?.fields)?.summary) ?? epicKey,
+                  url: `${base}/browse/${epicKey}`,
+                },
+              }
+            : {}),
+        });
+      }
+      token = asText(body?.nextPageToken);
+      if (!token || body?.isLast === true) break;
+    }
+    return result;
+  },
+
+  /** `GET /rest/agile/1.0/board/{id}/sprint?state=active,future`: every page, dated or not. */
+  async openSprints(auth: IntegrationAuth, board: string): Promise<{ id: string; name: string }[]> {
+    const url =
+      `${siteBase(auth)}/rest/agile/1.0/board/${encodeURIComponent(board.trim())}` +
+      `/sprint?state=active,future`;
+    return (await pagedValues(url, auth)).flatMap((raw) => {
+      const item = asObject(raw);
+      const id = asText(item?.id);
+      const name = asText(item?.name);
+      return id && name ? [{ id, name }] : [];
+    });
   },
 };

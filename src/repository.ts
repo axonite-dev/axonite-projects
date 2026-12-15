@@ -94,6 +94,8 @@ import {
   parsePullRequests,
   parseTaskFrontmatter,
   PLAN_FIELDS,
+  TrackerLinkChange,
+  withoutLinkChanges,
   PLAN_SPRINT_NONE,
   PullRequestReview,
   serializePullRequests,
@@ -101,7 +103,8 @@ import {
   StreamTask,
   TaskFlag,
 } from "@/tasks";
-import { readDescription, writeDescription } from "@/trackerTasks";
+import { readDescription, TRACKER_JIRA, TrackerBase, writeDescription } from "@/trackerTasks";
+import type { TrackerChange } from "@/sprintPlan";
 import { isoOfDayIndex, todayDayIndex } from "@/gantt";
 import { serializeDays, WorkCalendar } from "@/calendar";
 import { parseSubstreamMirror, substreamEntryKey, substreamMirrorText } from "@/substreamLog";
@@ -239,6 +242,12 @@ export class ProjectsRepository {
     private readonly app: App,
     private readonly settings: AxoniteProjectsSettings,
   ) {}
+
+  /**
+   * A tracked task's shared fields as the tracker had them at the last pull — kept in
+   * the plugin's data, which sets this reader.
+   */
+  trackerBase: (tracker: string, id: string) => TrackerBase | undefined = () => undefined;
 
   /** The configured root folder, or `null` when it is unset/missing. */
   getRootFolder(): TFolder | null {
@@ -1710,6 +1719,7 @@ export class ProjectsRepository {
         task.substreamPath = target && isStage(target.path) ? target.path : null;
       }
     }
+    this.fillTrackerDiffs(tasks);
     if (home.stagePath === null || whole) return tasks;
     const stage = tasks.filter((task) => task.substreamPath === home.stagePath);
     const kept = new Set(stage.map((task) => task.path));
@@ -1723,6 +1733,42 @@ export class ProjectsRepository {
       }
     }
     return stage;
+  }
+
+  /**
+   * Notes on each tracked task of `tasks` (a whole `Tasks/` folder) where its title and
+   * its links to the other tracked ones differ from the tracker's at the last pull. A
+   * link to or from a local task is never the tracker's.
+   */
+  private fillTrackerDiffs(tasks: readonly StreamTask[]): void {
+    const byPath = new Map(tasks.map((task) => [task.path, task]));
+    const byId = new Map(tasks.flatMap((task) => (task.trackerId ? [[task.trackerId, task]] : [])));
+    for (const task of tasks) {
+      if (!task.trackerId) continue;
+      const base = this.trackerBase(task.tracker ?? TRACKER_JIRA, task.trackerId);
+      if (!base) continue;
+      task.trackerTitle = base.title;
+      const changes: TrackerLinkChange[] = [];
+      const note = (other: StreamTask | undefined, added: boolean): void => {
+        if (!other?.trackerId) return;
+        changes.push({
+          path: other.path,
+          id: other.trackerId,
+          key: other.trackerKey,
+          title: other.title,
+          added,
+        });
+      };
+      for (const path of task.dependsOnPaths) {
+        const other = byPath.get(path);
+        if (other?.trackerId && !base.dependsOn.includes(other.trackerId)) note(other, true);
+      }
+      for (const id of base.dependsOn) {
+        const other = byId.get(id);
+        if (other && !task.dependsOnPaths.includes(other.path)) note(other, false);
+      }
+      if (changes.length > 0) task.trackerLinkChanges = changes;
+    }
   }
 
   /**
@@ -1930,11 +1976,37 @@ export class ProjectsRepository {
     });
   }
 
-  /** Removes every `plan_*` field of a task: the plan's changes for the tracker are dropped. */
-  async clearTaskPlan(path: string): Promise<void> {
-    await this.updateTask(path, (fm) => {
-      for (const field of PLAN_FIELDS) delete fm[field];
-    });
+  /**
+   * Takes back `changes` (`null` — every one) of a tracked task, so its note says what
+   * the tracker does: the `plan_*` drafts are removed, the links put back, the title
+   * restored (moving the note, see {@link renameTask}). `task` is read with its whole
+   * folder, `siblings`. Returns the task's path afterwards.
+   */
+  async discardTrackerChanges(
+    task: StreamTask,
+    siblings: readonly StreamTask[],
+    changes: readonly TrackerChange[] | null,
+  ): Promise<string> {
+    const drafts =
+      changes === null
+        ? PLAN_FIELDS
+        : PLAN_FIELDS.filter((field) => changes.some((change) => field === `plan_${change.field}`));
+    if (drafts.length > 0) {
+      await this.updateTask(task.path, (fm) => {
+        for (const field of drafts) delete fm[field];
+      });
+    }
+    const links =
+      changes === null
+        ? (task.trackerLinkChanges ?? [])
+        : changes.flatMap((change) => change.link ?? []);
+    if (links.length > 0) {
+      await this.setTaskDependencies(task, withoutLinkChanges(task.dependsOnPaths, links));
+    }
+    const title = task.trackerTitle;
+    const renamed = changes === null || changes.some((change) => change.field === "title");
+    if (!renamed || title === undefined || title === task.title) return task.path;
+    return this.renameTask(task, title, siblings);
   }
 
   /** Writes a task's `substream` — a link to the substream at `substreamPath` — or removes it for `null`. */

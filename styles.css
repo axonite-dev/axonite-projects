@@ -4059,6 +4059,20 @@
   color: var(--text-error);
 }
 
+/* The project's changes for Jira: the send icon and how many. */
+.axonite-projects-tasks-changes {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-1);
+  width: auto;
+  font-size: var(--font-ui-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.axonite-projects-tasks-changes.has-changes {
+  color: var(--text-error);
+}
+
 /* The epic picker's rows: the key, then the summary. */
 .axonite-projects-epic-suggestion {
   display: flex;
@@ -6767,23 +6781,40 @@
   padding: 0;
   width: 18px;
   height: 18px;
-  visibility: hidden;
+  opacity: 0;
 }
 
-.axonite-projects-plan-change:hover .axonite-projects-plan-change-revert {
-  visibility: visible;
+/* «↶» takes back one change or, in the task's row, all of its: shown over its own line. */
+.axonite-projects-plan-change-top:hover > .axonite-projects-plan-change-revert,
+.axonite-projects-plan-change-line:hover > .axonite-projects-plan-change-revert,
+.axonite-projects-push-line:hover > .axonite-projects-plan-change-revert,
+.axonite-projects-plan-change-revert:focus-visible {
+  opacity: 1;
+}
+
+.axonite-projects-plan-change-revert .svg-icon {
+  width: 14px;
+  height: 14px;
 }
 
 .axonite-projects-plan-change-line {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .axonite-projects-plan-change-field {
-  margin-right: var(--size-4-1);
+  flex: 0 0 auto;
+}
+
+.axonite-projects-plan-change-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .axonite-projects-plan-change-from {
@@ -6792,6 +6823,144 @@
 
 .axonite-projects-plan-change-to {
   color: var(--text-normal);
+}
+
+.axonite-projects-plan-changes .axonite-projects-plan-block-head {
+  align-items: center;
+}
+
+.axonite-projects-plan-changes-send {
+  padding: 2px;
+  width: 22px;
+  height: 22px;
+}
+
+/* «Вне стримов»: the board's last section — the sprint's issues in Jira no stream holds,
+   a lane per epic, read-only cards in the planned sprint's column. */
+.axonite-projects-sboard-lane.is-off-streams .axonite-projects-sboard-lane-title {
+  gap: var(--size-4-2);
+}
+
+.axonite-projects-plan-outside-name {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--size-4-1);
+  min-width: 0;
+}
+
+.axonite-projects-plan-outside-key {
+  flex: 0 0 auto;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.axonite-projects-plan-outside-epic {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--font-semibold);
+}
+
+.axonite-projects-plan-outside-epic.is-none {
+  color: var(--text-muted);
+}
+
+.axonite-projects-plan-outside-link {
+  flex: 0 0 auto;
+  padding: 2px;
+  width: 22px;
+  height: 22px;
+}
+
+.axonite-projects-plan-outside-error {
+  color: var(--text-error);
+  font-size: var(--font-ui-smaller);
+  padding: var(--size-4-1) var(--size-4-3);
+}
+
+/* «Отправить в Jira»: the changes with their state, then the confirmation. */
+.axonite-projects-push-modal .modal-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+}
+
+.axonite-projects-push-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  max-height: 55vh;
+  overflow-y: auto;
+}
+
+.axonite-projects-push-task {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--font-ui-small);
+}
+
+.axonite-projects-push-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.axonite-projects-push-line {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.axonite-projects-push-mark {
+  display: inline-flex;
+  color: var(--text-faint);
+}
+
+.axonite-projects-push-mark .svg-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.axonite-projects-push-mark.is-spinning .svg-icon {
+  animation: axonite-projects-spin 0.8s linear infinite;
+}
+
+.axonite-projects-push-line.is-ok .axonite-projects-push-mark {
+  color: var(--color-green);
+}
+
+.axonite-projects-push-line.is-failed .axonite-projects-push-mark {
+  color: var(--color-red);
+}
+
+.axonite-projects-push-line.is-skipped {
+  opacity: 0.6;
+}
+
+.axonite-projects-push-note,
+.axonite-projects-push-error {
+  padding-left: calc(14px + var(--size-2-2));
+  color: var(--text-error);
+  font-size: var(--font-ui-smaller);
+}
+
+.axonite-projects-push-line.is-skipped + .axonite-projects-push-note {
+  color: var(--text-warning);
+}
+
+.axonite-projects-push-error {
+  padding-left: 0;
+}
+
+.axonite-projects-push-buttons {
+  border-top: 1px solid var(--background-modifier-border);
+  padding-top: var(--size-4-3);
 }
 
 /* --- MCP server settings (Задача 24) --- */

@@ -179,6 +179,17 @@ export interface StreamTask {
   /** `plan_status`: the status the plan has set for a tracked task. */
   planStatus?: TaskStatus;
   /**
+   * A tracked task's title as the tracker had it at the last pull (its base, see
+   * `trackerTasks.ts`); the note's `title` differing from it is a change to send. Absent
+   * while unknown. Filled by the repository.
+   */
+  trackerTitle?: string;
+  /**
+   * How a tracked task's links to other tracked tasks of the stream differ from the
+   * tracker's at the last pull — each a change to send. Filled by the repository.
+   */
+  trackerLinkChanges?: TrackerLinkChange[];
+  /**
    * `group`: the name of the visual group the task is in — local, never pulled over nor
    * pushed. The boards keep a group's tasks together and draw a cloud behind them (see
    * {@link gatherGroups}, `taskGroups.ts`).
@@ -195,6 +206,34 @@ export interface StreamTask {
    * own stream counts, else `null`. Filled by the repository.
    */
   substreamPath: string | null;
+}
+
+/** A link the note and the tracker disagree on: `depends_on` holds it, or no longer does. */
+export interface TrackerLinkChange {
+  /** The task waited for: its note, tracker id, key and title. */
+  path: string;
+  id: string;
+  key?: string;
+  title: string;
+  /** `true` — made here, to be made in the tracker; `false` — dropped here. */
+  added: boolean;
+}
+
+/** The links `paths` with `changes` taken back: the made ones out, the dropped ones in. */
+export function withoutLinkChanges(
+  paths: readonly string[],
+  changes: readonly TrackerLinkChange[],
+): string[] {
+  const made = new Set(changes.filter((link) => link.added).map((link) => link.path));
+  const dropped = changes.filter((link) => !link.added).map((link) => link.path);
+  return [...new Set([...paths.filter((path) => !made.has(path)), ...dropped])];
+}
+
+/** `task` with the estimate the plan has set (`plan_estimate`), when it has one. */
+export function withPlannedEstimate(task: StreamTask): StreamTask {
+  return task.planEstimate === undefined
+    ? task
+    : { ...task, estimate: task.planEstimate ?? undefined };
 }
 
 /** `plan_*: none` — the plan says «nothing» (no sprint, nobody, no estimate), whatever the tracker says. */

@@ -32,7 +32,14 @@ import {
 } from "@/BurndownChart";
 import { burndownSprints, burndownTeam } from "@/burndown";
 import type { Team } from "@/teams";
-import { withPlannedSprints } from "@/sprintPlan";
+import { plannedTask, trackerChangeText, withPlannedSprints } from "@/sprintPlan";
+import {
+  projectTrackerChanges,
+  TrackerChangeRow,
+  writeTaskAssignee,
+  writeTaskEstimate,
+  writeTaskStatus,
+} from "@/jiraChanges";
 import { renderTaskOverview, sprintDates } from "@/TaskOverview";
 import { renderTaskCard, taskCardMarks } from "@/TaskCard";
 import {
@@ -222,6 +229,10 @@ export interface TaskTrackerPort {
   sync(stream: string): void;
   /** The epic's menu — or straight the epic picker for a stream with none. */
   openMenu(stream: string, event: MouseEvent): void;
+  /** The project's pool of changes for the tracker: to look through, take back, send. */
+  openChanges(project: Project): void;
+  /** Takes back every change of a task in the pool. */
+  discard(row: TrackerChangeRow): Promise<void>;
 }
 
 /** The radius of an arrow's bends — less where its runs are too short for it. */
@@ -290,8 +301,15 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   private opened = false;
   private stream: Stream | null = null;
   private project: Project | null = null;
-  /** Every task of the stream — renames, deletes and the stored positions need them all. */
+  /**
+   * Every task of the stream as the board shows it — a tracked one with its drafts for
+   * the tracker (`plannedTask`); renames, deletes and the stored positions need them all.
+   */
   private tasks: StreamTask[] = [];
+  /** The same tasks as their notes hold them — what a write and the burndown go by. */
+  private raw: StreamTask[] = [];
+  /** The project's pool of changes for the tracker (`jiraChanges.ts`). */
+  private changes: TrackerChangeRow[] = [];
   /**
    * Every task of the stream's `Tasks/` — for a substream's board, its parent's too: a
    * rename or a delete re-points or drops the links of all of them.
@@ -550,6 +568,8 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.stream = null;
     this.project = null;
     this.tasks = [];
+    this.raw = [];
+    this.changes = [];
     this.siblings = [];
     this.visible = [];
     this.home = null;
@@ -567,10 +587,12 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     // A task planned into a sprint locally (`plan_sprint`) stands in it on the sprints'
     // projection, the burndown's strip and the automatic layout — the plan wins over Jira.
     this.home = this.repository.taskHome(this.streamPath);
+    this.raw = this.repository.listStreamTasks(this.streamPath, persons);
     this.tasks = withPlannedSprints(
-      this.repository.listStreamTasks(this.streamPath, persons),
+      this.raw,
       this.project.teams.flatMap((team) => team.sprints),
-    );
+    ).map((task) => (isTrackerTask(task) ? plannedTask(task) : task));
+    this.changes = projectTrackerChanges(this.repository, this.project).rows;
     this.siblings =
       this.home?.stagePath === null
         ? this.tasks
@@ -727,9 +749,10 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         root.createDiv({ cls: "axonite-projects-tasks-empty", text: "Считаю ёмкость спринтов…" });
         return;
       }
+      // The fact is the tracker's: a status planned but not sent burns nothing yet.
       this.disposeBurndown = renderBurndown(
         root,
-        this.tasks,
+        withPlannedSprints(this.raw, this.project?.teams.flatMap((each) => each.sprints) ?? []),
         this.burndownPlan(this.stream),
         localDay(new Date()),
         burndownSprints(this.tasks, this.project?.teams ?? [], capacities ?? undefined),
@@ -952,6 +975,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     if (hidden > 0) summary.push(`скрыто фильтром: ${hidden}`);
     header.createSpan({ cls: "axonite-projects-tasks-summary", text: summary.join(" · ") });
     this.renderTrackerState(header, stream);
+    this.renderChangesButton(header);
     const sprints = header.createEl("button", {
       cls: "axonite-projects-tasks-sprints clickable-icon",
     });
@@ -1229,6 +1253,48 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
+   * «Отправить в Jira», right of the pull's button: the project's changes for Jira,
+   * counted; a click opens them. Always there for a stream with an epic (a substream — its
+   * stream's), else only while the project has changes.
+   */
+  private renderChangesButton(header: HTMLElement): void {
+    const project = this.project;
+    const count = this.changes.reduce((sum, row) => sum + row.changes.length, 0);
+    const owner = project?.streams.find((stream) => stream.path === this.home?.ownerPath);
+    if (!project || (count === 0 && !owner?.trackerParent)) return;
+    const button = header.createEl("button", {
+      cls: "axonite-projects-tasks-changes clickable-icon",
+    });
+    button.type = "button";
+    setIcon(button.createSpan({ cls: "axonite-projects-tasks-title-icon" }), "upload");
+    if (count > 0) {
+      button.addClass("has-changes");
+      button.createSpan({ text: String(count) });
+    }
+    const here = new Set(this.tasks.map((task) => task.path));
+    const own = this.changes
+      .filter((row) => here.has(row.task.path))
+      .reduce((sum, row) => sum + row.changes.length, 0);
+    setTooltip(
+      button,
+      count > 0
+        ? `Отправить в Jira — изменений по всему проекту: ${count}, здесь: ${own}`
+        : "Отправить в Jira — изменений пока нет",
+    );
+    button.addEventListener("click", () => this.tracker.openChanges(project));
+  }
+
+  /** The red «*» after the key of a task with changes for Jira, listing them. */
+  private renderChangesMark(card: HTMLElement, task: StreamTask): void {
+    const row = this.changes.find((each) => each.task.path === task.path);
+    const key = card.querySelector(".axonite-projects-task-key");
+    if (!row || !key) return;
+    const star = createSpan({ cls: "axonite-projects-plan-star", text: "*" });
+    key.after(star);
+    setTooltip(star, ["Изменить в Jira:", ...row.changes.map(trackerChangeText)].join("\n"));
+  }
+
+  /**
    * An empty cell: the draft card while one is open in it, else the «Добавить задачу»
    * button, shown only while the pointer is over the cell.
    */
@@ -1317,6 +1383,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       personName: (path) => this.personTitle(path),
       draft,
       conflict,
+      trackerEditable: true,
       renderTitle: (head) => this.renderCardTitle(head, task, draft),
       renderEstimate: (meta) => this.renderEstimateField(meta, task),
       onTitle: () => this.beginEdit({ kind: "title", path: task.path, value: task.title }),
@@ -1346,7 +1413,10 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         menu.showAtMouseEvent(event);
       },
     });
-    if (!draft) this.renderStageMark(card, task);
+    if (!draft) {
+      this.renderStageMark(card, task);
+      this.renderChangesMark(card, task);
+    }
     if (!draft) {
       this.cardEls.set(task.path, card);
       if (this.selection.has(task.path)) card.addClass("is-selected");
@@ -1480,11 +1550,9 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         .onClick(() => this.beginEdit({ kind: "title", path: task.path, value: task.title })),
     );
     menu.addSeparator();
-    const tracker = isTrackerTask(task);
     menu.addItem((item) => {
-      item.setTitle("Статус").setIcon(TASK_STATUS_ICONS[task.status]).setDisabled(tracker);
+      item.setTitle("Статус").setIcon(TASK_STATUS_ICONS[task.status]);
       tintMenuIcon(item, TASK_STATUS_COLORS[task.status]);
-      if (tracker) return;
       const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
       submenu.setUseNativeMenu(false);
       this.fillStatusMenu(submenu, task);
@@ -1502,8 +1570,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         ),
     );
     menu.addItem((item) => {
-      item.setTitle("Исполнитель").setIcon("user").setDisabled(tracker);
-      if (tracker) return;
+      item.setTitle("Исполнитель").setIcon("user");
       const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
       submenu.setUseNativeMenu(false);
       this.fillAssigneeMenu(submenu, task);
@@ -1521,6 +1588,15 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     menu.addSeparator();
     this.fillFlagsMenu(menu, task);
     menu.addSeparator();
+    const changed = this.changes.find((row) => row.task.path === task.path);
+    if (changed) {
+      menu.addItem((item) =>
+        item
+          .setTitle("Отменить изменения для Jira")
+          .setIcon("undo-2")
+          .onClick(() => void this.run(() => this.tracker.discard(changed))),
+      );
+    }
     menu.addItem((item) =>
       item
         .setTitle("Удалить задачу")
@@ -1732,7 +1808,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
           .setChecked(person.path === task.assigneePath)
           .onClick(() => {
             if (person.path !== task.assigneePath) {
-              void this.run(() => this.repository.setTaskAssignee(task.path, person.path));
+              void this.setAssignee(task, person.path);
             }
           }),
       );
@@ -1742,7 +1818,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         item
           .setTitle("Без исполнителя")
           .setIcon("user-x")
-          .onClick(() => void this.run(() => this.repository.setTaskAssignee(task.path, null))),
+          .onClick(() => void this.setAssignee(task, null)),
       );
     }
     if (persons.length > 0) menu.addSeparator();
@@ -1755,7 +1831,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
           if (!project) return;
           void this.promptNewPerson(project.folder).then((path) => {
             if (path !== null) {
-              void this.run(() => this.repository.setTaskAssignee(task.path, path));
+              void this.setAssignee(task, path);
             }
           });
         }),
@@ -1830,7 +1906,16 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   }
 
   private async setStatus(task: StreamTask, status: TaskStatus): Promise<void> {
-    await this.run(() => this.repository.setTaskStatus(task.path, status));
+    await this.run(() => writeTaskStatus(this.repository, this.rawTask(task), status));
+  }
+
+  private async setAssignee(task: StreamTask, personPath: string | null): Promise<void> {
+    await this.run(() => writeTaskAssignee(this.repository, this.rawTask(task), personPath));
+  }
+
+  /** The task as its note holds it — what a draft for the tracker is weighed against. */
+  private rawTask(task: StreamTask): StreamTask {
+    return this.raw.find((candidate) => candidate.path === task.path) ?? task;
   }
 
   /** Opens the draft card in `slot`; a title typed into a draft open elsewhere is created first. */
@@ -1933,7 +2018,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.edit = null;
     this.render();
     if (estimate === (task.estimate ?? null)) return;
-    await this.run(() => this.repository.setTaskEstimate(task.path, estimate));
+    await this.run(() => writeTaskEstimate(this.repository, this.rawTask(task), estimate));
   }
 
   private openNote(path: string): void {

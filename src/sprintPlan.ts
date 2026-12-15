@@ -1,4 +1,5 @@
 import type { Stream } from "@/model";
+import type { TrackerSprintTask } from "@/integrations";
 import { personPoints, type PersonCapacity, type PointsSource } from "@/capacity";
 import {
   Burndown,
@@ -13,10 +14,14 @@ import {
   formatEstimate,
   inStreamScope,
   isTrackerTask,
+  shortTitle,
+  TrackerLinkChange,
+  withoutLinkChanges,
   PLAN_NONE,
   PLAN_SPRINT_NONE,
   StreamTask,
   TASK_STATUS_LABELS,
+  TASK_STATUSES,
   TaskSprint,
   TaskStatus,
 } from "@/tasks";
@@ -30,8 +35,9 @@ import type { Sprint } from "@/teams";
  * no sprint), and wins. So do the plan's estimate, assignee and status of a tracked
  * task (`plan_estimate`, `plan_assignee`, `plan_status`): the screen changes a tracked
  * task only there, never the tracker's own fields. Where a plan differs from the
- * tracker it is a **change to make in the tracker** (see {@link trackerChanges}) — the
- * card's red asterisk and the screen's list of changes; nothing is sent yet.
+ * tracker it is a **change to make in the tracker** (see {@link trackerChanges}), and so
+ * are a title or a link edited on the tasks screen — the
+ * card's red asterisk and the screen's list of changes, sent on confirmation (`trackerPush.ts`).
  *
  * The screen weighs three things against each other: what the sprint can take (the
  * participants' person-days times the team's velocity, see `capacity.ts`), what the
@@ -235,7 +241,8 @@ export function streamNeed(
 /** A task on the plan screen with what the screen marks on it. */
 export interface PlanTask {
   task: StreamTask;
-  stream: Stream;
+  /** The stream the task is in; `null` — a tracker's issue no stream holds («Вне стримов»). */
+  stream: Stream | null;
   place: TaskPlace;
   /** Assigned to somebody outside the stream's `performers`. */
   offPerformer: boolean;
@@ -279,8 +286,24 @@ export interface PlanPerson {
   tasks: PlanTask[];
 }
 
+/**
+ * The tracker's issues no stream holds («Вне стримов»): those in the sprint (counted in
+ * what is taken, the header's and the people's, not any stream's) and the rest — moved
+ * out of it by the plan.
+ */
+export interface OutsideTasks {
+  taken: number;
+  unestimated: number;
+  /** In the sprint (not canceled). */
+  tasks: PlanTask[];
+  /** Open, standing elsewhere. */
+  backlog: PlanTask[];
+}
+
 export interface SprintPlan {
   streams: PlanStream[];
+  /** The sprint's tasks in the tracker that no stream holds. */
+  outside: OutsideTasks;
   persons: PlanPerson[];
   /** The sprint's tasks assigned to nobody among the participants. */
   unassigned: { taken: number; unestimated: number; tasks: PlanTask[] };
@@ -327,6 +350,7 @@ export function buildSprintPlan(
   capacity: readonly PersonCapacity[],
   rate: number | undefined,
   today: string,
+  outsideTasks: readonly StreamTask[] = [],
 ): SprintPlan {
   const pointsOf = (line: PersonCapacity): number | undefined => personPoints(line, rate)?.points;
   const all: PlanTask[] = [];
@@ -382,6 +406,24 @@ export function buildSprintPlan(
     };
   });
 
+  // The issues no stream holds: placed like a stream's tasks, counted in no stream.
+  const offStreams: OutsideTasks = { taken: 0, unestimated: 0, tasks: [], backlog: [] };
+  for (const task of [...outsideTasks].sort(compareTasks)) {
+    if (task.status === "canceled") continue;
+    const item: PlanTask = {
+      task,
+      stream: null,
+      place: placeOf(task, sprints),
+      offPerformer: false,
+      waitsFor: [],
+    };
+    if (item.place.path === sprint.path) offStreams.tasks.push(item);
+    else if (isOpenTask(task)) offStreams.backlog.push(item);
+  }
+  offStreams.taken = points(offStreams.tasks);
+  offStreams.unestimated = unestimatedOf(offStreams.tasks);
+  all.push(...offStreams.tasks);
+
   const persons: PlanPerson[] = capacity.map((line) => {
     const tasks = all.filter((item) => item.task.assigneePath === line.person.path);
     const own = personPoints(line, rate);
@@ -401,6 +443,7 @@ export function buildSprintPlan(
   );
   return {
     streams: lines,
+    outside: offStreams,
     persons,
     unassigned: {
       taken: points(unassigned),
@@ -461,16 +504,32 @@ export function planStatusFor(task: StreamTask, status: TaskStatus): TaskStatus 
 }
 
 /** A field the tracker is to change. */
-export type TrackerChangeField = "sprint" | "estimate" | "assignee" | "status";
+export type TrackerChangeField = "title" | "link" | "sprint" | "estimate" | "assignee" | "status";
 
 /** A change to make in the tracker: a field from what it holds to what the plan says. */
 export interface TrackerChange {
   field: TrackerChangeField;
+  /** What the tracker holds; `""` — nothing (a link to be made). */
   from: string;
   to: string;
+  /** The link a `link` change is about — a task has one change per link. */
+  link?: TrackerLinkChange;
+}
+
+/** A change's id within its task, as `TasksProvider.updateIssue` answers: the field, `link:<key>` for a link. */
+export function trackerChangeKey(change: TrackerChange): string {
+  return change.link ? `link:${change.link.key ?? change.link.id}` : change.field;
+}
+
+/** A change in words: «Спринт: S21 → S22». */
+export function trackerChangeText(change: TrackerChange): string {
+  const from = change.from ? `${change.from} → ` : "";
+  return `${TRACKER_CHANGE_LABELS[change.field]}: ${from}${change.to}`;
 }
 
 export const TRACKER_CHANGE_LABELS: Record<TrackerChangeField, string> = {
+  title: "Название",
+  link: "Связь",
   sprint: "Спринт",
   estimate: "Оценка",
   assignee: "Исполнитель",
@@ -481,9 +540,9 @@ const estimateText = (value: number | null | undefined): string =>
   value === null || value === undefined ? "без оценки" : `${formatEstimate(value)} SP`;
 
 /**
- * What the plan changes in the tracker for the tracked task `task` (read as the note
- * holds it, not {@link plannedTask}): each `plan_*` field differing from the tracker's
- * value. `[]` for a local task — it is not in the tracker. `personName` names a person
+ * What is to change in the tracker for the tracked task `task` (read as the note
+ * holds it, not {@link plannedTask}): its title and links edited here since the last
+ * pull, and each `plan_*` field differing from the tracker's value. `[]` for a local task — it is not in the tracker. `personName` names a person
  * by their note's path.
  */
 export function trackerChanges(
@@ -493,6 +552,18 @@ export function trackerChanges(
 ): TrackerChange[] {
   if (!isTrackerTask(task)) return [];
   const out: TrackerChange[] = [];
+  if (task.trackerTitle !== undefined && task.trackerTitle !== task.title) {
+    out.push({ field: "title", from: task.trackerTitle, to: task.title });
+  }
+  for (const link of task.trackerLinkChanges ?? []) {
+    const waits = `ждёт ${link.key ? `${link.key} ` : ""}«${shortTitle(link.title)}»`;
+    out.push({
+      field: "link",
+      from: link.added ? "" : waits,
+      to: link.added ? waits : "убрать",
+      link,
+    });
+  }
   const place = placeOf(task, sprints);
   if (place.local && place.diverges) {
     out.push({
@@ -529,6 +600,33 @@ export function trackerChanges(
     });
   }
   return out;
+}
+
+/**
+ * Takes `changes` (`null` — every one) back from `task` as read, after they were taken
+ * back from what it was read from — a list going on with it needs no new reading.
+ */
+export function forgetTrackerChanges(
+  task: StreamTask,
+  changes: readonly TrackerChange[] | null,
+): void {
+  const has = (field: TrackerChangeField): boolean =>
+    changes === null || changes.some((change) => change.field === field);
+  if (has("title") && task.trackerTitle !== undefined) task.title = task.trackerTitle;
+  if (has("sprint")) {
+    task.planSprint = undefined;
+    task.planSprintPath = null;
+  }
+  if (has("estimate")) task.planEstimate = undefined;
+  if (has("assignee")) {
+    task.planAssignee = undefined;
+    task.planAssigneePath = null;
+  }
+  if (has("status")) task.planStatus = undefined;
+  const all = task.trackerLinkChanges ?? [];
+  const links = changes === null ? all : changes.flatMap((change) => change.link ?? []);
+  task.dependsOnPaths = withoutLinkChanges(task.dependsOnPaths, links);
+  task.trackerLinkChanges = all.filter((link) => !links.some((gone) => gone.id === link.id));
 }
 
 /** What the tracker holds of a task after a pull, to settle the plan's drafts against. */
@@ -569,4 +667,108 @@ export function settledPlanFields(
     }
   }
   return out;
+}
+
+// --- The drafts of issues no stream holds («Вне стримов») -----------------------------
+
+/**
+ * The plan's drafts of a tracker's issue no task note stands for — the `plan_*` of a
+ * task note, kept in the plugin's data instead (`outsidePlans`, by the card's path
+ * `jira:<id>`), with paths for the links.
+ */
+export interface OutsidePlan {
+  /** A sprint note's path, or {@link PLAN_NONE}. */
+  sprint?: string;
+  /** Story points, or {@link PLAN_NONE}. */
+  estimate?: number | typeof PLAN_NONE;
+  /** A person note's path, or {@link PLAN_NONE}. */
+  assignee?: string;
+  status?: TaskStatus;
+}
+
+export type OutsidePlanField = keyof OutsidePlan;
+
+/** The path a card of an issue no stream holds goes by — no note stands behind it. */
+export function outsidePath(issueId: string): string {
+  return `jira:${issueId}`;
+}
+
+/** `true` for the path of such a card (see {@link outsidePath}). */
+export function isOutsidePath(path: string): boolean {
+  return path.startsWith("jira:");
+}
+
+/** The stored drafts read defensively: unknown fields and values dropped, empty ones too. */
+export function sanitizeOutsidePlans(raw: unknown): Record<string, OutsidePlan> {
+  const out: Record<string, OutsidePlan> = {};
+  if (typeof raw !== "object" || raw === null) return out;
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isOutsidePath(key) || typeof value !== "object" || value === null) continue;
+    const item = value as Record<string, unknown>;
+    const plan: OutsidePlan = {};
+    if (typeof item.sprint === "string" && item.sprint) plan.sprint = item.sprint;
+    if (
+      item.estimate === PLAN_NONE ||
+      (typeof item.estimate === "number" && Number.isFinite(item.estimate))
+    ) {
+      plan.estimate = item.estimate;
+    }
+    if (typeof item.assignee === "string" && item.assignee) plan.assignee = item.assignee;
+    if ((TASK_STATUSES as readonly unknown[]).includes(item.status)) {
+      plan.status = item.status as TaskStatus;
+    }
+    if (Object.keys(plan).length > 0) out[key] = plan;
+  }
+  return out;
+}
+
+/**
+ * An issue no stream holds as a task of the plan: tracked (so the screen writes it as
+ * drafts), standing in the tracker's sprint `sprint` it was read from, with the drafts
+ * `plan` laid over it as a note's `plan_*` would be — read it through
+ * {@link plannedTask} as the others.
+ */
+export function outsideTask(
+  issue: TrackerSprintTask,
+  status: TaskStatus,
+  assigneePath: string | null,
+  sprint: TaskSprint,
+  plan: OutsidePlan | undefined,
+): StreamTask {
+  const task: StreamTask = {
+    path: outsidePath(issue.id),
+    title: issue.title,
+    status,
+    estimate: issue.estimate,
+    assignee: issue.assignee?.displayName,
+    assigneePath,
+    dependsOn: [],
+    dependsOnPaths: [],
+    danglingDependsOn: [],
+    flags: [],
+    localOnly: false,
+    created: "",
+    tracker: "jira",
+    trackerId: issue.id,
+    trackerKey: issue.key,
+    trackerUrl: issue.url,
+    trackerStatus: issue.status.name,
+    pullRequests: [],
+    trackerSprint: sprint,
+    planSprintPath: null,
+    substreamPath: null,
+  };
+  if (plan?.sprint !== undefined) {
+    task.planSprint = plan.sprint;
+    if (plan.sprint !== PLAN_NONE) task.planSprintPath = plan.sprint;
+  }
+  if (plan?.estimate !== undefined) {
+    task.planEstimate = plan.estimate === PLAN_NONE ? null : plan.estimate;
+  }
+  if (plan?.assignee !== undefined) {
+    task.planAssignee = plan.assignee;
+    task.planAssigneePath = plan.assignee === PLAN_NONE ? null : plan.assignee;
+  }
+  if (plan?.status !== undefined) task.planStatus = plan.status;
+  return task;
 }

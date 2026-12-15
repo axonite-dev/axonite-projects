@@ -52,8 +52,8 @@ export interface TaskCardOptions {
   /** The ⚠'s tooltip — a broken link at either end; none, no ⚠. */
   conflict?: string;
   /**
-   * A tracked task's status and assignee take the clicks too — the sprint plan, which
-   * writes them as its drafts for the tracker (`plan_*`); else the tracker owns them.
+   * A tracked task's status and assignee take the clicks too — the boards, which write
+   * them as drafts for the tracker (`plan_*`); else the tracker owns them.
    */
   trackerEditable?: boolean;
 }

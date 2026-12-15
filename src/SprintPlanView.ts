@@ -1,6 +1,7 @@
 import {
   ItemView,
   Menu,
+  Notice,
   setIcon,
   setTooltip,
   TFile,
@@ -9,7 +10,7 @@ import {
   WorkspaceLeaf,
 } from "obsidian";
 import type AxoniteProjectsPlugin from "@/main";
-import type { Project, Stream } from "@/model";
+import type { Project } from "@/model";
 import type { Sprint, Team } from "@/teams";
 import type { DutyShift } from "@/duty";
 import type { StreamsRefreshTarget } from "@/StreamsWidget";
@@ -42,9 +43,9 @@ import {
 } from "@/settings";
 import { renderStreamIcons, renderStreamName } from "@/streamLabel";
 import {
-  compareTrackerKeys,
   formatEstimate,
   isTrackerTask,
+  PLAN_SPRINT_NONE,
   StreamTask,
   TASK_STATUS_COLORS,
   TASK_STATUS_ICONS,
@@ -54,6 +55,8 @@ import {
 } from "@/tasks";
 import {
   buildSprintPlan,
+  isOutsidePath,
+  outsideTask,
   PlanPerson,
   plannedTask,
   planAssigneeFor,
@@ -64,11 +67,22 @@ import {
   planValueFor,
   SprintPlan,
   streamNeed,
-  TRACKER_CHANGE_LABELS,
   TrackerChange,
-  trackerChanges,
+  trackerChangeText,
 } from "@/sprintPlan";
-import { INTEGRATIONS } from "@/integrations";
+import { INTEGRATIONS, type TrackerSprintTask } from "@/integrations";
+import { mapTrackerStatus } from "@/trackerTasks";
+import { trackerSprintIdOf } from "@/trackerPush";
+import { JiraPushModal } from "@/JiraPushModal";
+import {
+  projectTrackerChanges,
+  renderRevert,
+  renderTrackerChange,
+  TrackerChangeRow,
+  writeTaskAssignee,
+  writeTaskEstimate,
+  writeTaskStatus,
+} from "@/jiraChanges";
 import { renderIntegrationLogo } from "@/AxoniteProjectsSettingTab";
 import { formatSpan, workdaysPhrase } from "@/SprintCapacityModal";
 import { openStreamTasksTab } from "@/StreamTasksView";
@@ -125,15 +139,21 @@ interface Loaded {
   previous?: Sprint;
   /** The tasks as their notes hold them (not as planned), by path — what a write compares with. */
   raw: Map<string, StreamTask>;
-  /** The tracked tasks whose plan differs from the tracker, with what to change. */
-  changes: ChangeRow[];
+  /** The project's pool of changes for Jira (`jiraChanges.ts`). */
+  changes: TrackerChangeRow[];
+  /** Every task of the project's streams — where the sprint's Jira id may be read. */
+  projectTasks: StreamTask[];
+  /** The epic of each issue no stream holds, by its card's path; absent — none. */
+  outsideEpics: Map<string, { key: string; title: string; url: string }>;
 }
 
-/** A tracked task with the changes its plan makes in the tracker. */
-interface ChangeRow {
-  task: StreamTask;
-  stream: Stream;
-  changes: TrackerChange[];
+/** The sprint's issues in Jira, as last read for the screen. */
+interface OutsideRead {
+  sprint: string;
+  /** The sprint's id in Jira, when found. */
+  sprintId?: string;
+  issues: TrackerSprintTask[];
+  error?: string;
 }
 
 const DRAG_TYPE = "text/x-axonite-task";
@@ -191,11 +211,13 @@ function shortDate(iso: string): string {
  * counts the streams that keep their deadline. Left, the project's streams by priority
  * — each with its need against what is taken, a strip of the Gantt around the sprint
  * and its tasks as a graph to take them in from — and, last and folded, the streams
- * whose time has not come. Right, the team (the days off and on duty, taken against
+ * whose time has not come, then «Вне стримов» — the sprint's issues in Jira no stream
+ * holds, a lane per epic. Right, the team (the days off and on duty, taken against
  * what each can take, a drop assigning), the tail of the running sprint and the
  * sprint's tasks nobody does yet, and the changes the plan makes in Jira. A task changes
  * sprints by being dragged onto a column. Every write is a note's frontmatter (a tracked
- * task's in its `plan_*` drafts) or the sprint's roster; nothing is sent to the tracker.
+ * task's in its `plan_*` drafts) or the sprint's roster; the drafts go to the tracker
+ * only from «Отправить в Jira», after a confirmation.
  */
 export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
   private sprintPath = "";
@@ -214,6 +236,12 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
   private items = new Map<string, PlanTask>();
   /** The pull from Jira started from this screen is running. */
   private jiraSyncing = false;
+  /** The sprint's issues in Jira, read once per sprint shown (and on the pull). */
+  private outsideRead: OutsideRead | null = null;
+  /** The sprint whose issues are being read. */
+  private outsideLoading: string | null = null;
+  /** «Вне стримов» folded down to its heading. */
+  private outsideFolded = false;
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -360,7 +388,23 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
         console.error("Axonite Projects: не удалось посчитать ёмкость спринтов", error);
       }
     }
-    const { plan, raw, changes } = this.buildPlan(project, sprint, capacity, rate, capacities);
+    const persons = new Set(project.persons.map((person) => person.path));
+    const projectTasks = project.streams.flatMap((stream) =>
+      repository.canHaveTasks(stream.path) ? repository.listStreamTasks(stream.path, persons) : [],
+    );
+    const { tasks: outside, epics: outsideEpics } = this.outsideTasks(
+      project,
+      sprint,
+      projectTasks,
+    );
+    const { plan, raw, changes } = this.buildPlan(
+      project,
+      sprint,
+      capacity,
+      rate,
+      capacities,
+      outside,
+    );
     const dated = team.sprints.filter((item) => item.start && item.end);
     const index = dated.findIndex((item) => item.path === sprint.path);
     const previous = index > 0 && !sprintEnded(sprint, today) ? dated[index - 1] : undefined;
@@ -390,7 +434,107 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       previous,
       raw,
       changes,
+      projectTasks,
+      outsideEpics,
     };
+  }
+
+  /**
+   * The sprint's issues in Jira that no task note of the project stands for (by
+   * `tracker_id`) as tasks of the plan (`outsideTask`): the status read through the
+   * project's map, the assignee found by `jira_account`, the drafts kept in the
+   * plugin's data laid over them. Empty until the issues are read.
+   */
+  private outsideTasks(
+    project: Project,
+    sprint: Sprint,
+    projectTasks: readonly StreamTask[],
+  ): {
+    tasks: StreamTask[];
+    epics: Map<string, { key: string; title: string; url: string }>;
+  } {
+    const epics = new Map<string, { key: string; title: string; url: string }>();
+    const read = this.outsideRead;
+    if (!read || read.sprint !== sprint.path) return { tasks: [], epics };
+    const known = new Set(projectTasks.flatMap((task) => task.trackerId ?? []));
+    const maps = this.plugin.settings.integrations.jira.statusMaps ?? {};
+    const ref = {
+      id: read.sprintId ?? sprint.jiraSprint ?? sprint.path,
+      name: sprint.title,
+      start: sprint.start,
+      end: sprint.end,
+    };
+    const tasks = read.issues
+      .filter((issue) => !known.has(issue.id))
+      .map((issue) => {
+        const account = issue.assignee?.accountId;
+        const assignee =
+          (account && project.persons.find((person) => person.jiraAccount === account)?.path) ||
+          null;
+        const task = outsideTask(
+          issue,
+          mapTrackerStatus(issue.status, maps[issue.projectKey]).status,
+          assignee,
+          ref,
+          this.plugin.outsidePlan(`jira:${issue.id}`),
+        );
+        if (issue.epic) epics.set(task.path, issue.epic);
+        return task;
+      });
+    return { tasks, epics };
+  }
+
+  /**
+   * Reads the sprint's issues from Jira (`TasksProvider.fetchSprintTasks`): the sprint's
+   * Jira id by `trackerSprintIdOf` — the board's open sprints asked only when neither
+   * the note nor a task tells it. Without Jira, or a sprint Jira does not know, the list
+   * is empty (an error only when the team has a board to know it by).
+   */
+  private async loadOutside(loaded: Loaded): Promise<void> {
+    const { sprint, team } = loaded;
+    if (this.outsideLoading === sprint.path) return;
+    const auth = this.plugin.integrationAuth("jira");
+    const provider = INTEGRATIONS.jira.tasks;
+    if (!auth || !provider) {
+      this.outsideRead = { sprint: sprint.path, issues: [] };
+      return;
+    }
+    this.outsideLoading = sprint.path;
+    let read: OutsideRead;
+    try {
+      let id = trackerSprintIdOf(sprint, loaded.projectTasks);
+      if (!id && team.jiraBoard) {
+        id = trackerSprintIdOf(
+          sprint,
+          loaded.projectTasks,
+          await provider.openSprints(auth, team.jiraBoard),
+        );
+      }
+      if (id) {
+        read = {
+          sprint: sprint.path,
+          sprintId: id,
+          issues: await provider.fetchSprintTasks(auth, id),
+        };
+      } else {
+        read = {
+          sprint: sprint.path,
+          issues: [],
+          ...(team.jiraBoard ? { error: `Спринт «${sprint.title}» не найден на доске Jira` } : {}),
+        };
+      }
+    } catch (error) {
+      console.error("Axonite Projects: задачи спринта из Jira", error);
+      read = {
+        sprint: sprint.path,
+        issues: [],
+        error: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      this.outsideLoading = null;
+    }
+    this.outsideRead = read;
+    if (this.sprintPath === sprint.path) this.refresh();
   }
 
   private buildPlan(
@@ -400,7 +544,9 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     rate: number | undefined,
     /** The teams' person-days by sprint note path — the streams' needs by capacity. */
     capacities: ReadonlyMap<string, number>,
-  ): { plan: SprintPlan; raw: Map<string, StreamTask>; changes: ChangeRow[] } {
+    /** The issues no stream holds, as their drafts leave them unread (see `outsideTask`). */
+    outside: readonly StreamTask[],
+  ): { plan: SprintPlan; raw: Map<string, StreamTask>; changes: TrackerChangeRow[] } {
     const { repository } = this.plugin;
     const persons = new Set(project.persons.map((person) => person.path));
     const today = isoOfDayIndex(todayDayIndex());
@@ -442,22 +588,21 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     // The plan's drafts of a tracked task's fields (`plan_*`) are what the screen shows
     // and counts; the notes' own values are what a write and the changes compare with.
     const raw = new Map<string, StreamTask>();
-    const changes: ChangeRow[] = [];
-    const name = (path: string): string =>
-      project.persons.find((person) => person.path === path)?.title ?? path;
-    for (const { stream, tasks } of streams) {
-      const rows: ChangeRow[] = [];
-      for (const task of tasks) {
-        raw.set(task.path, task);
-        const list = trackerChanges(task, sprints, name);
-        if (list.length > 0) rows.push({ task, stream, changes: list });
-      }
-      rows.sort((a, b) => compareTrackerKeys(a.task.trackerKey ?? "", b.task.trackerKey ?? ""));
-      changes.push(...rows);
-    }
+    for (const { tasks } of streams) for (const task of tasks) raw.set(task.path, task);
+    for (const task of outside) raw.set(task.path, task);
+    // The pool is the project's, the streams not shown here too.
+    const changes = projectTrackerChanges(repository, project, outside).rows;
     const planned = streams.map((line) => ({ ...line, tasks: line.tasks.map(plannedTask) }));
     return {
-      plan: buildSprintPlan(sprint, planned, sprints, capacity?.persons ?? [], rate, today),
+      plan: buildSprintPlan(
+        sprint,
+        planned,
+        sprints,
+        capacity?.persons ?? [],
+        rate,
+        today,
+        outside.map(plannedTask),
+      ),
       raw,
       changes,
     };
@@ -493,7 +638,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       root.createDiv({ cls: "axonite-projects-plan-empty", text: "Спринт не найден." });
       return;
     }
-    for (const line of loaded.plan.streams) {
+    for (const line of [...loaded.plan.streams, loaded.plan.outside]) {
       for (const item of [...line.tasks, ...line.backlog]) this.items.set(item.task.path, item);
     }
     this.renderHeader(root, loaded);
@@ -509,6 +654,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     side.scrollTop = scrollRight;
     left.addEventListener("scroll", () => updateBoardFades(frame, left), { passive: true });
     updateBoardFades(frame, left);
+    if (this.outsideRead?.sprint !== loaded.sprint.path) void this.loadOutside(loaded);
   }
 
   private renderHeader(root: HTMLElement, loaded: Loaded): void {
@@ -660,6 +806,8 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
         this.plugin.syncStreamTasks(true, undefined, loaded.project.folder),
         this.plugin.syncVelocity(false, loaded.team.path),
       ]);
+      // The sprint's issues are read anew once the pull has made the notes it could.
+      this.outsideRead = null;
     } finally {
       this.jiraSyncing = false;
       this.refresh();
@@ -735,7 +883,8 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
   }
 
   private renderBoard(scroll: HTMLElement, loaded: Loaded): void {
-    if (loaded.plan.streams.length === 0) {
+    const outsideItems = [...loaded.plan.outside.tasks, ...loaded.plan.outside.backlog];
+    if (loaded.plan.streams.length === 0 && outsideItems.length === 0) {
       scroll.createDiv({
         cls: "axonite-projects-plan-empty",
         text: "В проекте нет стримов с задачами.",
@@ -747,16 +896,28 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       lines.filter((line) => !this.folded(line, section)),
     );
     const itemsOf = (line: PlanStream): PlanTask[] => [...line.tasks, ...line.backlog];
-    const keys = this.boardGroups(loaded, open.flatMap(itemsOf));
-    const layout = layoutSprintBoard(
-      keys,
-      open.map((line) => ({
+    // «Вне стримов»: a lane per epic, laid out with the streams' (no stored positions).
+    const outsideLanes = this.outsideFolded ? [] : this.outsideLanes(loaded, outsideItems);
+    const keys = this.boardGroups(loaded, [
+      ...open.flatMap(itemsOf),
+      ...outsideLanes.flatMap((lane) => lane.items),
+    ]);
+    const groupOf = (task: StreamTask): string | null =>
+      this.items.get(task.path)?.place.path ?? null;
+    const layout = layoutSprintBoard(keys, [
+      ...open.map((line) => ({
         key: line.stream.path,
         tasks: itemsOf(line).map((item) => item.task),
         positions: new Map(Object.entries(this.plugin.taskPositions(line.stream.path))),
-        groupOf: (task) => this.items.get(task.path)?.place.path ?? null,
+        groupOf,
       })),
-    );
+      ...outsideLanes.map((lane) => ({
+        key: lane.key,
+        tasks: lane.items.map((item) => item.task),
+        positions: new Map(),
+        groupOf,
+      })),
+    ]);
     const lanes = new Map(layout.lanes.map((lane) => [lane.key, lane]));
     const x = (slot: number): number => BOARD_PAD_X + slot * (CARD_W + CARD_GAP_X);
     const groupLeft = (group: BoardGroup): number => x(group.first) - CARD_GAP_X / 2;
@@ -782,11 +943,9 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
 
     // The groups' heads, pinned to the top.
     const points = new Map<string | null, number>();
-    for (const line of loaded.plan.streams) {
-      for (const item of itemsOf(line)) {
-        const key = keys.includes(item.place.path) ? item.place.path : null;
-        points.set(key, (points.get(key) ?? 0) + (item.task.estimate ?? 0));
-      }
+    for (const item of [...loaded.plan.streams.flatMap(itemsOf), ...outsideItems]) {
+      const key = keys.includes(item.place.path) ? item.place.path : null;
+      points.set(key, (points.get(key) ?? 0) + (item.task.estimate ?? 0));
     }
     const head = inner.createDiv({ cls: "axonite-projects-sboard-head" });
     for (const group of layout.groups) {
@@ -857,6 +1016,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
         });
       }
     }
+    this.renderOutsideSection(inner, loaded, outsideLanes, lanes, { x, width, keys });
 
     // A card dropped on a group's column goes into that sprint (or out of every one).
     const groupAt = (clientX: number): number => {
@@ -890,10 +1050,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       const target = key ? (sprintOf.get(key) ?? null) : null;
       const shown = keys.includes(item.place.path) ? item.place.path : null;
       if (shown === key) return;
-      void this.plugin.repository.setTaskPlanSprint(
-        item.task.path,
-        planValueFor(item.task, target),
-      );
+      void this.writePlanSprint(item.task.path, planValueFor(item.task, target));
     });
   }
 
@@ -1001,52 +1158,65 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     if (folded) return;
 
     if (lane && lane.placement.slotOf.size > 0) {
-      const items = [...line.tasks, ...line.backlog];
-      const byPath = new Map(items.map((item) => [item.task.path, item]));
-      const inSprint = new Set(line.tasks.map((item) => item.task.path));
-      const waiting = new Set(
-        line.tasks.flatMap((item) =>
-          item.waitsFor.map((pred) => `${pred.path}\n${item.task.path}`),
-        ),
-      );
-      // A lane with groups gets wider gaps between its rows: room for the clouds' names.
-      const grouped = items.some((item) => item.task.group !== undefined);
-      const gapY = grouped ? GROUPED_ROW_GAP : CARD_GAP_Y;
-      const top = grouped ? GROUPED_ROW_GAP : BOARD_PAD_Y;
-      const y = (row: number): number => top + row * (CARD_H + gapY);
-      const graph = el.createDiv({ cls: "axonite-projects-graph-board is-compact" });
-      drawTaskGraph(
-        graph,
-        items.map((item) => item.task),
-        lane.placement,
-        {
-          cardWidth: CARD_W,
-          cardHeight: CARD_H,
-          x: board.x,
-          y,
-          width: board.width,
-          height: y(lane.placement.rowCount) - gapY + top,
-        },
-        {
-          personName: (path) => this.personName(loaded, path),
-          markLink: (link) => waiting.has(`${link.from}\n${link.to}`),
-          card: (task) => {
-            const item = byPath.get(task.path);
-            return item ? this.cardHandlers(item, loaded) : {};
-          },
-          decorate: (card, task) => {
-            const item = byPath.get(task.path);
-            if (item)
-              this.decorateGraphCard(card, item, inSprint.has(task.path), loaded, board.keys);
-          },
-        },
-      );
+      this.drawLaneGraph(el, [...line.tasks, ...line.backlog], line.tasks, lane, loaded, board);
     } else {
       el.createDiv({
         cls: "axonite-projects-sboard-sticky axonite-projects-plan-muted",
         text: "Открытых задач нет.",
       });
     }
+  }
+
+  /**
+   * A lane's cards and arrows over the board's columns (`drawTaskGraph`): `inSprint` —
+   * those standing in the planned sprint; a link from a task outside it is marked.
+   */
+  private drawLaneGraph(
+    el: HTMLElement,
+    items: readonly PlanTask[],
+    inSprintItems: readonly PlanTask[],
+    lane: BoardLane,
+    loaded: Loaded,
+    board: { x: (slot: number) => number; width: number; keys: readonly (string | null)[] },
+  ): void {
+    const byPath = new Map(items.map((item) => [item.task.path, item]));
+    const inSprint = new Set(inSprintItems.map((item) => item.task.path));
+    const waiting = new Set(
+      inSprintItems.flatMap((item) =>
+        item.waitsFor.map((pred) => `${pred.path}\n${item.task.path}`),
+      ),
+    );
+    // A lane with groups gets wider gaps between its rows: room for the clouds' names.
+    const grouped = items.some((item) => item.task.group !== undefined);
+    const gapY = grouped ? GROUPED_ROW_GAP : CARD_GAP_Y;
+    const top = grouped ? GROUPED_ROW_GAP : BOARD_PAD_Y;
+    const y = (row: number): number => top + row * (CARD_H + gapY);
+    const graph = el.createDiv({ cls: "axonite-projects-graph-board is-compact" });
+    drawTaskGraph(
+      graph,
+      items.map((item) => item.task),
+      lane.placement,
+      {
+        cardWidth: CARD_W,
+        cardHeight: CARD_H,
+        x: board.x,
+        y,
+        width: board.width,
+        height: y(lane.placement.rowCount) - gapY + top,
+      },
+      {
+        personName: (path) => this.personName(loaded, path),
+        markLink: (link) => waiting.has(`${link.from}\n${link.to}`),
+        card: (task) => {
+          const item = byPath.get(task.path);
+          return item ? this.cardHandlers(item, loaded) : {};
+        },
+        decorate: (card, task) => {
+          const item = byPath.get(task.path);
+          if (item) this.decorateGraphCard(card, item, inSprint.has(task.path), loaded, board.keys);
+        },
+      },
+    );
   }
 
   /** What is wrong with a stream's take, in words: deadline, pace, performers. */
@@ -1157,7 +1327,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     const changes = loaded.changes.find((row) => row.task.path === task.path)?.changes;
     if (changes) {
       const star = marks.createSpan({ cls: "axonite-projects-plan-star", text: "*" });
-      setTooltip(star, ["Изменить в Jira:", ...changes.map(changeText)].join("\n"));
+      setTooltip(star, ["Изменить в Jira:", ...changes.map(trackerChangeText)].join("\n"));
     }
     // A sprint the board has no column for (an earlier one, standing in the backlog).
     if (!inSprint && item.place.name && !shown.includes(item.place.path)) {
@@ -1264,9 +1434,184 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
-   * What the plan changes in Jira: every tracked task of the shown streams whose
-   * `plan_*` differs from the tracker, with each change; a row's «×» drops its plan.
-   * Nothing is sent yet — the list only gathers.
+   * The lanes of «Вне стримов»: one per epic, in the order of their first issue, «Без
+   * эпика» last. Their key is `outside:<epic key>` (`outside:` for none).
+   */
+  private outsideLanes(
+    loaded: Loaded,
+    items: readonly PlanTask[],
+  ): { key: string; epic?: { key: string; title: string; url: string }; items: PlanTask[] }[] {
+    const lanes = new Map<
+      string,
+      { key: string; epic?: { key: string; title: string; url: string }; items: PlanTask[] }
+    >();
+    for (const item of items) {
+      const epic = loaded.outsideEpics.get(item.task.path);
+      const key = `outside:${epic?.key ?? ""}`;
+      const lane = lanes.get(key) ?? { key, epic, items: [] };
+      lane.items.push(item);
+      lanes.set(key, lane);
+    }
+    return [...lanes.values()].sort((a, b) => (a.epic ? 0 : 1) - (b.epic ? 0 : 1));
+  }
+
+  /**
+   * «Вне стримов», the board's last section: the sprint's issues in Jira that no stream
+   * holds, a lane per epic («Без эпика» last), their cards like the streams' — dragged
+   * between the sprints, their status, estimate and assignee changed as drafts for Jira
+   * (kept in the plugin's data, `outsidePlans`). Those in the sprint are counted in what
+   * is taken (the header's and the people's). An epic linked to no stream offers
+   * «Привязать к стриму» (a stream without an epic, or a new one named after it): the
+   * pull then makes its notes, and they leave the section. Shown while it has
+   * something, or the issues could not be read.
+   */
+  private renderOutsideSection(
+    parent: HTMLElement,
+    loaded: Loaded,
+    outsideLanes: ReturnType<SprintPlanView["outsideLanes"]>,
+    lanes: ReadonlyMap<string, BoardLane>,
+    board: { x: (slot: number) => number; width: number; keys: readonly (string | null)[] },
+  ): void {
+    const { outside } = loaded.plan;
+    const count = outside.tasks.length + outside.backlog.length;
+    const error =
+      this.outsideRead?.sprint === loaded.sprint.path ? this.outsideRead.error : undefined;
+    if (count === 0 && !error) return;
+    const closed = this.outsideFolded;
+    const { header, caption } = renderGroupHeading(parent, "Вне стримов", closed, {
+      id: "inbox",
+      color: "var(--text-muted)",
+    });
+    header.addClass("axonite-projects-sboard-section");
+    caption.createSpan({
+      cls: "axonite-projects-plan-muted",
+      text:
+        count > 0
+          ? `· в спринте в Jira, но ни в одном стриме · взято ${sp(outside.taken)} SP`
+          : "· задачи спринта из Jira не прочитались",
+    });
+    setTooltip(
+      header,
+      "Задачи спринта в Jira, которых нет ни в одном стриме: эпик не привязан к стриму или его нет. Взятые в спринт входят во «взято».",
+    );
+    header.addEventListener("click", () => {
+      this.outsideFolded = !closed;
+      void this.render();
+    });
+    if (closed) return;
+    if (error) {
+      parent.createDiv({
+        cls: "axonite-projects-sboard-sticky axonite-projects-plan-outside-error",
+        text: error,
+      });
+    }
+    const inSprint = new Set(outside.tasks.map((item) => item.task.path));
+    for (const { key, epic, items } of outsideLanes) {
+      const el = parent.createDiv({ cls: "axonite-projects-sboard-lane is-off-streams" });
+      const headRow = el.createDiv({ cls: "axonite-projects-sboard-lane-head" });
+      const head = headRow.createDiv({
+        cls: "axonite-projects-gantt-label axonite-projects-sboard-lane-title",
+      });
+      const name = head.createDiv({ cls: "axonite-projects-plan-outside-name" });
+      if (epic) {
+        name.createEl("a", {
+          cls: "axonite-projects-plan-outside-key",
+          text: epic.key,
+          href: epic.url,
+        });
+        name.createSpan({ cls: "axonite-projects-plan-outside-epic", text: epic.title });
+      } else {
+        const none = name.createSpan({
+          cls: "axonite-projects-plan-outside-epic is-none",
+          text: "Без эпика",
+        });
+        setTooltip(
+          none,
+          "Чтобы задача попала в стрим, укажите ей в Jira эпик, привязанный к стриму",
+        );
+      }
+      const taken = items.filter((item) => inSprint.has(item.task.path));
+      const points = taken.reduce((sum, item) => sum + (item.task.estimate ?? 0), 0);
+      const unestimated = taken.filter((item) => item.task.estimate === undefined).length;
+      head.createSpan({
+        cls: "axonite-projects-plan-amount",
+        text: `взято ${sp(points)}${unestimated > 0 ? ` +${unestimated} ?` : ""}`,
+      });
+      if (epic) {
+        const stream = loaded.project.streams.find((each) => each.trackerParent === epic.key);
+        if (stream) {
+          const where = head.createSpan({
+            cls: "axonite-projects-plan-muted",
+            text: `→ ${stream.title}`,
+          });
+          setTooltip(
+            where,
+            `Эпик уже в стриме «${stream.title}» — задачи появятся там после обновления из Jira`,
+          );
+        } else {
+          const link = head.createDiv({
+            cls: "clickable-icon axonite-projects-plan-outside-link",
+          });
+          setIcon(link, "link");
+          setTooltip(link, "Привязать эпик к стриму");
+          link.addEventListener("click", (event) => this.openEpicLinkMenu(event, epic, loaded));
+        }
+      }
+      const lane = lanes.get(key);
+      if (lane && lane.placement.slotOf.size > 0) {
+        this.drawLaneGraph(el, items, taken, lane, loaded, board);
+      }
+    }
+  }
+
+  /** «Привязать к стриму»: the project's streams without an epic, and a new one named after it. */
+  private openEpicLinkMenu(
+    event: MouseEvent,
+    epic: { key: string; title: string },
+    loaded: Loaded,
+  ): void {
+    const { repository } = this.plugin;
+    const menu = new Menu();
+    const streams = loaded.project.streams
+      .filter(
+        (stream) =>
+          stream.parentPath === null &&
+          stream.trackerParent === undefined &&
+          stream.status !== "done" &&
+          stream.status !== "canceled" &&
+          repository.canHaveTasks(stream.path),
+      )
+      .sort((a, b) => a.title.localeCompare(b.title));
+    for (const stream of streams) {
+      menu.addItem((item) =>
+        item
+          .setTitle(stream.title)
+          .setIcon("folder-kanban")
+          .onClick(() => void this.plugin.linkStreamEpic(stream.path, epic.key)),
+      );
+    }
+    if (streams.length > 0) menu.addSeparator();
+    menu.addItem((item) =>
+      item
+        .setTitle(`Новый стрим «${epic.title}»`)
+        .setIcon("plus")
+        .onClick(async () => {
+          try {
+            const file = await repository.createStream(loaded.project, epic.title);
+            await this.plugin.linkStreamEpic(file.path, epic.key);
+          } catch (error) {
+            console.error(error);
+            new Notice(`Axonite Projects: не удалось создать стрим. ${String(error)}`);
+          }
+        }),
+    );
+    menu.showAtMouseEvent(event);
+  }
+
+  /**
+   * The project's pool of changes for Jira (`projectTrackerChanges`), whichever screen
+   * made them: a line's «↶» takes back that change, a task's — all of its, the head's
+   * button opens the list to send after a confirmation (`JiraPushModal`).
    */
   private renderChanges(parent: HTMLElement, loaded: Loaded): void {
     const block = parent.createDiv({
@@ -1279,10 +1624,26 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     const { changes } = loaded;
     if (changes.length > 0) {
       head.createSpan({ cls: "axonite-projects-plan-muted", text: tasksWord(changes.length) });
+      const send = head.createDiv({ cls: "clickable-icon axonite-projects-plan-changes-send" });
+      setIcon(send, "upload");
+      setTooltip(send, "Отправить в Jira — с подтверждением");
+      send.addEventListener("click", () =>
+        new JiraPushModal(
+          this.plugin,
+          loaded.project,
+          changes,
+          [...loaded.projectTasks, ...loaded.raw.values()],
+          () => {
+            // The sprint's issues are read anew: the sent ones may have left it.
+            this.outsideRead = null;
+            this.refresh();
+          },
+        ).open(),
+      );
     } else {
       block.createDiv({
         cls: "axonite-projects-plan-muted",
-        text: "Нет. Спринт, оценка, исполнитель и статус задачи из Jira, изменённые здесь, соберутся в этот список.",
+        text: "Нет. Изменения задач из Jira — отсюда и с экранов задач — соберутся в этот список.",
       });
       return;
     }
@@ -1301,24 +1662,23 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
         cls: "axonite-projects-plan-change-title",
         text: row.task.title,
       });
-      setTooltip(name, `${row.stream.title}\nОткрыть заметку`);
-      name.addEventListener("click", () => this.openNote(row.task.path));
-      const revert = top.createDiv({ cls: "clickable-icon axonite-projects-plan-change-revert" });
-      setIcon(revert, "undo-2");
-      setTooltip(revert, "Отменить изменения — вернуть как в Jira");
-      revert.addEventListener(
-        "click",
-        () => void this.plugin.repository.clearTaskPlan(row.task.path),
+      setTooltip(
+        name,
+        row.stream ? `${row.stream.title}\nОткрыть заметку` : "Вне стримов\nОткрыть в Jira",
       );
+      name.addEventListener("click", () => this.openNote(row.task.path));
+      if (row.changes.length > 1) {
+        renderRevert(top, "Отменить все изменения задачи", () => void this.discard(row, null));
+      }
       for (const change of row.changes) {
         const line = el.createDiv({ cls: "axonite-projects-plan-change-line" });
-        line.createSpan({
-          cls: "axonite-projects-plan-change-field",
-          text: TRACKER_CHANGE_LABELS[change.field],
-        });
-        line.createSpan({ cls: "axonite-projects-plan-change-from", text: change.from });
-        line.createSpan({ text: " → " });
-        line.createSpan({ cls: "axonite-projects-plan-change-to", text: change.to });
+        renderTrackerChange(line, change);
+        setTooltip(line, trackerChangeText(change), { delay: 600 });
+        renderRevert(
+          line,
+          "Отменить это изменение — вернуть как в Jira",
+          () => void this.discard(row, [change]),
+        );
       }
     }
   }
@@ -1515,12 +1875,14 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       this.fillAssigneeMenu(submenu, item, loaded);
     });
     menu.addSeparator();
-    menu.addItem((menuItem) =>
-      menuItem
-        .setTitle("Открыть заметку")
-        .setIcon("file-text")
-        .onClick(() => this.openNote(task.path)),
-    );
+    if (!isOutsidePath(task.path)) {
+      menu.addItem((menuItem) =>
+        menuItem
+          .setTitle("Открыть заметку")
+          .setIcon("file-text")
+          .onClick(() => this.openNote(task.path)),
+      );
+    }
     if (task.trackerUrl) {
       menu.addItem((menuItem) =>
         menuItem
@@ -1529,19 +1891,20 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
           .onClick(() => window.open(task.trackerUrl, "_blank")),
       );
     }
-    if (loaded.changes.some((row) => row.task.path === task.path)) {
+    const row = loaded.changes.find((each) => each.task.path === task.path);
+    if (row) {
       menu.addItem((menuItem) =>
         menuItem
           .setTitle("Отменить изменения для Jira")
           .setIcon("undo-2")
-          .onClick(() => void this.plugin.repository.clearTaskPlan(task.path)),
+          .onClick(() => void this.discard(row, null)),
       );
     } else if (item.place.local && !isTrackerTask(task)) {
       menu.addItem((menuItem) =>
         menuItem
           .setTitle("Сбросить план")
           .setIcon("rotate-ccw")
-          .onClick(() => void this.plugin.repository.setTaskPlanSprint(task.path, null)),
+          .onClick(() => void this.writePlanSprint(task.path, null)),
       );
     }
     menu.showAtMouseEvent(event);
@@ -1551,7 +1914,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
   private fillAssigneeMenu(menu: Menu, item: PlanTask, loaded: Loaded): void {
     const { task, stream } = item;
     const participants = new Set(loaded.capacity?.persons.map((line) => line.person.path) ?? []);
-    const performers = stream.performerPaths;
+    const performers = stream?.performerPaths ?? [];
     const rank = (path: string): number =>
       (performers.length === 0 || performers.includes(path) ? 0 : 2) +
       (participants.has(path) ? 0 : 1);
@@ -1653,7 +2016,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
   private async takeIn(item: PlanTask, sprint: Sprint, assignee?: string | null): Promise<void> {
     const { task } = item;
     if (item.place.path !== sprint.path) {
-      await this.plugin.repository.setTaskPlanSprint(task.path, planValueFor(task, sprint));
+      await this.writePlanSprint(task.path, planValueFor(task, sprint));
     }
     if (assignee === undefined || assignee === task.assigneePath) return;
     await this.writeAssignee(task.path, assignee);
@@ -1661,7 +2024,32 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
 
   private async takeOut(item: PlanTask, sprint: Sprint): Promise<void> {
     if (item.place.path !== sprint.path) return;
-    await this.plugin.repository.setTaskPlanSprint(item.task.path, planValueFor(item.task, null));
+    await this.writePlanSprint(item.task.path, planValueFor(item.task, null));
+  }
+
+  /**
+   * Writes the task's planned sprint — a note's `plan_sprint`, an issue's no stream holds
+   * into the plugin's data (see `OutsidePlan`).
+   */
+  private async writePlanSprint(
+    path: string,
+    value: string | typeof PLAN_SPRINT_NONE | null,
+  ): Promise<void> {
+    if (isOutsidePath(path)) await this.plugin.setOutsidePlan(path, "sprint", value);
+    else await this.plugin.repository.setTaskPlanSprint(path, value);
+  }
+
+  /** Takes back `changes` of a task for Jira (`null` — every one). */
+  private async discard(
+    row: TrackerChangeRow,
+    changes: readonly TrackerChange[] | null,
+  ): Promise<void> {
+    try {
+      await this.plugin.discardTrackerChanges(row, changes);
+    } catch (error) {
+      console.error("Axonite Projects: не удалось отменить изменение", error);
+      new Notice("Axonite Projects: не удалось отменить изменение. Подробности в консоли.");
+    }
   }
 
   /** The task as its note holds it — what a plan's draft is weighed against. */
@@ -1675,38 +2063,38 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
    */
   private async writeStatus(path: string, status: TaskStatus): Promise<void> {
     const raw = this.rawTask(path);
-    if (raw && isTrackerTask(raw)) {
-      await this.plugin.repository.setTaskPlanStatus(path, planStatusFor(raw, status));
-    } else {
-      await this.plugin.repository.setTaskStatus(path, status);
-    }
+    if (raw && isOutsidePath(path)) {
+      await this.plugin.setOutsidePlan(path, "status", planStatusFor(raw, status));
+    } else if (raw) await writeTaskStatus(this.plugin.repository, raw, status);
   }
 
   /** Sets the task's estimate — a tracked task's in its `plan_estimate` (see {@link writeStatus}). */
   private async writeEstimate(path: string, value: number | null): Promise<void> {
     const raw = this.rawTask(path);
-    if (raw && isTrackerTask(raw)) {
-      await this.plugin.repository.setTaskPlanEstimate(path, planEstimateFor(raw, value));
-    } else {
-      await this.plugin.repository.setTaskEstimate(path, value);
-    }
+    if (raw && isOutsidePath(path)) {
+      await this.plugin.setOutsidePlan(path, "estimate", planEstimateFor(raw, value));
+    } else if (raw) await writeTaskEstimate(this.plugin.repository, raw, value);
   }
 
   /** Sets the task's assignee — a tracked task's in its `plan_assignee` (see {@link writeStatus}). */
   private async writeAssignee(path: string, personPath: string | null): Promise<void> {
     const raw = this.rawTask(path);
-    if (raw && isTrackerTask(raw)) {
-      await this.plugin.repository.setTaskPlanAssignee(path, planAssigneeFor(raw, personPath));
-    } else {
-      await this.plugin.repository.setTaskAssignee(path, personPath);
-    }
+    if (raw && isOutsidePath(path)) {
+      await this.plugin.setOutsidePlan(path, "assignee", planAssigneeFor(raw, personPath));
+    } else if (raw) await writeTaskAssignee(this.plugin.repository, raw, personPath);
   }
 
   private personName(loaded: Loaded, path: string): string {
     return loaded.project.persons.find((person) => person.path === path)?.title ?? path;
   }
 
+  /** Opens the task's note — an issue no stream holds has none: its page in Jira. */
   private openNote(path: string): void {
+    if (isOutsidePath(path)) {
+      const url = this.loaded?.raw.get(path)?.trackerUrl;
+      if (url) window.open(url, "_blank");
+      return;
+    }
     const file = this.app.vault.getAbstractFileByPath(path);
     if (file instanceof TFile) void this.app.workspace.getLeaf("tab").openFile(file);
   }
@@ -1732,11 +2120,6 @@ export async function openSprintPlanTab(workspace: Workspace, sprintPath: string
     state: { sprint: sprintPath } satisfies SprintPlanViewState,
   });
   await workspace.revealLeaf(leaf);
-}
-
-/** A change to make in Jira in words: «Спринт: S21 → S22». */
-function changeText(change: TrackerChange): string {
-  return `${TRACKER_CHANGE_LABELS[change.field]}: ${change.from} → ${change.to}`;
 }
 
 /**

@@ -83,7 +83,16 @@ import {
 } from "@/StreamTasksView";
 import { openSprintPlanTab, SPRINT_PLAN_VIEW_TYPE, SprintPlanView } from "@/SprintPlanView";
 import { TEAM_STATS_VIEW_TYPE, TeamStatsView } from "@/TeamStatsView";
-import { settledPlanFields } from "@/sprintPlan";
+import {
+  OutsidePlan,
+  OutsidePlanField,
+  forgetTrackerChanges,
+  isOutsidePath,
+  TrackerChange,
+  outsidePath,
+  sanitizeOutsidePlans,
+  settledPlanFields,
+} from "@/sprintPlan";
 import type { ForecastBasisStore } from "@/BurndownChart";
 import { DEFAULT_FORECAST_BASIS, FORECAST_SPRINT_WINDOWS } from "@/burndown";
 import {
@@ -100,6 +109,7 @@ import {
   serializePullRequests,
   TaskFilter,
   TaskPosition,
+  PLAN_NONE,
 } from "@/tasks";
 import {
   baseKey,
@@ -115,6 +125,8 @@ import {
   TrackerBase,
 } from "@/trackerTasks";
 import { EpicPickerModal } from "@/EpicPickerModal";
+import { JiraPushModal } from "@/JiraPushModal";
+import { projectTrackerChanges, TrackerChangeRow } from "@/jiraChanges";
 import { IntegrationModal } from "@/IntegrationModal";
 import { openProjectsMenuPopup } from "@/ProjectsMenuPopup";
 import { cloneStreamsViewState, LogPeriod, StreamsViewState } from "@/streamsView";
@@ -208,6 +220,8 @@ interface PersistedData {
   taskFilter?: TaskFilter;
   /** The shared fields of each linked task at its last pull (`trackerTasks.ts`), by `tracker:id`. */
   trackerBases?: Record<string, TrackerBase>;
+  /** The sprint plan's drafts of the issues no stream holds, by the card's path `jira:<id>`. */
+  outsidePlans?: Record<string, OutsidePlan>;
   /**
    * The tracker's summary stamp of each linked task's pull requests as last read, by
    * `tracker:id` — an unchanged stamp spares reading them again.
@@ -389,6 +403,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
   private taskFilter: TaskFilter = cloneTaskFilter(DEFAULT_TASK_FILTER);
   /** The shared fields of the linked tasks at their last pull (see `trackerTasks.ts`). */
   private trackerBases: Record<string, TrackerBase> = {};
+  /** The sprint plan's drafts of the issues no stream holds (see `OutsidePlan`). */
+  private outsidePlans: Record<string, OutsidePlan> = {};
   /** The pull requests' stamps of the linked tasks at their last read (see `PersistedData`). */
   private trackerPrStamps: Record<string, string> = {};
   /** Serializes the pulls of the streams' tasks from Jira. */
@@ -421,6 +437,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
     await this.loadSettings();
 
     this.repository = new ProjectsRepository(this.app, this.settings);
+    this.repository.trackerBase = (tracker, id) => this.trackerBases[baseKey(tracker, id)];
     this.statusWatcher = new StreamStatusWatcher(
       this.app,
       this.settings,
@@ -909,6 +926,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       this.taskSlots = sanitizeTaskSlots(data.taskSlots);
       this.taskFilter = sanitizeTaskFilter(data.taskFilter);
       this.trackerBases = sanitizeTrackerBases(data.trackerBases);
+      this.outsidePlans = sanitizeOutsidePlans(data.outsidePlans);
       this.trackerPrStamps = Object.fromEntries(
         Object.entries(asObject(data.trackerPrStamps) ?? {}).filter(
           (entry): entry is [string, string] => typeof entry[1] === "string",
@@ -968,6 +986,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       taskSlots: this.taskSlots,
       taskFilter: this.taskFilter,
       trackerBases: this.trackerBases,
+      outsidePlans: this.outsidePlans,
       trackerPrStamps: this.trackerPrStamps,
       hibobMisses: this.hibobMisses,
       hibobForbidden: this.hibobForbidden,
@@ -2041,7 +2060,43 @@ export default class AxoniteProjectsPlugin extends Plugin {
       epicUrl: (key) => this.jiraEpicUrl(key),
       sync: (stream) => void this.syncStreamTasks(false, stream),
       openMenu: (stream, event) => this.openStreamTrackerMenu(stream, event),
+      openChanges: (project) => {
+        const { rows, tasks } = projectTrackerChanges(this.repository, project);
+        new JiraPushModal(this, project, rows, tasks).open();
+      },
+      discard: (row) => this.discardTrackerChanges(row, null),
     };
+  }
+
+  /**
+   * Takes back `changes` (`null` — every one) of a task in the project's pool of changes
+   * for Jira (`jiraChanges.ts`), in its note or in {@link outsidePlans}, and in `row`
+   * itself, so a list going on with it needs no new reading.
+   */
+  async discardTrackerChanges(
+    row: TrackerChangeRow,
+    changes: readonly TrackerChange[] | null,
+  ): Promise<void> {
+    const { task, siblings } = row;
+    if (isOutsidePath(task.path)) {
+      await this.clearOutsidePlan(
+        task.path,
+        changes?.map((change) => change.field as OutsidePlanField),
+      );
+    } else {
+      const before = task.path;
+      const after = await this.repository.discardTrackerChanges(task, siblings, changes);
+      if (after !== before) {
+        task.path = after;
+        const moved = (path: string): string => (path === before ? after : path);
+        for (const other of siblings) {
+          other.dependsOnPaths = other.dependsOnPaths.map(moved);
+          for (const link of other.trackerLinkChanges ?? []) link.path = moved(link.path);
+        }
+      }
+    }
+    forgetTrackerChanges(task, changes);
+    row.changes = row.changes.filter((change) => changes !== null && !changes.includes(change));
   }
 
   /** The epic's page in Jira, or `null` while Jira's address is not set. */
@@ -2102,6 +2157,43 @@ export default class AxoniteProjectsPlugin extends Plugin {
     menu.showAtMouseEvent(event);
   }
 
+  /** The sprint plan's drafts of the issue no stream holds at the card's `path`, if any. */
+  outsidePlan(path: string): OutsidePlan | undefined {
+    return this.outsidePlans[path];
+  }
+
+  /**
+   * Writes a draft of the issue no stream holds at the card's `path` — `null` drops it
+   * (the tracker's value holds again) — and redraws the views.
+   */
+  async setOutsidePlan<F extends OutsidePlanField>(
+    path: string,
+    field: F,
+    value: OutsidePlan[F] | null,
+  ): Promise<void> {
+    const plan: OutsidePlan = { ...this.outsidePlans[path] };
+    if (value === null || value === undefined) delete plan[field];
+    else plan[field] = value;
+    if (Object.keys(plan).length > 0) this.outsidePlans[path] = plan;
+    else delete this.outsidePlans[path];
+    await this.savePersisted();
+    this.refreshViews();
+  }
+
+  /** Drops the drafts `fields` (every one when absent) of the issue at the card's `path`. */
+  async clearOutsidePlan(path: string, fields?: readonly OutsidePlanField[]): Promise<void> {
+    const plan = this.outsidePlans[path];
+    if (!plan) return;
+    if (fields) {
+      const left: OutsidePlan = { ...plan };
+      for (const field of fields) delete left[field];
+      if (Object.keys(left).length > 0) this.outsidePlans[path] = left;
+      else delete this.outsidePlans[path];
+    } else delete this.outsidePlans[path];
+    await this.savePersisted();
+    this.refreshViews();
+  }
+
   /** «Привязать эпик Jira»: the epic picker; the pick links the stream and pulls its tasks. */
   pickStreamEpic(streamPath: string): void {
     const auth = this.integrationAuth("jira");
@@ -2112,28 +2204,34 @@ export default class AxoniteProjectsPlugin extends Plugin {
       return;
     }
     new EpicPickerModal(this.app, provider, auth, (epic) => {
-      void (async () => {
-        const file = this.app.vault.getAbstractFileByPath(streamPath);
-        const fm = file instanceof TFile ? this.app.metadataCache.getFileCache(file) : null;
-        this.trackerTasksState.delete(streamPath);
-        if (fm?.frontmatter?.tracker_parent === epic.key) {
-          await this.syncStreamTasks(false, streamPath);
-          return;
-        }
-        // The pull waits for the note's new frontmatter to be indexed (see onload).
-        this.trackerTasksRunning.add(streamPath);
-        this.pendingTrackerPulls.add(streamPath);
-        this.refreshViews();
-        try {
-          await this.repository.setStreamTrackerParent(streamPath, TRACKER_JIRA, epic.key);
-        } catch (error) {
-          this.trackerTasksRunning.delete(streamPath);
-          this.pendingTrackerPulls.delete(streamPath);
-          this.refreshViews();
-          new Notice(`Axonite Projects: не удалось привязать эпик. ${String(error)}`);
-        }
-      })();
+      void this.linkStreamEpic(streamPath, epic.key);
     }).open();
+  }
+
+  /**
+   * Links the stream at `streamPath` to the Jira epic `epicKey` (`tracker_parent`); its
+   * tasks are pulled once the note's new frontmatter is indexed.
+   */
+  async linkStreamEpic(streamPath: string, epicKey: string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(streamPath);
+    const fm = file instanceof TFile ? this.app.metadataCache.getFileCache(file) : null;
+    this.trackerTasksState.delete(streamPath);
+    if (fm?.frontmatter?.tracker_parent === epicKey) {
+      await this.syncStreamTasks(false, streamPath);
+      return;
+    }
+    // The pull waits for the note's new frontmatter to be indexed (see onload).
+    this.trackerTasksRunning.add(streamPath);
+    this.pendingTrackerPulls.add(streamPath);
+    this.refreshViews();
+    try {
+      await this.repository.setStreamTrackerParent(streamPath, TRACKER_JIRA, epicKey);
+    } catch (error) {
+      this.trackerTasksRunning.delete(streamPath);
+      this.pendingTrackerPulls.delete(streamPath);
+      this.refreshViews();
+      new Notice(`Axonite Projects: не удалось привязать эпик. ${String(error)}`);
+    }
   }
 
   /**
@@ -2451,7 +2549,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
     const byId = new Map(linked.map((task) => [task.trackerId as string, task]));
     const idOfPath = new Map(linked.map((task) => [task.path, task.trackerId as string]));
     const pathOfId = new Map(linked.map((task) => [task.trackerId as string, task.path]));
-    const inEpic = new Set([...byId.keys(), ...issues.map((issue) => issue.id)]);
+    const noted = new Set(byId.keys());
+    const inEpic = new Set([...noted, ...issues.map((issue) => issue.id)]);
     const maps = this.settings.integrations.jira.statusMaps ?? {};
 
     const plans = [];
@@ -2465,7 +2564,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
           }
         : null;
       const base = this.trackerBases[baseKey(TRACKER_JIRA, issue.id)];
-      plans.push(planTaskPull(issue, local, base, maps[issue.projectKey], inEpic));
+      plans.push(planTaskPull(issue, local, base, maps[issue.projectKey], inEpic, noted));
     }
 
     let written = 0;
@@ -2560,6 +2659,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
           set.estimate = plan.estimate;
         }
       }
+      // An estimate edited in the note itself becomes a draft for Jira, like the screens'.
+      if (plan.planEstimate !== undefined) set.plan_estimate = plan.planEstimate ?? PLAN_NONE;
       // The assignee is the tracker's: none there is none here; one no person stands
       // for (not made) leaves the note's as it was.
       const account = issue.assignee?.accountId;
@@ -2610,6 +2711,22 @@ export default class AxoniteProjectsPlugin extends Plugin {
           );
           touched = true;
         }
+      }
+      // Drafts the sprint plan made while no stream held the issue move into its new note.
+      const drafts = existing ? undefined : this.outsidePlans[outsidePath(issue.id)];
+      if (drafts) {
+        if (drafts.sprint !== undefined)
+          await this.repository.setTaskPlanSprint(path, drafts.sprint);
+        if (drafts.estimate !== undefined) {
+          await this.repository.setTaskPlanEstimate(path, drafts.estimate);
+        }
+        if (drafts.assignee !== undefined) {
+          await this.repository.setTaskPlanAssignee(path, drafts.assignee);
+        }
+        if (drafts.status !== undefined)
+          await this.repository.setTaskPlanStatus(path, drafts.status);
+        delete this.outsidePlans[outsidePath(issue.id)];
+        touched = true;
       }
       this.trackerBases[baseKey(TRACKER_JIRA, issue.id)] = plan.base;
       if (issue.pullRequestsStamp !== undefined) {
