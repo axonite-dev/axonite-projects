@@ -97,7 +97,7 @@ export const MCP_INSTRUCTIONS = [
   "В описание не пиши: пересказ стрима, проекта и соседних задач; название, оценку, исполнителя, связи и флаги (они в полях); общие слова («обеспечить качество», «согласовать с командой», «протестировать»); риски, альтернативы и планы на всякий случай; пустые разделы и заголовки ради шаблона. Нечего добавить к названию — не передавай description вовсе. Не знаешь — не выдумывай: поставь attention и спроси.",
   "Описание — Markdown; заголовки ### и мельче — только если без них не прочесть (# и ## понижаются автоматически).",
   "Ход работы по задаче — status (update_task): todo → in_progress → review → done, canceled — отказались. Спринт задачи — sprint (спринты даёт list_sprints), визуальная группа на доске — group или group_tasks для нескольких сразу; layout_tasks раскладывает доску заново.",
-  "Задачи из Jira (tracked: true): название, описание и связи у них не меняются. status, estimate, assignee и sprint пишутся черновиком плана — в Jira ничего не уходит, черновик виден в jira_changes; discard_jira_changes отменяет их. Задачи есть у стримов верхнего уровня и их подстримов (can_have_tasks: true): задачи подстрима (этапа) лежат в стриме с полем substream — их видно и на доске стрима, и на доске подстрима; связи между задачами разных этапов одного стрима допустимы.",
+  "Задачи из Jira (tracked: true): название и описание у них не меняются. status, estimate, assignee и sprint пишутся черновиком плана, связи (add_depends_on / remove_depends_on) — в заметку; в Jira ничего не уходит, изменения видны в jira_changes; discard_jira_changes отменяет их все. Связь с локальной задачей остаётся локальной. Отправляет изменения в Jira только человек — кнопкой в плагине, инструмента для этого нет. Задачи есть у стримов верхнего уровня и их подстримов (can_have_tasks: true): задачи подстрима (этапа) лежат в стриме с полем substream — их видно и на доске стрима, и на доске подстрима; связи между задачами разных этапов одного стрима допустимы.",
   "Стрим, связанный с эпиком Jira (epic), меняй осторожно: его задачи приходят из Jira. Удалить (delete_stream) можно только пустой набросок.",
 ].join("\n");
 
@@ -1948,7 +1948,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
       description: [
         "Меняет задачу. Поля: title (заметка переименуется — ответ даёт новый путь), description (Markdown, заменяет описание целиком), status (todo / in_progress / review / done / canceled), estimate (SP; null — убрать), assignee (имя или путь сотрудника; null — снять), sprint (название или путь спринта из list_sprints, «Команда/Спринт» при совпадении названий; null — убрать из спринта), group (имя визуальной группы на доске; null — убрать из группы), substream (подстрим стрима — этап задачи, путь или название; null — без этапа; можно и у задачи из Jira), add_flags / remove_flags, add_depends_on / remove_depends_on (путь или точное название задачи стрима), local_only (true — не отправлять в трекер).",
         "Локальной задаче status ставит и даты работы: started — при первом уходе из todo, finished — при переходе в done / canceled.",
-        "Задача из Jira (tracked): title, description, связи и local_only не меняются. status, estimate, assignee и sprint пишутся черновиком плана (как на экране планирования спринта) — в Jira ничего не уходит, ответ показывает их в jira_changes; значение, равное Jira, черновик снимает. discard_jira_changes: true — отменить все черновики задачи.",
+        "Задача из Jira (tracked): title, description и local_only не меняются. status, estimate, assignee и sprint пишутся черновиком плана (как на экране планирования спринта), связи — в заметку (как на экране задач); в Jira ничего не уходит — отправляет человек кнопкой в плагине. Ответ показывает отличия от Jira в jira_changes (связь с локальной задачей туда не входит); значение, равное Jira, изменение снимает. discard_jira_changes: true — отменить все изменения задачи для Jira, и сделанные человеком в плагине.",
       ].join("\n"),
       inputSchema: {
         type: "object",
@@ -1997,8 +1997,6 @@ export function createMcpTools(host: McpHost): McpTool[] {
             const shared = [
               title !== undefined && "title",
               description !== undefined && "description",
-              addDeps.length > 0 && "add_depends_on",
-              removeDeps.length > 0 && "remove_depends_on",
               localOnly !== undefined && "local_only",
             ].filter(Boolean);
             if (shared.length > 0) {
@@ -2012,10 +2010,12 @@ export function createMcpTools(host: McpHost): McpTool[] {
                 estimate !== undefined && "estimate",
                 assigneeArg !== undefined && "assignee",
                 sprintArg !== undefined && "sprint",
+                addDeps.length > 0 && "add_depends_on",
+                removeDeps.length > 0 && "remove_depends_on",
               ].filter(Boolean);
               if (drafts.length > 0) {
                 throw new McpToolError(
-                  `discard_jira_changes снимает все черновики — не передавай вместе с ним ${drafts.join(", ")}.`,
+                  `discard_jira_changes отменяет все изменения для Jira — не передавай вместе с ним ${drafts.join(", ")}.`,
                 );
               }
             }
