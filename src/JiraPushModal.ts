@@ -20,7 +20,7 @@ const PUSH_CONCURRENCY = 3;
 type LineState = { ok: true } | { ok: false; error: string };
 
 /**
- * «Изменения для Jira»: the project's pool of changes of tracked tasks (`jiraChanges.ts`)
+ * «Изменения для Jira»: a screen's pool of changes of tracked tasks (`jiraChanges.ts`)
  * listed with what each changes, those that cannot be sent marked with the reason. Each
  * can be taken back on its own, or a task's all at once; the rest are sent only on
  * «Отправить». Each line then shows whether Jira took it; the project's epics are pulled
@@ -39,6 +39,8 @@ export class JiraPushModal extends Modal {
   constructor(
     private readonly plugin: AxoniteProjectsPlugin,
     private readonly project: Project,
+    /** Whose changes they are — the stream's or the sprint's title. */
+    private readonly scopeTitle: string,
     /** The tracked tasks with changes; taking one back edits its row. */
     private rows: TrackerChangeRow[],
     /** Every task of the project's streams — where a sprint's tracker id may be read. */
@@ -50,7 +52,7 @@ export class JiraPushModal extends Modal {
   }
 
   onOpen(): void {
-    this.setTitle(`Изменения для Jira — ${this.project.name}`);
+    this.setTitle(`Изменения для Jira — ${this.scopeTitle}`);
     this.modalEl.addClass("axonite-projects-push-modal");
     this.draw();
     void this.prepare();
@@ -150,7 +152,7 @@ export class JiraPushModal extends Modal {
     if (this.items.length === 0 && !this.failure) {
       contentEl.createDiv({
         cls: "axonite-projects-plan-muted",
-        text: "Изменений нет. Связи, название, исполнитель, оценка и статус задач из Jira, изменённые в проекте, соберутся здесь — до отправки каждое можно отменить.",
+        text: "Изменений нет. Связи, название, исполнитель, оценка и статус задач из Jira, изменённые здесь, соберутся здесь — до отправки каждое можно отменить.",
       });
     }
     const list = contentEl.createDiv({ cls: "axonite-projects-push-list" });

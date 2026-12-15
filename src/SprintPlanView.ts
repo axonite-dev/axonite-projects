@@ -139,7 +139,7 @@ interface Loaded {
   previous?: Sprint;
   /** The tasks as their notes hold them (not as planned), by path — what a write compares with. */
   raw: Map<string, StreamTask>;
-  /** The project's pool of changes for Jira (`jiraChanges.ts`). */
+  /** The changes for Jira of the tasks shown (`jiraChanges.ts`). */
   changes: TrackerChangeRow[];
   /** Every task of the project's streams — where the sprint's Jira id may be read. */
   projectTasks: StreamTask[];
@@ -590,8 +590,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     const raw = new Map<string, StreamTask>();
     for (const { tasks } of streams) for (const task of tasks) raw.set(task.path, task);
     for (const task of outside) raw.set(task.path, task);
-    // The pool is the project's, the streams not shown here too.
-    const changes = projectTrackerChanges(repository, project, outside).rows;
+    const changes = projectTrackerChanges(repository, project, new Set(raw.keys()), outside).rows;
     const planned = streams.map((line) => ({ ...line, tasks: line.tasks.map(plannedTask) }));
     return {
       plan: buildSprintPlan(
@@ -1609,7 +1608,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
-   * The project's pool of changes for Jira (`projectTrackerChanges`), whichever screen
+   * The shown streams' changes for Jira (`projectTrackerChanges`), whichever screen
    * made them: a line's «↶» takes back that change, a task's — all of its, the head's
    * button opens the list to send after a confirmation (`JiraPushModal`).
    */
@@ -1631,6 +1630,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
         new JiraPushModal(
           this.plugin,
           loaded.project,
+          loaded.sprint.title,
           changes,
           [...loaded.projectTasks, ...loaded.raw.values()],
           () => {

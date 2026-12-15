@@ -12,9 +12,10 @@ import {
 import { compareTrackerKeys, isTrackerTask, StreamTask, TaskStatus } from "@/tasks";
 
 /**
- * The **changes to make in Jira** — one pool per project: every tracked task of the
- * project's streams whose title, links or `plan_*` drafts differ from the tracker (see
- * `trackerChanges`), whichever screen made them. The sprint plan lists them in its side
+ * The **changes to make in Jira** — a pool per screen: the tracked tasks of the
+ * screen's streams whose title, links or `plan_*` drafts differ from the tracker (see
+ * `trackerChanges`), whichever screen made them — a stream's or a substream's own on its
+ * tasks screen, the shown streams' on the sprint plan (`projectTrackerChanges`' `shown`). The sprint plan lists them in its side
  * block, the tasks screen counts them on a button; both open `JiraPushModal`, where each
  * change can be taken back on its own and the rest sent.
  */
@@ -30,12 +31,14 @@ export interface TrackerChangeRow {
 }
 
 /**
- * The project's pool: its rows — by stream (deadline first), then by key — and every
- * task read for it. `outside` are the issues no stream holds, with their drafts.
+ * The pool of the tasks at the paths `shown`: its rows — by stream (deadline first), then
+ * by key — and every task of the project, read for it. `outside` are the issues no
+ * stream holds, with their drafts.
  */
 export function projectTrackerChanges(
   repository: ProjectsRepository,
   project: Project,
+  shown: ReadonlySet<string>,
   outside: readonly StreamTask[] = [],
 ): { rows: TrackerChangeRow[]; tasks: StreamTask[] } {
   const persons = new Set(project.persons.map((person) => person.path));
@@ -48,6 +51,7 @@ export function projectTrackerChanges(
     const own: TrackerChangeRow[] = [];
     for (const task of siblings) {
       all.push(task);
+      if (!shown.has(task.path)) continue;
       const changes = trackerChanges(task, sprints, name);
       if (changes.length > 0) own.push({ task, stream, siblings, changes });
     }

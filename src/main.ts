@@ -2060,16 +2060,16 @@ export default class AxoniteProjectsPlugin extends Plugin {
       epicUrl: (key) => this.jiraEpicUrl(key),
       sync: (stream) => void this.syncStreamTasks(false, stream),
       openMenu: (stream, event) => this.openStreamTrackerMenu(stream, event),
-      openChanges: (project) => {
-        const { rows, tasks } = projectTrackerChanges(this.repository, project);
-        new JiraPushModal(this, project, rows, tasks).open();
+      openChanges: (project, title, shown) => {
+        const { rows, tasks } = projectTrackerChanges(this.repository, project, shown);
+        new JiraPushModal(this, project, title, rows, tasks).open();
       },
       discard: (row) => this.discardTrackerChanges(row, null),
     };
   }
 
   /**
-   * Takes back `changes` (`null` — every one) of a task in the project's pool of changes
+   * Takes back `changes` (`null` — every one) of a task in a screen's pool of changes
    * for Jira (`jiraChanges.ts`), in its note or in {@link outsidePlans}, and in `row`
    * itself, so a list going on with it needs no new reading.
    */

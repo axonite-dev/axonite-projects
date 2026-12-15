@@ -229,8 +229,11 @@ export interface TaskTrackerPort {
   sync(stream: string): void;
   /** The epic's menu — or straight the epic picker for a stream with none. */
   openMenu(stream: string, event: MouseEvent): void;
-  /** The project's pool of changes for the tracker: to look through, take back, send. */
-  openChanges(project: Project): void;
+  /**
+   * The changes for the tracker of the tasks at the paths `shown` — to look through, take
+   * back, send; `title` names whose they are.
+   */
+  openChanges(project: Project, title: string, shown: ReadonlySet<string>): void;
   /** Takes back every change of a task in the pool. */
   discard(row: TrackerChangeRow): Promise<void>;
 }
@@ -308,7 +311,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   private tasks: StreamTask[] = [];
   /** The same tasks as their notes hold them — what a write and the burndown go by. */
   private raw: StreamTask[] = [];
-  /** The project's pool of changes for the tracker (`jiraChanges.ts`). */
+  /** The changes for the tracker of these tasks, the filtered out too (`jiraChanges.ts`). */
   private changes: TrackerChangeRow[] = [];
   /**
    * Every task of the stream's `Tasks/` — for a substream's board, its parent's too: a
@@ -592,7 +595,11 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       this.raw,
       this.project.teams.flatMap((team) => team.sprints),
     ).map((task) => (isTrackerTask(task) ? plannedTask(task) : task));
-    this.changes = projectTrackerChanges(this.repository, this.project).rows;
+    this.changes = projectTrackerChanges(
+      this.repository,
+      this.project,
+      new Set(this.raw.map((task) => task.path)),
+    ).rows;
     this.siblings =
       this.home?.stagePath === null
         ? this.tasks
@@ -1253,9 +1260,9 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
-   * «Отправить в Jira», right of the pull's button: the project's changes for Jira,
-   * counted; a click opens them. Always there for a stream with an epic (a substream — its
-   * stream's), else only while the project has changes.
+   * «Отправить в Jira», right of the pull's button: this screen's changes for Jira,
+   * counted (the filter hides none); a click opens them. Always there for a stream with an epic (a substream — its
+   * stream's), else only while there are changes.
    */
   private renderChangesButton(header: HTMLElement): void {
     const project = this.project;
@@ -1271,17 +1278,16 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       button.addClass("has-changes");
       button.createSpan({ text: String(count) });
     }
-    const here = new Set(this.tasks.map((task) => task.path));
-    const own = this.changes
-      .filter((row) => here.has(row.task.path))
-      .reduce((sum, row) => sum + row.changes.length, 0);
     setTooltip(
       button,
       count > 0
-        ? `Отправить в Jira — изменений по всему проекту: ${count}, здесь: ${own}`
+        ? `Отправить в Jira — изменений: ${count}`
         : "Отправить в Jira — изменений пока нет",
     );
-    button.addEventListener("click", () => this.tracker.openChanges(project));
+    button.addEventListener("click", () => {
+      const shown = new Set(this.raw.map((task) => task.path));
+      this.tracker.openChanges(project, this.stream?.title ?? project.name, shown);
+    });
   }
 
   /** The red «*» after the key of a task with changes for Jira, listing them. */
