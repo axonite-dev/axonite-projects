@@ -103,6 +103,7 @@ import {
   StreamTask,
   TaskFlag,
 } from "@/tasks";
+import { sameDescription } from "@/adf";
 import { readDescription, TRACKER_JIRA, TrackerBase, writeDescription } from "@/trackerTasks";
 import type { TrackerChange } from "@/sprintPlan";
 import { isoOfDayIndex, todayDayIndex } from "@/gantt";
@@ -249,6 +250,12 @@ export class ProjectsRepository {
    */
   trackerBase: (tracker: string, id: string) => TrackerBase | undefined = () => undefined;
 
+  /**
+   * The `## Описание` of the task note at `path` — not in the metadata cache, so the plugin
+   * keeps the texts and sets this reader; `undefined` while a note is not read yet.
+   */
+  taskDescription: (path: string) => string | undefined = () => undefined;
+
   /** The configured root folder, or `null` when it is unset/missing. */
   getRootFolder(): TFolder | null {
     const root = this.settings.rootFolder.trim();
@@ -303,6 +310,12 @@ export class ProjectsRepository {
   isTeamPath(file: TFile): boolean {
     const relative = toRootRelative(this.settings.rootFolder.trim(), file.path);
     return relative !== null && classifyEntityPath(relative).kind === "team";
+  }
+
+  /** `true` when `file` sits where a task note does (layout only, not frontmatter). */
+  isTaskPath(file: TFile): boolean {
+    const relative = toRootRelative(this.settings.rootFolder.trim(), file.path);
+    return relative !== null && classifyEntityPath(relative).kind === "task";
   }
 
   /** `true` when `file` sits where a period track note does (layout only, not frontmatter). */
@@ -1736,8 +1749,8 @@ export class ProjectsRepository {
   }
 
   /**
-   * Notes on each tracked task of `tasks` (a whole `Tasks/` folder) where its title and
-   * its links to the other tracked ones differ from the tracker's at the last pull. A
+   * Notes on each tracked task of `tasks` (a whole `Tasks/` folder) where its title, its
+   * description and its links to the other tracked ones differ from the tracker's at the last pull. A
    * link to or from a local task is never the tracker's.
    */
   private fillTrackerDiffs(tasks: readonly StreamTask[]): void {
@@ -1748,6 +1761,14 @@ export class ProjectsRepository {
       const base = this.trackerBase(task.tracker ?? TRACKER_JIRA, task.trackerId);
       if (!base) continue;
       task.trackerTitle = base.title;
+      const description = this.taskDescription(task.path);
+      if (description !== undefined && !sameDescription(description, base.description)) {
+        task.trackerDescriptionChange = {
+          from: base.description,
+          to: description,
+          diverged: base.diverged === true,
+        };
+      }
       const changes: TrackerLinkChange[] = [];
       const note = (other: StreamTask | undefined, added: boolean): void => {
         if (!other?.trackerId) return;
@@ -1978,8 +1999,8 @@ export class ProjectsRepository {
 
   /**
    * Takes back `changes` (`null` — every one) of a tracked task, so its note says what
-   * the tracker does: the `plan_*` drafts are removed, the links put back, the title
-   * restored (moving the note, see {@link renameTask}). `task` is read with its whole
+   * the tracker does: the `plan_*` drafts are removed, the links and the
+   * description put back, the title restored (moving the note, see {@link renameTask}). `task` is read with its whole
    * folder, `siblings`. Returns the task's path afterwards.
    */
   async discardTrackerChanges(
@@ -2002,6 +2023,13 @@ export class ProjectsRepository {
         : changes.flatMap((change) => change.link ?? []);
     if (links.length > 0) {
       await this.setTaskDependencies(task, withoutLinkChanges(task.dependsOnPaths, links));
+    }
+    const description = task.trackerDescriptionChange;
+    if (
+      description &&
+      (changes === null || changes.some((change) => change.field === "description"))
+    ) {
+      await this.setTaskDescription(task.path, description.from);
     }
     const title = task.trackerTitle;
     const renamed = changes === null || changes.some((change) => change.field === "title");

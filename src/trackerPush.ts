@@ -12,7 +12,7 @@ import {
 import { mapTrackerStatus, projectKeyOf } from "@/trackerTasks";
 
 /**
- * Sending the changes of tracked tasks (the title, the links, the `plan_*` drafts) to the tracker — pure
+ * Sending the changes of tracked tasks (the title, the description, the links, the `plan_*` drafts) to the tracker — pure
  * logic: what each change of {@link trackerChanges} writes into the issue
  * ({@link TrackerIssueUpdate}), or why it cannot be sent (a sprint the tracker does not
  * know, a person with no tracker account). The screen confirms, the plugin sends, and
@@ -80,6 +80,11 @@ export function planTrackerPush(
       case "title":
         update.title = task.title.trim();
         break;
+      case "description": {
+        const edited = task.trackerDescriptionChange;
+        if (edited) update.description = { text: edited.to, known: edited.from };
+        break;
+      }
       case "link": {
         const link = change.link;
         if (!link?.key) problem = "у задачи, которую она ждёт, нет ключа Jira";

@@ -190,6 +190,11 @@ export interface StreamTask {
    */
   trackerLinkChanges?: TrackerLinkChange[];
   /**
+   * A tracked task's description where the note's differs from the tracker's at the last
+   * pull — a change to send. Filled by the repository.
+   */
+  trackerDescriptionChange?: TrackerDescriptionChange;
+  /**
    * `group`: the name of the visual group the task is in — local, never pulled over nor
    * pushed. The boards keep a group's tasks together and draw a cloud behind them (see
    * {@link gatherGroups}, `taskGroups.ts`).
@@ -206,6 +211,16 @@ export interface StreamTask {
    * own stream counts, else `null`. Filled by the repository.
    */
   substreamPath: string | null;
+}
+
+/** A description the note and the tracker disagree on, both as Markdown. */
+export interface TrackerDescriptionChange {
+  /** The tracker's. */
+  from: string;
+  /** The note's. */
+  to: string;
+  /** The tracker's was changed too since the note's was edited — sending replaces it. */
+  diverged: boolean;
 }
 
 /** A link the note and the tracker disagree on: `depends_on` holds it, or no longer does. */

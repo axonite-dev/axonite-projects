@@ -1,3 +1,4 @@
+import { canonicalMarkdown, commonPairs } from "@/adf";
 import type { Stream } from "@/model";
 import type { TrackerSprintTask } from "@/integrations";
 import { personPoints, type PersonCapacity, type PointsSource } from "@/capacity";
@@ -15,6 +16,7 @@ import {
   inStreamScope,
   isTrackerTask,
   shortTitle,
+  TrackerDescriptionChange,
   TrackerLinkChange,
   withoutLinkChanges,
   PLAN_NONE,
@@ -504,7 +506,14 @@ export function planStatusFor(task: StreamTask, status: TaskStatus): TaskStatus 
 }
 
 /** A field the tracker is to change. */
-export type TrackerChangeField = "title" | "link" | "sprint" | "estimate" | "assignee" | "status";
+export type TrackerChangeField =
+  | "title"
+  | "description"
+  | "link"
+  | "sprint"
+  | "estimate"
+  | "assignee"
+  | "status";
 
 /** A change to make in the tracker: a field from what it holds to what the plan says. */
 export interface TrackerChange {
@@ -514,6 +523,8 @@ export interface TrackerChange {
   to: string;
   /** The link a `link` change is about — a task has one change per link. */
   link?: TrackerLinkChange;
+  /** The lines a `description` change takes out («− …») and puts in («+ …»). */
+  lines?: string[];
 }
 
 /** A change's id within its task, as `TasksProvider.updateIssue` answers: the field, `link:<key>` for a link. */
@@ -529,6 +540,7 @@ export function trackerChangeText(change: TrackerChange): string {
 
 export const TRACKER_CHANGE_LABELS: Record<TrackerChangeField, string> = {
   title: "Название",
+  description: "Описание",
   link: "Связь",
   sprint: "Спринт",
   estimate: "Оценка",
@@ -539,9 +551,35 @@ export const TRACKER_CHANGE_LABELS: Record<TrackerChangeField, string> = {
 const estimateText = (value: number | null | undefined): string =>
   value === null || value === undefined ? "без оценки" : `${formatEstimate(value)} SP`;
 
+/** A description's change: how many lines go and come, and which. */
+function descriptionChange({ from, to, diverged }: TrackerDescriptionChange): TrackerChange {
+  const split = (text: string): string[] =>
+    canonicalMarkdown(text)
+      .split("\n")
+      .filter((line) => line.trim().length > 0);
+  const before = split(from);
+  const after = split(to);
+  const pairs = commonPairs(before, after);
+  const kept = new Set(pairs.map(([i]) => i));
+  const held = new Set(pairs.map(([, j]) => j));
+  const gone = before.filter((_, i) => !kept.has(i));
+  const come = after.filter((_, j) => !held.has(j));
+  const counts = [
+    ...(come.length > 0 ? [`+${come.length}`] : []),
+    ...(gone.length > 0 ? [`−${gone.length}`] : []),
+  ].join(" ");
+  const text = after.length === 0 ? "убрать" : `${counts || "переставлено"} стр.`;
+  return {
+    field: "description",
+    from: "",
+    to: diverged ? `${text} — в Jira его тоже изменили, отправка заменит их правку` : text,
+    lines: [...gone.map((line) => `− ${line}`), ...come.map((line) => `+ ${line}`)],
+  };
+}
+
 /**
  * What is to change in the tracker for the tracked task `task` (read as the note
- * holds it, not {@link plannedTask}): its title and links edited here since the last
+ * holds it, not {@link plannedTask}): its title, description and links edited here since the last
  * pull, and each `plan_*` field differing from the tracker's value. `[]` for a local task — it is not in the tracker. `personName` names a person
  * by their note's path.
  */
@@ -554,6 +592,9 @@ export function trackerChanges(
   const out: TrackerChange[] = [];
   if (task.trackerTitle !== undefined && task.trackerTitle !== task.title) {
     out.push({ field: "title", from: task.trackerTitle, to: task.title });
+  }
+  if (task.trackerDescriptionChange) {
+    out.push(descriptionChange(task.trackerDescriptionChange));
   }
   for (const link of task.trackerLinkChanges ?? []) {
     const waits = `ждёт ${link.key ? `${link.key} ` : ""}«${shortTitle(link.title)}»`;
@@ -613,6 +654,7 @@ export function forgetTrackerChanges(
   const has = (field: TrackerChangeField): boolean =>
     changes === null || changes.some((change) => change.field === field);
   if (has("title") && task.trackerTitle !== undefined) task.title = task.trackerTitle;
+  if (has("description")) task.trackerDescriptionChange = undefined;
   if (has("sprint")) {
     task.planSprint = undefined;
     task.planSprintPath = null;

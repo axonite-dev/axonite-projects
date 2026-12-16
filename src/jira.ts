@@ -1,4 +1,4 @@
-import { htmlToMarkdown } from "obsidian";
+import { adfToMarkdown, mergeAdf, sameDescription } from "@/adf";
 import {
   asArray,
   asObject,
@@ -620,7 +620,6 @@ function issueOf(raw: unknown, base: string, pointFields: readonly string[]): Tr
     const other = asText(asObject(link?.inwardIssue)?.id);
     if (other && !blockedBy.includes(other)) blockedBy.push(other);
   }
-  const html = asText(asObject(item?.renderedFields)?.description);
   return {
     id,
     key,
@@ -630,7 +629,7 @@ function issueOf(raw: unknown, base: string, pointFields: readonly string[]): Tr
     status,
     assignee: userOf(fields?.assignee) ?? undefined,
     estimate,
-    description: html ? htmlToMarkdown(html).trim() : "",
+    description: fields && "description" in fields ? adfToMarkdown(fields.description) : undefined,
     blockedBy,
   };
 }
@@ -905,7 +904,7 @@ export const jiraTasks: TasksProvider = {
   /**
    * The epic's child issues (`GET /rest/api/3/search/jql`, `parent = <key>`, every page)
    * with their status, assignee, story points, «blocks» links, the description
-   * rendered to HTML, read back as Markdown, and the work window read from the
+   * (ADF, read as Markdown — `adf.ts`), and the work window read from the
    * status history (`expand=changelog`; the histories it cuts short through the bulk
    * changelog). The issues' own requests run `ISSUE_CONCURRENCY` at once; the pull
    * requests of an issue whose summary stamp equals `knownPullRequests`' are not read.
@@ -922,6 +921,7 @@ export const jiraTasks: TasksProvider = {
     const [known, categories] = await Promise.all([siteFields(auth), statusCategories(auth)]);
     const fields = [
       "summary",
+      "description",
       "status",
       "assignee",
       "issuelinks",
@@ -942,7 +942,7 @@ export const jiraTasks: TasksProvider = {
     for (let page = 0; page < 50; page++) {
       const url =
         `${base}/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}` +
-        `&fields=${encodeURIComponent(fields)}&expand=${encodeURIComponent("renderedFields,changelog")}&maxResults=${ISSUE_PAGE}` +
+        `&fields=${encodeURIComponent(fields)}&expand=${encodeURIComponent("changelog")}&maxResults=${ISSUE_PAGE}` +
         (token ? `&nextPageToken=${encodeURIComponent(token)}` : "");
       const body = asObject(await getJson("Jira", url, headers(auth)));
       raws.push(...asArray(body?.issues));
@@ -1005,7 +1005,8 @@ export const jiraTasks: TasksProvider = {
 
   /**
    * Each field of `update` written on its own, the edits before the status (a done
-   * issue may refuse edits): the title — `summary`; each link — a «Blocks» one made
+   * issue may refuse edits): the title — `summary`; the description — merged into the
+   * document Jira holds (`mergeAdf`), so the blocks not changed stay as they are; each link — a «Blocks» one made
    * (`POST /rest/api/3/issueLink`) unless the issue has it, or deleted
    * (`DELETE …/issueLink/{id}`) when it does; the sprint — `POST /rest/agile/1.0/sprint/{id}/issue`, or
    * `…/backlog/issue` out of every sprint; the story points — the first of the site's
@@ -1033,6 +1034,24 @@ export const jiraTasks: TasksProvider = {
       const summary = update.title;
       await attempt("title", async () => {
         await putJson("Jira", issueUrl, xsrfFree(auth), { fields: { summary } });
+      });
+    }
+    if (update.description !== undefined) {
+      const { text, known } = update.description;
+      await attempt("description", async () => {
+        const raw = asObject(
+          await getJson("Jira", `${issueUrl}?fields=description`, headers(auth)),
+        );
+        const held = asObject(raw?.fields)?.description;
+        const now = adfToMarkdown(held);
+        if (sameDescription(now, text)) return;
+        if (!sameDescription(now, known)) {
+          throw new Error(
+            "Jira: описание там изменилось после последнего обновления — сверьте и отправьте ещё раз",
+          );
+        }
+        const description = mergeAdf(held, text);
+        await putJson("Jira", issueUrl, xsrfFree(auth), { fields: { description } });
       });
     }
     if (update.links && update.links.length > 0) {

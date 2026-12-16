@@ -1,3 +1,4 @@
+import { sameDescription } from "@/adf";
 import type { TrackerIssue, TrackerStatus, TrackerStatusCategory } from "@/integrations";
 import { StreamTask, TASK_STATUSES, TaskStatus } from "@/tasks";
 
@@ -14,8 +15,9 @@ import { StreamTask, TASK_STATUSES, TaskStatus } from "@/tasks";
  * compared with the **base** — the tracker's value at the last sync. A title or a
  * description is taken only while the note still holds the base; one edited locally
  * stays. Links are merged one by one: the tracker's, plus the ones made here, less the
- * ones dropped here. What the note's title and links then differ from the base in is an
- * outgoing change (`trackerChanges` in `sprintPlan.ts`).
+ * ones dropped here. What the note's title, description and links then differ from the
+ * base in is an outgoing change (`trackerChanges` in `sprintPlan.ts`). A description
+ * changed on both sides stays the note's, marked in the base ({@link TrackerBase.diverged}).
  */
 
 /** The tracker this module knows — the only one for now. */
@@ -65,8 +67,10 @@ export function projectKeyOf(issueKey: string): string | null {
 export interface TrackerBase {
   title: string;
   estimate: number | null;
-  /** The description, {@link normalizeDescription}d. */
+  /** The description as Markdown, the way the note holds it (see `adf.ts`). */
   description: string;
+  /** The description was changed in the tracker too while the note's was edited. */
+  diverged?: boolean;
   /** Tracker ids of the issues it waits for, sorted. */
   dependsOn: string[];
 }
@@ -87,39 +91,15 @@ export function sanitizeTrackerBases(raw: unknown): Record<string, TrackerBase> 
     const dependsOn = Array.isArray(item.dependsOn)
       ? item.dependsOn.filter((id): id is string => typeof id === "string")
       : [];
-    out[key] = { title: item.title, estimate, description: item.description, dependsOn };
+    out[key] = {
+      title: item.title,
+      estimate,
+      description: item.description,
+      dependsOn,
+      ...(item.diverged === true ? { diverged: true } : {}),
+    };
   }
   return out;
-}
-
-/**
- * A description as compared: Markdown escapes dropped, whitespace collapsed, so the
- * round trip through the tracker's format reads as no change.
- */
-export function normalizeDescription(text: string): string {
-  return text
-    .replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, "$1")
-    .replace(/\u00a0/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-/**
- * The tracker's description as the note keeps it: its headings pushed two levels down
- * (an `h1` becomes `###`), so none of them ends the note's `## Описание` section.
- */
-export function demoteHeadings(markdown: string): string {
-  let fenced = false;
-  return markdown
-    .split("\n")
-    .map((line) => {
-      if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
-      if (fenced) return line;
-      const match = /^(#{1,6})(\s)/.exec(line);
-      if (!match) return line;
-      return "#".repeat(Math.min(6, match[1].length + 2)) + line.slice(match[1].length);
-    })
-    .join("\n");
 }
 
 /** The heading of a task note's description section. */
@@ -127,10 +107,14 @@ export const DESCRIPTION_HEADING = "## Описание";
 
 /** The index of the first `#`/`##` heading of `lines` outside a code fence; `-1` without one. */
 function sectionEnd(lines: readonly string[]): number {
-  let fenced = false;
+  let fence: string | null = null;
   for (let i = 0; i < lines.length; i++) {
-    if (/^\s*(```|~~~)/.test(lines[i])) fenced = !fenced;
-    else if (!fenced && /^#{1,2}\s/.test(lines[i])) return i;
+    const mark = /^\s*(`{3,}|~{3,})(.*)$/.exec(lines[i]);
+    if (fence !== null) {
+      // Closed by the same sign, at least as long, with nothing after it.
+      if (mark && mark[1].startsWith(fence) && mark[2].trim().length === 0) fence = null;
+    } else if (mark) fence = mark[1];
+    else if (/^#{1,2}\s/.test(lines[i])) return i;
   }
   return -1;
 }
@@ -190,7 +174,7 @@ export interface TaskPullPlan {
   estimate?: number | null;
   /** A locally edited estimate, kept as the plan's draft (`plan_estimate`); `null` — none. */
   planEstimate?: number | null;
-  /** The description section to write (headings demoted). */
+  /** The description section to write. */
   description?: string;
   /** Tracker ids the task is to wait for (its links to local tasks are kept). */
   dependsOn?: string[];
@@ -221,10 +205,10 @@ export function planTaskPull(
   const remote: TrackerBase = {
     title: issue.title,
     estimate: issue.estimate ?? null,
-    description: normalizeDescription(demoteHeadings(issue.description)),
+    // Not read — nothing is known to have changed.
+    description: issue.description ?? base?.description ?? local?.description ?? "",
     dependsOn: issue.blockedBy.filter((id) => inEpic.has(id) && id !== issue.id).sort(),
   };
-  const description = demoteHeadings(issue.description);
   if (!local) {
     return {
       issue,
@@ -233,7 +217,7 @@ export function planTaskPull(
       mapped,
       title: remote.title,
       estimate: remote.estimate,
-      description,
+      description: remote.description,
       dependsOn: remote.dependsOn,
       base: remote,
     };
@@ -241,7 +225,7 @@ export function planTaskPull(
   const now: TrackerBase = {
     title: local.task.title,
     estimate: local.task.estimate ?? null,
-    description: normalizeDescription(local.description),
+    description: local.description,
     dependsOn: [...local.dependsOn].sort(),
   };
   // A field is taken while the note holds the base's value (no base: the tracker is
@@ -252,7 +236,12 @@ export function planTaskPull(
   };
   const eq = <T>(a: T, b: T): boolean => a === b;
   const takeTitle = take<string>("title", eq);
-  const takeDescription = take<string>("description", eq);
+  const takeDescription = take<string>("description", sameDescription);
+  const descriptionStays =
+    !takeDescription && !sameDescription(now.description, remote.description);
+  const diverged =
+    descriptionStays &&
+    (base?.diverged === true || !sameDescription(remote.description, base?.description ?? ""));
   const draftEstimate =
     !take<number | null>("estimate", eq) &&
     now.estimate !== remote.estimate &&
@@ -273,17 +262,12 @@ export function planTaskPull(
     estimate: now.estimate !== remote.estimate ? remote.estimate : undefined,
     planEstimate: draftEstimate ? now.estimate : undefined,
     description:
-      takeDescription && now.description !== remote.description ? description : undefined,
+      takeDescription && !sameDescription(now.description, remote.description)
+        ? remote.description
+        : undefined,
     dependsOn: sameIds(now.dependsOn, dependsOn) ? undefined : dependsOn,
-    // The base is what the tracker holds now, so a local edit shows as a change from it;
-    // only a description edited locally keeps its own (it is not sent yet).
-    base: {
-      ...remote,
-      description:
-        takeDescription || now.description === remote.description
-          ? remote.description
-          : (base as TrackerBase).description,
-    },
+    // The base is what the tracker holds now, so a local edit shows as a change from it.
+    base: { ...remote, ...(diverged ? { diverged } : {}) },
   };
 }
 

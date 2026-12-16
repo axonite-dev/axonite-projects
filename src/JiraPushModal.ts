@@ -152,7 +152,7 @@ export class JiraPushModal extends Modal {
     if (this.items.length === 0 && !this.failure) {
       contentEl.createDiv({
         cls: "axonite-projects-plan-muted",
-        text: "Изменений нет. Связи, название, исполнитель, оценка и статус задач из Jira, изменённые здесь, соберутся здесь — до отправки каждое можно отменить.",
+        text: "Изменений нет. Связи, название, описание, исполнитель, оценка и статус задач из Jira, изменённые здесь, соберутся здесь — до отправки каждое можно отменить.",
       });
     }
     const list = contentEl.createDiv({ cls: "axonite-projects-push-list" });
@@ -173,7 +173,7 @@ export class JiraPushModal extends Modal {
         const mark = line.createSpan({ cls: "axonite-projects-push-mark" });
         const state = this.states.get(lineKey(path, trackerChangeKey(change)));
         renderTrackerChange(line, change);
-        setTooltip(line, trackerChangeText(change), { delay: 600 });
+        setTooltip(line, changeTooltip(change), { delay: 600 });
         if (this.phase === "ready") {
           renderRevert(
             line,
@@ -300,6 +300,25 @@ export class JiraPushModal extends Modal {
       this.onSent?.();
     }
   }
+}
+
+/** How many lines of a description's change the tooltip names, and how long each. */
+const TOOLTIP_LINES = 12;
+const TOOLTIP_LINE_LENGTH = 90;
+
+/** The change in words; a description's with the lines that go and come. */
+function changeTooltip(change: TrackerChange): string {
+  const lines = change.lines ?? [];
+  const more = lines.length - TOOLTIP_LINES;
+  return [
+    trackerChangeText(change),
+    ...lines
+      .slice(0, TOOLTIP_LINES)
+      .map((line) =>
+        line.length > TOOLTIP_LINE_LENGTH ? `${line.slice(0, TOOLTIP_LINE_LENGTH)}…` : line,
+      ),
+    ...(more > 0 ? [`… ещё ${more}`] : []),
+  ].join("\n");
 }
 
 const lineKey = (path: string, change: string): string => `${path}\n${change}`;

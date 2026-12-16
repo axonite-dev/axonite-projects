@@ -118,6 +118,7 @@ import {
   PersonMatchReport,
   planTaskPull,
   projectKeyOf,
+  readDescription,
   sameName,
   sanitizeTrackerBases,
   splitDisplayName,
@@ -403,6 +404,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
   private taskFilter: TaskFilter = cloneTaskFilter(DEFAULT_TASK_FILTER);
   /** The shared fields of the linked tasks at their last pull (see `trackerTasks.ts`). */
   private trackerBases: Record<string, TrackerBase> = {};
+  /** The task notes' `## Описание` by path, kept in step with the vault ({@link watchTaskDescriptions}). */
+  private readonly taskDescriptions = new Map<string, string>();
   /** The sprint plan's drafts of the issues no stream holds (see `OutsidePlan`). */
   private outsidePlans: Record<string, OutsidePlan> = {};
   /** The pull requests' stamps of the linked tasks at their last read (see `PersistedData`). */
@@ -438,6 +441,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
 
     this.repository = new ProjectsRepository(this.app, this.settings);
     this.repository.trackerBase = (tracker, id) => this.trackerBases[baseKey(tracker, id)];
+    this.repository.taskDescription = (path) => this.taskDescriptions.get(path);
+    this.watchTaskDescriptions();
     this.statusWatcher = new StreamStatusWatcher(
       this.app,
       this.settings,
@@ -2010,6 +2015,53 @@ export default class AxoniteProjectsPlugin extends Plugin {
       }
     });
     return this.hibobQueue;
+  }
+
+  /**
+   * Keeps {@link taskDescriptions}: every task note read at start-up, then each as it
+   * changes. Registered before the screens' own listeners, so their redraw sees the new text.
+   */
+  private watchTaskDescriptions(): void {
+    this.registerEvent(
+      this.app.metadataCache.on("changed", (file, data) => {
+        if (this.repository.isTaskPath(file)) {
+          this.taskDescriptions.set(file.path, readDescription(data));
+        }
+      }),
+    );
+    this.registerEvent(
+      this.app.vault.on("delete", (file) => {
+        this.taskDescriptions.delete(file.path);
+      }),
+    );
+    // A moved folder's notes each get their own event.
+    this.registerEvent(
+      this.app.vault.on("rename", (file, oldPath) => {
+        const text = this.taskDescriptions.get(oldPath);
+        if (text === undefined) return;
+        this.taskDescriptions.delete(oldPath);
+        this.taskDescriptions.set(file.path, text);
+      }),
+    );
+    this.app.workspace.onLayoutReady(async () => {
+      const files = this.app.vault
+        .getMarkdownFiles()
+        .filter((file) => this.repository.isTaskPath(file));
+      await Promise.all(
+        files.map(async (file) => {
+          try {
+            const content = await this.app.vault.cachedRead(file);
+            // A change that came meanwhile has the later text.
+            if (!this.taskDescriptions.has(file.path)) {
+              this.taskDescriptions.set(file.path, readDescription(content));
+            }
+          } catch (error) {
+            console.warn(`Axonite Projects: описание ${file.path} не прочитано`, error);
+          }
+        }),
+      );
+      this.refreshViews();
+    });
   }
 
   // --- Tasks from Jira (Задача 19) -----------------------------------------------------

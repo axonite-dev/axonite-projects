@@ -222,8 +222,11 @@ export interface TrackerIssue {
   assignee?: TrackerUser;
   /** Story points, when the tracker has them. */
   estimate?: number;
-  /** The description as Markdown; empty when there is none. */
-  description: string;
+  /**
+   * The description as Markdown, the way a note's section holds it (see `adf.ts`); `""`
+   * when there is none, absent when it was not read.
+   */
+  description?: string;
   /** Ids of the issues this one is blocked by (Jira's «blocks» links). */
   blockedBy: string[];
   /** When the issue was created in the tracker (epoch ms). */
@@ -301,6 +304,11 @@ export interface TrackerSprintTask {
 export interface TrackerIssueUpdate {
   key: string;
   title?: string;
+  /**
+   * The description, as the note's Markdown; `known` is the tracker's the change was made
+   * from — refused when the tracker's is another by now.
+   */
+  description?: { text: string; known: string };
   /** The issues it is to wait for (`added`), or no longer (id and key of each). */
   links?: { id: string; key: string; added: boolean }[];
   /** The tracker's sprint id; `null` — out of every sprint (the backlog). */
