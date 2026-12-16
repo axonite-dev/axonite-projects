@@ -127,7 +127,7 @@ import {
 } from "@/trackerTasks";
 import { EpicPickerModal } from "@/EpicPickerModal";
 import { JiraPushModal } from "@/JiraPushModal";
-import { projectTrackerChanges, TrackerChangeRow } from "@/jiraChanges";
+import { isCreation, jiraEpicOf, projectTrackerChanges, TrackerChangeRow } from "@/jiraChanges";
 import { IntegrationModal } from "@/IntegrationModal";
 import { openProjectsMenuPopup } from "@/ProjectsMenuPopup";
 import { cloneStreamsViewState, LogPeriod, StreamsViewState } from "@/streamsView";
@@ -161,6 +161,7 @@ import {
   INTEGRATION_IDS,
   INTEGRATIONS,
   TasksProvider,
+  TrackerCreatedIssue,
   TrackerIssue,
 } from "@/integrations";
 import { CreateDutyModal } from "@/CreateDutyModal";
@@ -315,6 +316,9 @@ const TRACKER_TASKS_SYNC_MINUTES = 15;
 
 /** How many epics a pull of the streams' tasks reads from Jira at once. */
 const STREAM_PULL_CONCURRENCY = 3;
+
+/** The longest wait for the cache to know the notes of the tasks just created in Jira, ms. */
+const TASK_INDEX_TIMEOUT = 5000;
 
 export default class AxoniteProjectsPlugin extends Plugin {
   settings: AxoniteProjectsSettings = { ...DEFAULT_SETTINGS };
@@ -2122,7 +2126,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
 
   /**
    * Takes back `changes` (`null` — every one) of a task in a screen's pool of changes
-   * for Jira (`jiraChanges.ts`), in its note or in {@link outsidePlans}, and in `row`
+   * for Jira (`jiraChanges.ts`) — a new task's creation by marking it `local_only` —, in its note or in {@link outsidePlans}, and in `row`
    * itself, so a list going on with it needs no new reading.
    */
   async discardTrackerChanges(
@@ -2130,6 +2134,14 @@ export default class AxoniteProjectsPlugin extends Plugin {
     changes: readonly TrackerChange[] | null,
   ): Promise<void> {
     const { task, siblings } = row;
+    if (isCreation(row.changes)) {
+      // Nothing of it is in the tracker: the task itself stays, only kept local.
+      if (changes?.length === 0) return;
+      await this.repository.setTaskLocalOnly(task.path, true);
+      task.localOnly = true;
+      row.changes = [];
+      return;
+    }
     if (isOutsidePath(task.path)) {
       await this.clearOutsidePlan(
         task.path,
@@ -2149,6 +2161,76 @@ export default class AxoniteProjectsPlugin extends Plugin {
     }
     forgetTrackerChanges(task, changes);
     row.changes = row.changes.filter((change) => changes !== null && !changes.includes(change));
+  }
+
+  /**
+   * Creates the local tasks of `rows` (those to be created, see `trackerCreation`) in their
+   * streams' epics, one after another in the order given, so the keys follow it. Each note
+   * becomes the issue's at once (`linkTaskToTracker`), so nothing later can make it twice;
+   * its other fields are left as drafts to send. Runs in the pulls' queue — a pull
+   * between the two would make a second note — and ends once the notes are indexed.
+   * `onResult` is told each task's issue, or why it was not created.
+   */
+  createTrackerTasks(
+    rows: readonly TrackerChangeRow[],
+    onResult: (path: string, result: TrackerCreatedIssue | Error) => void,
+  ): Promise<void> {
+    const run = this.trackerTasksQueue.then(async () => {
+      const auth = this.integrationAuth("jira");
+      const provider = INTEGRATIONS.jira.tasks;
+      const created = new Map<string, string>();
+      for (const { task, stream } of rows) {
+        try {
+          if (!auth || !provider) throw new Error(this.integrationMissing("jira"));
+          const epic = stream ? jiraEpicOf(stream) : null;
+          if (epic === null) throw new Error("у стрима нет эпика Jira");
+          const file = this.app.vault.getAbstractFileByPath(task.path);
+          if (!(file instanceof TFile)) throw new Error("заметка задачи не найдена");
+          const known: unknown =
+            this.app.metadataCache.getFileCache(file)?.frontmatter?.tracker_key;
+          if (known) throw new Error(`задача уже создана: ${String(known)}`);
+          const description = await this.repository.readTaskDescription(task.path);
+          const title = task.title.trim();
+          const issue = await provider.createIssue(auth, { container: epic, title, description });
+          this.trackerBases[baseKey(TRACKER_JIRA, issue.id)] = {
+            title,
+            description,
+            estimate: null,
+            dependsOn: [],
+          };
+          try {
+            await this.repository.linkTaskToTracker(task.path, TRACKER_JIRA, issue);
+          } catch (error) {
+            console.error(`Axonite Projects: заметка ${task.path} не привязана`, error);
+            throw new Error(`создана ${issue.key}, но записать её в заметку не удалось`);
+          }
+          created.set(task.path, issue.id);
+          onResult(task.path, issue);
+        } catch (error) {
+          onResult(task.path, error instanceof Error ? error : new Error(String(error)));
+        }
+      }
+      if (created.size === 0) return;
+      await this.savePersisted();
+      await this.taskIdsIndexed(created);
+    });
+    this.trackerTasksQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  /** Waits (at most `TASK_INDEX_TIMEOUT`) until the cache knows the notes `ids` by their `tracker_id`. */
+  private async taskIdsIndexed(ids: ReadonlyMap<string, string>): Promise<void> {
+    const deadline = Date.now() + TASK_INDEX_TIMEOUT;
+    const behind = (): boolean =>
+      [...ids].some(([path, id]) => {
+        const file = this.app.vault.getAbstractFileByPath(path);
+        if (!(file instanceof TFile)) return false;
+        const known: unknown = this.app.metadataCache.getFileCache(file)?.frontmatter?.tracker_id;
+        return String(known) !== id;
+      });
+    while (behind() && Date.now() < deadline) {
+      await new Promise((resolve) => window.setTimeout(resolve, 50));
+    }
   }
 
   /** The epic's page in Jira, or `null` while Jira's address is not set. */

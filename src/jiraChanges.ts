@@ -5,22 +5,26 @@ import {
   TRACKER_CHANGE_LABELS,
   TrackerChange,
   trackerChanges,
+  trackerChangeText,
+  trackerCreation,
   planAssigneeFor,
   planEstimateFor,
   planStatusFor,
 } from "@/sprintPlan";
 import { compareTrackerKeys, isTrackerTask, StreamTask, TaskStatus } from "@/tasks";
+import { TRACKER_JIRA } from "@/trackerTasks";
 
 /**
- * The **changes to make in Jira** — a pool per screen: the tracked tasks of the
- * screen's streams whose title, links or `plan_*` drafts differ from the tracker (see
+ * The **changes to make in Jira** — a pool per screen: the new tasks of the screen's
+ * streams with an epic, to be created in it (`trackerCreation`), and the tracked ones
+ * whose title, links or `plan_*` drafts differ from the tracker (see
  * `trackerChanges`), whichever screen made them — a stream's or a substream's own on its
  * tasks screen, the shown streams' on the sprint plan (`projectTrackerChanges`' `shown`). The sprint plan lists them in its side
  * block, the tasks screen counts them on a button; both open `JiraPushModal`, where each
  * change can be taken back on its own and the rest sent.
  */
 
-/** A tracked task with what is to change in the tracker. */
+/** A task with what is to change in the tracker — a local one with its creation there. */
 export interface TrackerChangeRow {
   task: StreamTask;
   /** `null` — an issue no stream holds («Вне стримов»). */
@@ -32,7 +36,7 @@ export interface TrackerChangeRow {
 
 /**
  * The pool of the tasks at the paths `shown`: its rows — by stream (deadline first), then
- * by key — and every task of the project, read for it. `outside` are the issues no
+ * by key, the new tasks last — and every task of the project, read for it. `outside` are the issues no
  * stream holds, with their drafts.
  */
 export function projectTrackerChanges(
@@ -49,13 +53,31 @@ export function projectTrackerChanges(
   const all: StreamTask[] = [];
   const add = (stream: Stream | null, siblings: readonly StreamTask[]): void => {
     const own: TrackerChangeRow[] = [];
+    const epic = stream ? jiraEpicOf(stream) : null;
     for (const task of siblings) {
       all.push(task);
       if (!shown.has(task.path)) continue;
-      const changes = trackerChanges(task, sprints, name);
+      const creation =
+        epic === null
+          ? null
+          : trackerCreation(
+              task,
+              epic,
+              siblings,
+              sprints,
+              name,
+              repository.taskDescription(task.path) ?? "",
+            );
+      const changes = creation ? [creation] : trackerChanges(task, sprints, name);
       if (changes.length > 0) own.push({ task, stream, siblings, changes });
     }
-    own.sort((a, b) => compareTrackerKeys(a.task.trackerKey ?? "", b.task.trackerKey ?? ""));
+    own.sort((a, b) =>
+      a.task.trackerKey && b.task.trackerKey
+        ? compareTrackerKeys(a.task.trackerKey, b.task.trackerKey)
+        : Number(!a.task.trackerKey) - Number(!b.task.trackerKey) ||
+          a.task.created.localeCompare(b.task.created) ||
+          a.task.title.localeCompare(b.task.title),
+    );
     rows.push(...own);
   };
   const streams = project.streams
@@ -66,6 +88,30 @@ export function projectTrackerChanges(
   for (const stream of streams) add(stream, repository.listStreamTasks(stream.path, persons));
   add(null, outside);
   return { rows, tasks: all };
+}
+
+/** The stream's Jira epic — where its new tasks are created; `null` without one. */
+export function jiraEpicOf(stream: Stream): string | null {
+  return (stream.tracker ?? TRACKER_JIRA) === TRACKER_JIRA ? (stream.trackerParent ?? null) : null;
+}
+
+/** Whether the changes are the creation of a task not in the tracker yet. */
+export function isCreation(changes: readonly TrackerChange[]): boolean {
+  return changes.some((change) => change.field === "create");
+}
+
+/** The tooltip of a card's red «*»: what is to change in Jira. */
+export function changesTooltip(changes: readonly TrackerChange[]): string {
+  return isCreation(changes)
+    ? "Новая: в Jira её ещё нет — создастся по «Отправить в Jira»"
+    : ["Изменить в Jira:", ...changes.map(trackerChangeText)].join("\n");
+}
+
+/** What the «↶» of one change does, in words. */
+export function revertTooltip(change: TrackerChange): string {
+  return change.field === "create"
+    ? "Не отправлять в Jira — оставить задачу локальной"
+    : "Отменить это изменение — вернуть как в Jira";
 }
 
 /** Draws the change's text into `line`: the field, what the tracker holds, what it is to hold. */

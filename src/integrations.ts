@@ -271,6 +271,11 @@ export interface TasksProvider {
   /** The container's page in the tracker. */
   containerUrl(auth: IntegrationAuth, key: string): string;
   /**
+   * Creates an issue of the type «Task» in the container — only its title and description;
+   * the rest is written by {@link updateIssue} afterwards, each field on its own.
+   */
+  createIssue(auth: IntegrationAuth, issue: TrackerNewIssue): Promise<TrackerCreatedIssue>;
+  /**
    * Writes `update` into the issue: each field on its own, so one refused leaves the
    * others written. Per change given — a field's name, `link:<key>` for a link —:
    * `null` — written (or already so), else the reason it was not.
@@ -298,6 +303,22 @@ export interface TrackerSprintTask {
   estimate?: number;
   /** The issue's parent — its epic; absent when it has none. */
   epic?: { key: string; title: string; url: string };
+}
+
+/** An issue to create in a tracker. */
+export interface TrackerNewIssue {
+  /** The key of the container (epic) it goes into. */
+  container: string;
+  title: string;
+  /** As the note's Markdown; `""` — none. */
+  description: string;
+}
+
+/** An issue just created: what its note is to know it by. */
+export interface TrackerCreatedIssue {
+  id: string;
+  key: string;
+  url: string;
 }
 
 /** What to write into a tracker's issue; an absent field is left as it is. */

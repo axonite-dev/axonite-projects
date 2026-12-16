@@ -2110,6 +2110,37 @@ export class ProjectsRepository {
     }
   }
 
+  /**
+   * Makes the local task at `path` the tracker's `issue`, just created from it with the
+   * title and the description alone: the `tracker_*` fields are written, and its
+   * estimate, assignee and status move to the drafts (`plan_*`) still to be sent — see
+   * `createdTask` in `sprintPlan.ts`.
+   *
+   * @throws {EntityCreateError} when the note is gone.
+   */
+  async linkTaskToTracker(
+    path: string,
+    tracker: string,
+    issue: { id: string; key: string; url: string },
+  ): Promise<void> {
+    if (!(this.app.vault.getAbstractFileByPath(path) instanceof TFile)) {
+      throw new EntityCreateError(`Заметка задачи ${path} не найдена.`);
+    }
+    await this.updateTask(path, (fm) => {
+      const task = parseTaskFrontmatter(fm, path, "");
+      fm.tracker = tracker;
+      fm.tracker_id = issue.id;
+      fm.tracker_key = issue.key;
+      fm.tracker_url = issue.url;
+      if (task?.estimate !== undefined) fm.plan_estimate = task.estimate;
+      if (task?.assignee !== undefined) fm.plan_assignee = fm.assignee;
+      if (task && task.status !== "todo") fm.plan_status = task.status;
+      delete fm.estimate;
+      delete fm.assignee;
+      fm.status = "todo";
+    });
+  }
+
   /** Writes the frontmatter fields of `set` into the task note at `path` and removes those of `remove`. */
   async patchTask(
     path: string,

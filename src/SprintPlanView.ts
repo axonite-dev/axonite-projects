@@ -75,7 +75,10 @@ import { mapTrackerStatus } from "@/trackerTasks";
 import { trackerSprintIdOf } from "@/trackerPush";
 import { JiraPushModal } from "@/JiraPushModal";
 import {
+  changesTooltip,
+  isCreation,
   projectTrackerChanges,
+  revertTooltip,
   renderRevert,
   renderTrackerChange,
   TrackerChangeRow,
@@ -1326,7 +1329,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     const changes = loaded.changes.find((row) => row.task.path === task.path)?.changes;
     if (changes) {
       const star = marks.createSpan({ cls: "axonite-projects-plan-star", text: "*" });
-      setTooltip(star, ["Изменить в Jira:", ...changes.map(trackerChangeText)].join("\n"));
+      setTooltip(star, changesTooltip(changes));
     }
     // A sprint the board has no column for (an earlier one, standing in the backlog).
     if (!inSprint && item.place.name && !shown.includes(item.place.path)) {
@@ -1643,7 +1646,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     } else {
       block.createDiv({
         cls: "axonite-projects-plan-muted",
-        text: "Нет. Изменения задач из Jira — отсюда и с экранов задач — соберутся в этот список.",
+        text: "Нет. Новые задачи стримов с эпиком и изменения задач из Jira — отсюда и с экранов задач — соберутся в этот список.",
       });
       return;
     }
@@ -1674,11 +1677,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
         const line = el.createDiv({ cls: "axonite-projects-plan-change-line" });
         renderTrackerChange(line, change);
         setTooltip(line, trackerChangeText(change), { delay: 600 });
-        renderRevert(
-          line,
-          "Отменить это изменение — вернуть как в Jira",
-          () => void this.discard(row, [change]),
-        );
+        renderRevert(line, revertTooltip(change), () => void this.discard(row, [change]));
       }
     }
   }
@@ -1893,13 +1892,15 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     }
     const row = loaded.changes.find((each) => each.task.path === task.path);
     if (row) {
+      const creation = isCreation(row.changes);
       menu.addItem((menuItem) =>
         menuItem
-          .setTitle("Отменить изменения для Jira")
-          .setIcon("undo-2")
+          .setTitle(creation ? "Не отправлять в Jira" : "Отменить изменения для Jira")
+          .setIcon(creation ? "cloud-off" : "undo-2")
           .onClick(() => void this.discard(row, null)),
       );
-    } else if (item.place.local && !isTrackerTask(task)) {
+    }
+    if (item.place.local && !isTrackerTask(task)) {
       menu.addItem((menuItem) =>
         menuItem
           .setTitle("Сбросить план")

@@ -32,8 +32,10 @@ import {
 } from "@/BurndownChart";
 import { burndownSprints, burndownTeam } from "@/burndown";
 import type { Team } from "@/teams";
-import { plannedTask, trackerChangeText, withPlannedSprints } from "@/sprintPlan";
+import { plannedTask, withPlannedSprints } from "@/sprintPlan";
 import {
+  changesTooltip,
+  isCreation,
   projectTrackerChanges,
   TrackerChangeRow,
   writeTaskAssignee,
@@ -1290,14 +1292,15 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     });
   }
 
-  /** The red «*» after the key of a task with changes for Jira, listing them. */
+  /** The red «*» after the key (first in the row without one) of a task with changes for Jira, listing them. */
   private renderChangesMark(card: HTMLElement, task: StreamTask): void {
     const row = this.changes.find((each) => each.task.path === task.path);
     const key = card.querySelector(".axonite-projects-task-key");
-    if (!row || !key) return;
+    if (!row) return;
     const star = createSpan({ cls: "axonite-projects-plan-star", text: "*" });
-    key.after(star);
-    setTooltip(star, ["Изменить в Jira:", ...row.changes.map(trackerChangeText)].join("\n"));
+    if (key) key.after(star);
+    else taskCardMarks(card).prepend(star);
+    setTooltip(star, changesTooltip(row.changes));
   }
 
   /**
@@ -1595,7 +1598,8 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     this.fillFlagsMenu(menu, task);
     menu.addSeparator();
     const changed = this.changes.find((row) => row.task.path === task.path);
-    if (changed) {
+    // A new task is kept from Jira by «Не отправлять в трекер» above.
+    if (changed && !isCreation(changed.changes)) {
       menu.addItem((item) =>
         item
           .setTitle("Отменить изменения для Jira")

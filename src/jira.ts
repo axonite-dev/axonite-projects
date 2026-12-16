@@ -16,8 +16,10 @@ import type {
   SprintsProvider,
   TasksProvider,
   TrackerContainer,
+  TrackerCreatedIssue,
   TrackerIssue,
   TrackerIssueUpdate,
+  TrackerNewIssue,
   TrackerSprintRef,
   TrackerSprintTask,
   TrackerStatus,
@@ -845,6 +847,65 @@ async function pullRequestsOf(
   }
 }
 
+/** The id of the issue type «Task» per site and project, read once. */
+const taskTypeByProject = new Map<string, Promise<string>>();
+
+/**
+ * The id of the project's issue type «Task» («Задача» on a site in Russian) —
+ * `GET /rest/api/3/issue/createmeta/{project}/issuetypes`, the types the account may create.
+ */
+function taskTypeOf(auth: IntegrationAuth, project: string): Promise<string> {
+  const base = siteBase(auth);
+  const cacheKey = `${base} ${project}`;
+  let type = taskTypeByProject.get(cacheKey);
+  if (!type) {
+    type = getJson(
+      "Jira",
+      `${base}/rest/api/3/issue/createmeta/${encodeURIComponent(project)}/issuetypes?maxResults=100`,
+      headers(auth),
+    ).then((body) => {
+      const types = asArray(asObject(body)?.issueTypes).flatMap((raw) => {
+        const item = asObject(raw);
+        const id = asText(item?.id);
+        const name = asText(item?.name)?.toLowerCase();
+        return id && name && item?.subtask !== true ? [{ id, name }] : [];
+      });
+      const found =
+        types.find(({ name }) => name === "task") ?? types.find(({ name }) => name === "задача");
+      if (!found) throw new Error(`Jira: в проекте ${project} нельзя создать задачу типа Task`);
+      return found.id;
+    });
+    type.catch(() => taskTypeByProject.delete(cacheKey));
+    taskTypeByProject.set(cacheKey, type);
+  }
+  return type;
+}
+
+/** How long the search may not know of an issue just created, ms — with a margin. */
+const RECONCILE_WINDOW = 10 * 60_000;
+
+/** How many issues a search may be asked to reconcile (Jira's cap). */
+const RECONCILE_MAX = 50;
+
+/** The issues created from here of late: the site and when, by id. */
+const createdIssues = new Map<string, { base: string; at: number }>();
+
+/**
+ * The `reconcileIssues` part of a search's address: Jira's search lags behind its writes,
+ * except for the issues named here — those just created, so the pull after finds them.
+ */
+function reconcileQuery(base: string): string {
+  const now = Date.now();
+  for (const [id, { at }] of createdIssues) {
+    if (now - at > RECONCILE_WINDOW) createdIssues.delete(id);
+  }
+  return [...createdIssues]
+    .filter(([id, issue]) => issue.base === base && /^\d+$/.test(id))
+    .slice(-RECONCILE_MAX)
+    .map(([id]) => `&reconcileIssues=${id}`)
+    .join("");
+}
+
 /** A JQL string literal. */
 function jqlString(value: string): string {
   return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
@@ -938,11 +999,13 @@ export const jiraTasks: TasksProvider = {
     }
     jql += " ORDER BY created ASC";
     const raws: unknown[] = [];
+    const reconcile = reconcileQuery(base);
     let token: string | undefined;
     for (let page = 0; page < 50; page++) {
       const url =
         `${base}/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}` +
         `&fields=${encodeURIComponent(fields)}&expand=${encodeURIComponent("changelog")}&maxResults=${ISSUE_PAGE}` +
+        reconcile +
         (token ? `&nextPageToken=${encodeURIComponent(token)}` : "");
       const body = asObject(await getJson("Jira", url, headers(auth)));
       raws.push(...asArray(body?.issues));
@@ -1001,6 +1064,34 @@ export const jiraTasks: TasksProvider = {
 
   containerUrl(auth: IntegrationAuth, key: string): string {
     return `${siteBase(auth)}/browse/${encodeURIComponent(key.trim())}`;
+  },
+
+  /**
+   * `POST /rest/api/3/issue`: a «Task» in the epic's own project with the epic as its
+   * `parent`, the description as ADF.
+   */
+  async createIssue(auth: IntegrationAuth, issue: TrackerNewIssue): Promise<TrackerCreatedIssue> {
+    const base = siteBase(auth);
+    const epic = issue.container.trim();
+    const project = /^([A-Z][A-Z0-9_]*)-\d+$/i.exec(epic)?.[1].toUpperCase();
+    if (!project) throw new Error(`Jira: «${epic}» — не ключ эпика`);
+    const description = mergeAdf(null, issue.description);
+    const body = asObject(
+      await postJson("Jira", `${base}/rest/api/3/issue`, xsrfFree(auth), {
+        fields: {
+          project: { key: project },
+          parent: { key: epic },
+          issuetype: { id: await taskTypeOf(auth, project) },
+          summary: issue.title,
+          ...(description ? { description } : {}),
+        },
+      }),
+    );
+    const id = asText(body?.id);
+    const key = asText(body?.key);
+    if (!id || !key) throw new Error("Jira: задача создана, но ответ без её ключа");
+    createdIssues.set(id, { base, at: Date.now() });
+    return { id, key, url: `${base}/browse/${key}` };
   },
 
   /**

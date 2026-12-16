@@ -505,8 +505,9 @@ export function planStatusFor(task: StreamTask, status: TaskStatus): TaskStatus 
   return status === task.status ? null : status;
 }
 
-/** A field the tracker is to change. */
+/** A field the tracker is to change; `create` — the whole task, not in the tracker yet. */
 export type TrackerChangeField =
+  | "create"
   | "title"
   | "description"
   | "link"
@@ -523,7 +524,10 @@ export interface TrackerChange {
   to: string;
   /** The link a `link` change is about — a task has one change per link. */
   link?: TrackerLinkChange;
-  /** The lines a `description` change takes out («− …») and puts in («+ …»). */
+  /**
+   * The lines a `description` change takes out («− …») and puts in («+ …»); what goes with
+   * a `create`.
+   */
   lines?: string[];
 }
 
@@ -539,6 +543,7 @@ export function trackerChangeText(change: TrackerChange): string {
 }
 
 export const TRACKER_CHANGE_LABELS: Record<TrackerChangeField, string> = {
+  create: "Новая задача",
   title: "Название",
   description: "Описание",
   link: "Связь",
@@ -574,6 +579,73 @@ function descriptionChange({ from, to, diverged }: TrackerDescriptionChange): Tr
     from: "",
     to: diverged ? `${text} — в Jira его тоже изменили, отправка заменит их правку` : text,
     lines: [...gone.map((line) => `− ${line}`), ...come.map((line) => `+ ${line}`)],
+  };
+}
+
+/**
+ * The creation of the local task `task` in the stream's epic `epic` as a change to make in
+ * the tracker, with what goes along; `null` for a task that is not to go there: tracked
+ * already, kept local (`local_only`), canceled or out of the stream's scope. `siblings` —
+ * every task of its folder; `description` — its note's.
+ */
+export function trackerCreation(
+  task: StreamTask,
+  epic: string,
+  siblings: readonly StreamTask[],
+  sprints: readonly Sprint[],
+  personName: (path: string) => string,
+  description: string,
+): TrackerChange | null {
+  if (isTrackerTask(task) || task.localOnly || task.status === "canceled") return null;
+  if (!inStreamScope(task) || task.title.trim().length === 0) return null;
+  const place = placeOf(task, sprints);
+  const about = [
+    `в ${epic}`,
+    ...(task.flags.includes("draft") ? ["черновик"] : []),
+    ...(task.estimate !== undefined ? [estimateText(task.estimate)] : []),
+    ...(task.assigneePath ? [personName(task.assigneePath)] : []),
+    ...(place.path !== null && place.name ? [place.name] : []),
+    ...(task.status !== "todo" ? [TASK_STATUS_LABELS[task.status]] : []),
+  ];
+  const named = (other: StreamTask): string =>
+    `${other.trackerKey ? `${other.trackerKey} ` : ""}«${shortTitle(other.title)}»`;
+  const waits = siblings.filter((other) => task.dependsOnPaths.includes(other.path));
+  const waiting = siblings.filter((other) => other.dependsOnPaths.includes(task.path));
+  return {
+    field: "create",
+    from: "",
+    to: about.join(" · "),
+    lines: [
+      ...waits.map((other) => `Ждёт ${named(other)}`),
+      ...waiting.map((other) => `Её ждёт ${named(other)}`),
+      ...description.split("\n").filter((line) => line.trim().length > 0),
+    ],
+  };
+}
+
+/**
+ * `task` as it is once its issue `issue` is made in the tracker, which then holds only the
+ * title and the description: the estimate, the assignee and the status are drafts
+ * (`plan_*`) to send next — as `ProjectsRepository.linkTaskToTracker` writes the note.
+ */
+export function createdTask(
+  task: StreamTask,
+  issue: { id: string; key: string; url: string },
+): StreamTask {
+  return {
+    ...task,
+    trackerId: issue.id,
+    trackerKey: issue.key,
+    trackerUrl: issue.url,
+    trackerTitle: task.title,
+    estimate: undefined,
+    planEstimate: task.estimate,
+    assignee: undefined,
+    assigneePath: null,
+    planAssignee: task.assignee,
+    planAssigneePath: task.assigneePath,
+    status: "todo",
+    planStatus: task.status === "todo" ? undefined : task.status,
   };
 }
 

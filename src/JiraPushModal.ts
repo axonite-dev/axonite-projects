@@ -1,17 +1,30 @@
 import { ButtonComponent, Modal, Notice, setIcon, Setting, setTooltip } from "obsidian";
 import type AxoniteProjectsPlugin from "@/main";
 import type { Project } from "@/model";
-import { INTEGRATIONS } from "@/integrations";
-import { renderRevert, renderTrackerChange, TrackerChangeRow } from "@/jiraChanges";
+import { INTEGRATIONS, TrackerCreatedIssue } from "@/integrations";
+import {
+  isCreation,
+  renderRevert,
+  renderTrackerChange,
+  revertTooltip,
+  TrackerChangeRow,
+} from "@/jiraChanges";
 import {
   isOutsidePath,
   OutsidePlanField,
+  TRACKER_CHANGE_LABELS,
   TrackerChange,
   trackerChangeKey,
   trackerChangeText,
 } from "@/sprintPlan";
 import type { StreamTask } from "@/tasks";
-import { planTrackerPush, PushTask, trackerSprintIdOf } from "@/trackerPush";
+import {
+  planTrackerCreation,
+  planTrackerPush,
+  PushTask,
+  rowsAfterCreation,
+  trackerSprintIdOf,
+} from "@/trackerPush";
 
 /** How many issues are written to at once. */
 const PUSH_CONCURRENCY = 3;
@@ -20,10 +33,11 @@ const PUSH_CONCURRENCY = 3;
 type LineState = { ok: true } | { ok: false; error: string };
 
 /**
- * «Изменения для Jira»: a screen's pool of changes of tracked tasks (`jiraChanges.ts`)
- * listed with what each changes, those that cannot be sent marked with the reason. Each
+ * «Изменения для Jira»: a screen's pool of changes (`jiraChanges.ts`) — the new tasks to
+ * create and the edits of the tracked ones — listed with what each changes, those that cannot be sent marked with the reason. Each
  * can be taken back on its own, or a task's all at once; the rest are sent only on
- * «Отправить». Each line then shows whether Jira took it; the project's epics are pulled
+ * «Отправить»: the new tasks are created first, then their other fields and links go with
+ * the rest of the changes. Each line then shows whether Jira took it; the project's epics are pulled
  * afterwards, which drops the drafts Jira has caught up with.
  */
 export class JiraPushModal extends Modal {
@@ -33,7 +47,7 @@ export class JiraPushModal extends Modal {
   /** A change is being taken back: the buttons wait. */
   private reverting = false;
   private states = new Map<string, LineState>();
-  private phase: "loading" | "ready" | "sending" | "pulling" | "done" = "loading";
+  private phase: "loading" | "ready" | "creating" | "sending" | "pulling" | "done" = "loading";
   private failure: string | null = null;
 
   constructor(
@@ -41,7 +55,7 @@ export class JiraPushModal extends Modal {
     private readonly project: Project,
     /** Whose changes they are — the stream's or the sprint's title. */
     private readonly scopeTitle: string,
-    /** The tracked tasks with changes; taking one back edits its row. */
+    /** The tasks with changes; taking one back edits its row. */
     private rows: TrackerChangeRow[],
     /** Every task of the project's streams — where a sprint's tracker id may be read. */
     private readonly known: readonly StreamTask[],
@@ -75,10 +89,14 @@ export class JiraPushModal extends Modal {
         team?.jiraBoard ? boardSprints.get(team.jiraBoard) : undefined,
       );
     };
+    const { persons } = this.project;
     this.plan = () =>
-      this.rows.map(({ task }) =>
-        planTrackerPush(task, sprints, this.project.persons, sprintId, maps),
-      );
+      this.rows.map(({ task, changes }) => {
+        const creation = changes.find((change) => change.field === "create");
+        return creation
+          ? planTrackerCreation(task, creation, sprints, persons, sprintId, maps)
+          : planTrackerPush(task, sprints, persons, sprintId, maps);
+      });
     const items = this.plan();
     const auth = this.plugin.integrationAuth("jira");
     const provider = INTEGRATIONS.jira.tasks;
@@ -92,7 +110,11 @@ export class JiraPushModal extends Modal {
     // Sprints not found by note or task: their teams' boards are asked once.
     const boards = new Set<string>();
     for (const item of items) {
-      if (!item.changes.some((line) => line.change.field === "sprint" && line.problem)) continue;
+      const unknown = item.changes.some(
+        ({ change, problem, left }) =>
+          (change.field === "sprint" && problem) || left?.some(({ field }) => field === "sprint"),
+      );
+      if (!unknown) continue;
       const note = sprints.find((sprint) => sprint.path === item.task.planSprintPath);
       const team = this.project.teams.find((each) => note && each.sprints.includes(note));
       if (team?.jiraBoard) boards.add(team.jiraBoard);
@@ -152,34 +174,29 @@ export class JiraPushModal extends Modal {
     if (this.items.length === 0 && !this.failure) {
       contentEl.createDiv({
         cls: "axonite-projects-plan-muted",
-        text: "Изменений нет. Связи, название, описание, исполнитель, оценка и статус задач из Jira, изменённые здесь, соберутся здесь — до отправки каждое можно отменить.",
+        text: "Изменений нет. Новые задачи стримов с эпиком и правки задач из Jira — связи, название, описание, исполнитель, оценка, статус — соберутся здесь; до отправки каждое изменение можно отменить.",
       });
     }
     const list = contentEl.createDiv({ cls: "axonite-projects-push-list" });
     for (const item of this.items) {
       const row = list.createDiv({ cls: "axonite-projects-push-task" });
       const top = row.createDiv({ cls: "axonite-projects-plan-change-top" });
-      top.createSpan({
-        cls: "axonite-projects-plan-change-key",
-        text: item.task.trackerKey ?? "",
-      });
+      if (item.task.trackerKey) {
+        top.createSpan({ cls: "axonite-projects-plan-change-key", text: item.task.trackerKey });
+      }
       top.createSpan({ cls: "axonite-projects-push-title", text: item.task.title });
       const { path } = item.task;
       if (this.phase === "ready" && item.changes.length > 1) {
         renderRevert(top, "Отменить все изменения задачи", () => void this.revert(path, null));
       }
-      for (const { change, problem } of item.changes) {
+      for (const { change, problem, left } of item.changes) {
         const line = row.createDiv({ cls: "axonite-projects-push-line" });
         const mark = line.createSpan({ cls: "axonite-projects-push-mark" });
         const state = this.states.get(lineKey(path, trackerChangeKey(change)));
         renderTrackerChange(line, change);
         setTooltip(line, changeTooltip(change), { delay: 600 });
         if (this.phase === "ready") {
-          renderRevert(
-            line,
-            "Отменить это изменение — вернуть как в Jira",
-            () => void this.revert(path, [change]),
-          );
+          renderRevert(line, revertTooltip(change), () => void this.revert(path, [change]));
         }
         let note: string | undefined;
         if (problem) {
@@ -193,13 +210,19 @@ export class JiraPushModal extends Modal {
           line.addClass("is-failed");
           setIcon(mark, "x");
           note = state.error;
-        } else if (this.phase === "sending") {
+        } else if (this.phase === "sending" || this.phase === "creating") {
           setIcon(mark, "loader-circle");
           mark.addClass("is-spinning");
         } else {
           setIcon(mark, "arrow-up-right");
         }
         if (note) row.createDiv({ cls: "axonite-projects-push-note", text: note });
+        for (const each of left ?? []) {
+          row.createDiv({
+            cls: "axonite-projects-push-note is-warning",
+            text: `${TRACKER_CHANGE_LABELS[each.field].toLowerCase()} не отправится: ${each.problem}`,
+          });
+        }
       }
     }
 
@@ -228,11 +251,13 @@ export class JiraPushModal extends Modal {
       return;
     }
     const text =
-      this.phase === "sending"
-        ? "Отправляется в Jira…"
-        : this.phase === "pulling"
-          ? "Обновляю задачи из Jira…"
-          : this.summary();
+      this.phase === "creating"
+        ? "Создаю задачи в Jira…"
+        : this.phase === "sending"
+          ? "Отправляется в Jira…"
+          : this.phase === "pulling"
+            ? "Обновляю задачи из Jira…"
+            : this.summary();
     buttons.setDesc(text);
     buttons.addButton((button: ButtonComponent) =>
       button
@@ -249,10 +274,54 @@ export class JiraPushModal extends Modal {
     return failed > 0 ? `Отправлено: ${ok}, не удалось: ${failed}` : `Отправлено: ${ok}`;
   }
 
+  /**
+   * Creates the new tasks, then plans the list anew: each created one with its remaining
+   * fields and links under its «Новая задача», the tasks waiting for it with theirs.
+   */
+  private async create(creations: readonly TrackerChangeRow[]): Promise<void> {
+    this.phase = "creating";
+    this.draw();
+    const created = new Map<string, TrackerCreatedIssue>();
+    const lines = new Map(creations.map((row) => [row.task.path, row.changes]));
+    const onResult = (path: string, result: TrackerCreatedIssue | Error): void => {
+      if (!(result instanceof Error)) created.set(path, result);
+      this.states.set(
+        lineKey(path, "create"),
+        result instanceof Error ? { ok: false, error: result.message } : { ok: true },
+      );
+      this.draw();
+    };
+    try {
+      await this.plugin.createTrackerTasks(creations, onResult);
+    } catch (error) {
+      console.error("Axonite Projects: создание задач в Jira", error);
+    }
+    const { persons, teams } = this.project;
+    this.rows = rowsAfterCreation(
+      this.rows,
+      created,
+      teams.flatMap((team) => team.sprints),
+      (path) => persons.find((person) => person.path === path)?.title ?? path,
+    );
+    this.items = this.plan().map((item) =>
+      created.has(item.task.path)
+        ? {
+            ...item,
+            changes: [
+              ...(lines.get(item.task.path) ?? []).map((change) => ({ change })),
+              ...item.changes,
+            ],
+          }
+        : item,
+    );
+  }
+
   private async send(): Promise<void> {
     const auth = this.plugin.integrationAuth("jira");
     const provider = INTEGRATIONS.jira.tasks;
     if (!auth || !provider || this.phase !== "ready" || this.reverting) return;
+    const creations = this.rows.filter((row) => isCreation(row.changes));
+    if (creations.length > 0) await this.create(creations);
     this.phase = "sending";
     this.draw();
     const queue = this.items.flatMap((item) =>
@@ -269,7 +338,7 @@ export class JiraPushModal extends Modal {
           const message = error instanceof Error ? error.message : String(error);
           result = Object.fromEntries(
             item.changes
-              .filter((line) => !line.problem)
+              .filter((line) => !line.problem && line.change.field !== "create")
               .map((line) => [trackerChangeKey(line.change), message]),
           );
         }
