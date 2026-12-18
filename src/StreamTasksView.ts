@@ -194,6 +194,8 @@ const DRAFT_TASK: StreamTask = {
   dependsOn: [],
   dependsOnPaths: [],
   danglingDependsOn: [],
+  localDependsOn: [],
+  localDependsOnPaths: [],
   flags: ["draft"],
   localOnly: false,
   created: "",
@@ -2329,6 +2331,10 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       if (pred && (pred.status === "done" || pred.status === "canceled")) {
         path.classList.add("is-done");
       }
+      // A link kept here, never sent to the tracker (`local_depends_on`): dotted.
+      if (byPath.get(link.to)?.localDependsOnPaths.includes(link.from)) {
+        path.classList.add("is-local");
+      }
       const conflicts = this.dragConflictKeys ?? this.conflictKeys;
       if (conflicts.has(taskLinkKey(link))) path.classList.add("is-violated");
       if (floating && (floating.has(link.from) || floating.has(link.to))) {
@@ -2380,9 +2386,38 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     }
   }
 
+  /**
+   * Whether the link of `to` to its predecessor `from` may be kept here only — it is
+   * already, or it is not the tracker's and could go there: neither end `local_only`, in
+   * a stream with an epic, and between two tracked tasks only while it is a change to
+   * send (not in Jira yet). `fresh` — a link about to be made.
+   */
+  private linkMayBeLocal(from: StreamTask, to: StreamTask, fresh = false): boolean {
+    if (to.localDependsOnPaths.includes(from.path)) return true;
+    if (from.localOnly || to.localOnly) return false;
+    if (!this.stream || !this.project) return false;
+    if (!streamEpicOf(this.stream, this.project.streams)) return false;
+    if (!isTrackerTask(from) || !isTrackerTask(to)) return true;
+    return fresh || (to.trackerLinkChanges ?? []).some((c) => c.added && c.path === from.path);
+  }
+
   private openLinkMenu(event: MouseEvent, link: TaskLink): void {
     const menu = new Menu();
     menu.setUseNativeMenu(false);
+    const to = this.tasks.find((task) => task.path === link.to);
+    const from = this.tasks.find((task) => task.path === link.from);
+    if (to && from && this.linkMayBeLocal(from, to)) {
+      const local = to.localDependsOnPaths.includes(from.path);
+      menu.addItem((item) =>
+        item
+          .setTitle("Только локально — не отправлять в Jira")
+          .setIcon("link-2-off")
+          .setChecked(local)
+          .onClick(() => {
+            void this.run(() => this.repository.setTaskLinkLocal(to, from.path, !local));
+          }),
+      );
+    }
     menu.addItem((item) =>
       item
         .setTitle("Удалить связь")
@@ -2985,9 +3020,17 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         flush();
         return;
       }
+      // A link with another team's task stays here by default: their project is theirs.
+      const local =
+        (task.otherTeam !== undefined || target.otherTeam !== undefined) &&
+        this.linkMayBeLocal(task, target, true);
       // The snapped arrow stays as a stand-in until the vault change redraws the board.
       void this.run(() =>
-        this.repository.setTaskDependencies(target, [...target.dependsOnPaths, task.path]),
+        this.repository.setTaskDependencies(
+          target,
+          [...target.dependsOnPaths, task.path],
+          local ? [...target.localDependsOnPaths, task.path] : target.localDependsOnPaths,
+        ),
       ).then((ok) => {
         if (!ok) arrow.remove();
         flush();

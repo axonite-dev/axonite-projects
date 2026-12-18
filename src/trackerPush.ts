@@ -201,6 +201,8 @@ export function rowsAfterCreation(
       const links = task.dependsOnPaths.flatMap((path) => {
         const other = byPath.get(path);
         if (!other?.trackerId || (!created.has(path) && !created.has(task.path))) return [];
+        // A link kept here (`local_depends_on`) is not the tracker's to have.
+        if (task.localDependsOnPaths.includes(path)) return [];
         return [
           { path, id: other.trackerId, key: other.trackerKey, title: other.title, added: true },
         ];

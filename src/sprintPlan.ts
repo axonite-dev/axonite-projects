@@ -609,8 +609,15 @@ export function trackerCreation(
   ];
   const named = (other: StreamTask): string =>
     `${other.trackerKey ? `${other.trackerKey} ` : ""}«${shortTitle(other.title)}»`;
-  const waits = siblings.filter((other) => task.dependsOnPaths.includes(other.path));
-  const waiting = siblings.filter((other) => other.dependsOnPaths.includes(task.path));
+  // The links kept here (`local_depends_on`) do not go with it.
+  const waits = siblings.filter(
+    (other) =>
+      task.dependsOnPaths.includes(other.path) && !task.localDependsOnPaths.includes(other.path),
+  );
+  const waiting = siblings.filter(
+    (other) =>
+      other.dependsOnPaths.includes(task.path) && !other.localDependsOnPaths.includes(task.path),
+  );
   return {
     field: "create",
     from: "",
@@ -858,6 +865,8 @@ export function outsideTask(
     assigneePath,
     dependsOn: [],
     dependsOnPaths: [],
+    localDependsOn: [],
+    localDependsOnPaths: [],
     danglingDependsOn: [],
     flags: [],
     localOnly: false,

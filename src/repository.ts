@@ -1715,6 +1715,14 @@ export class ProjectsRepository {
           task.danglingDependsOn.push(raw);
         }
       }
+      for (const raw of task.localDependsOn) {
+        const target = this.app.metadataCache.getFirstLinkpathDest(raw, task.path);
+        if (target && task.dependsOnPaths.includes(target.path)) {
+          if (!task.localDependsOnPaths.includes(target.path)) {
+            task.localDependsOnPaths.push(target.path);
+          }
+        }
+      }
       if (task.assignee) {
         const target = this.app.metadataCache.getFirstLinkpathDest(task.assignee, task.path);
         task.assigneePath = target && personPaths.has(target.path) ? target.path : null;
@@ -1781,6 +1789,8 @@ export class ProjectsRepository {
         });
       };
       for (const path of task.dependsOnPaths) {
+        // A link kept here (`local_depends_on`) is not the tracker's to have.
+        if (task.localDependsOnPaths.includes(path)) continue;
         const other = byPath.get(path);
         if (other?.trackerId && !base.dependsOn.includes(other.trackerId)) note(other, true);
       }
@@ -1889,10 +1899,14 @@ export class ProjectsRepository {
     const target = `${dir}/${name}.md`;
     if (this.app.vault.getAbstractFileByPath(target)) return task.path;
     await this.app.fileManager.renameFile(file, target);
+    const moved = (path: string): string => (path === task.path ? target : path);
     for (const sibling of siblings) {
       if (sibling.path === task.path || !sibling.dependsOnPaths.includes(task.path)) continue;
-      const paths = sibling.dependsOnPaths.map((path) => (path === task.path ? target : path));
-      await this.setTaskDependencies(sibling, paths);
+      await this.setTaskDependencies(
+        sibling,
+        sibling.dependsOnPaths.map(moved),
+        sibling.localDependsOnPaths.map(moved),
+      );
     }
     return target;
   }
@@ -2075,22 +2089,36 @@ export class ProjectsRepository {
   /**
    * Writes a task's `depends_on`: links to the task notes at `paths`, followed by its
    * entries that resolve to no task (kept as they were); an empty list removes the field.
+   * `local_depends_on` follows: the links of `local` (by default the task's own) still
+   * among `paths` — the ones never sent to the tracker.
    */
   async setTaskDependencies(
-    task: Pick<StreamTask, "path" | "danglingDependsOn">,
+    task: Pick<StreamTask, "path" | "danglingDependsOn" | "localDependsOnPaths">,
     paths: readonly string[],
+    local: readonly string[] = task.localDependsOnPaths,
   ): Promise<void> {
-    const links = [
-      ...paths
+    const linksOf = (list: readonly string[]): string[] =>
+      list
         .map((path) => this.app.vault.getAbstractFileByPath(path))
         .filter((file): file is TFile => file instanceof TFile)
-        .map((file) => this.plainLink(file, task.path)),
-      ...task.danglingDependsOn.map((raw) => `[[${raw}]]`),
-    ];
+        .map((file) => this.plainLink(file, task.path));
+    const links = [...linksOf(paths), ...task.danglingDependsOn.map((raw) => `[[${raw}]]`)];
+    const localLinks = linksOf([...new Set(local)].filter((path) => paths.includes(path)));
     await this.updateTask(task.path, (fm) => {
       if (links.length === 0) delete fm.depends_on;
       else fm.depends_on = links;
+      if (localLinks.length === 0) delete fm.local_depends_on;
+      else fm.local_depends_on = localLinks;
     });
+  }
+
+  /**
+   * Keeps the link of `task` to its predecessor `from` here only (`local`: added to
+   * `local_depends_on`, never sent to the tracker) or lets the tracker have it again.
+   */
+  async setTaskLinkLocal(task: StreamTask, from: string, local: boolean): Promise<void> {
+    const rest = task.localDependsOnPaths.filter((path) => path !== from);
+    await this.setTaskDependencies(task, task.dependsOnPaths, local ? [...rest, from] : rest);
   }
 
   /**

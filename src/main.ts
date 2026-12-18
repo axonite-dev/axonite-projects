@@ -2841,7 +2841,11 @@ export default class AxoniteProjectsPlugin extends Plugin {
         const own = (existing?.dependsOnPaths ?? []).filter((dep) => !idOfPath.has(dep));
         if (existing || tracked.length > 0) {
           await this.repository.setTaskDependencies(
-            { path, danglingDependsOn: existing?.danglingDependsOn ?? [] },
+            {
+              path,
+              danglingDependsOn: existing?.danglingDependsOn ?? [],
+              localDependsOnPaths: existing?.localDependsOnPaths ?? [],
+            },
             [...tracked, ...own],
           );
           touched = true;

@@ -126,6 +126,14 @@ export interface StreamTask {
   dependsOnPaths: string[];
   /** `depends_on` entries that resolve to no task of the stream — kept on rewrite. */
   danglingDependsOn: string[];
+  /** Raw linkpaths of `local_depends_on`: the links of `depends_on` kept here, never sent to the tracker. */
+  localDependsOn: string[];
+  /**
+   * Vault paths `local_depends_on` resolves to — only those also in
+   * {@link dependsOnPaths}. A link between two tracked tasks the tracker should not
+   * have (another team's project, say): not a change to send. Filled by the repository.
+   */
+  localDependsOnPaths: string[];
   flags: TaskFlag[];
   /** `local_only`: never sent to the tracker. */
   localOnly: boolean;
@@ -339,6 +347,8 @@ export function parseTaskFrontmatter(
     dependsOn: parseDependsOn(fm.depends_on),
     dependsOnPaths: [],
     danglingDependsOn: [],
+    localDependsOn: parseDependsOn(fm.local_depends_on),
+    localDependsOnPaths: [],
     flags: parseTaskFlags(fm.flags),
     localOnly: asFlag(fm.local_only),
     created,
@@ -1027,21 +1037,49 @@ export function projectOnSprints(
     (link) => (slotOf.get(link.to) ?? 0) <= (slotOf.get(link.from) ?? 0) || waitsTooEarly(link),
   );
   return {
-    // The projection moves tasks between columns and rows: a group is gathered anew.
-    placement: gatherPlacement(
-      {
-        slotOf,
-        rowOf,
-        cells,
-        columnCount: cursor,
-        rowCount: Math.max(0, ...[...rowOf.values()].map((row) => row + 1)),
-        links: placement.links,
-        conflicts,
-      },
-      tasks,
+    // The projection moves tasks between columns and rows: a group is gathered anew,
+    // and the rows the tasks moved out of leave no hole.
+    placement: closeRowGaps(
+      gatherPlacement(
+        {
+          slotOf,
+          rowOf,
+          cells,
+          columnCount: cursor,
+          rowCount: Math.max(0, ...[...rowOf.values()].map((row) => row + 1)),
+          links: placement.links,
+          conflicts,
+        },
+        tasks,
+      ),
     ),
     groups,
   };
+}
+
+/**
+ * `placement` with the empty rows above its first task dropped and every longer run of
+ * empty rows between tasks cut to one — the order and the gaps between blocks kept.
+ * The projection's rows are the board's, and a task whose column the projection
+ * emptied (its neighbours gone to other sprints) would otherwise hang far below the rest.
+ */
+function closeRowGaps(placement: TaskPlacement): TaskPlacement {
+  const used = [...new Set(placement.rowOf.values())].sort((a, b) => a - b);
+  const map = new Map<number, number>();
+  let next = 0;
+  used.forEach((row, index) => {
+    if (index > 0 && row > used[index - 1] + 1) next++;
+    map.set(row, next++);
+  });
+  if (used.every((row) => map.get(row) === row)) return placement;
+  const rowOf = new Map<string, number>();
+  const cells = new Map<string, string>();
+  for (const [path, slot] of placement.slotOf) {
+    const row = map.get(placement.rowOf.get(path) ?? 0) ?? 0;
+    rowOf.set(path, row);
+    cells.set(cellKey(slot, row), path);
+  }
+  return { ...placement, rowOf, cells, rowCount: next };
 }
 
 /**

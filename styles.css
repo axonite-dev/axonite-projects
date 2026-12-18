@@ -5118,6 +5118,11 @@
   stroke-dasharray: 3 3;
 }
 
+/* Связь только локальная (`local_depends_on`), в Jira не уходит: пунктир из точек. */
+.axonite-projects-task-link.is-local {
+  stroke-dasharray: 0.5 4;
+}
+
 .axonite-projects-task-link.is-violated {
   stroke: var(--color-red);
 }

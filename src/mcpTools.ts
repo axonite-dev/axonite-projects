@@ -99,7 +99,7 @@ export const MCP_INSTRUCTIONS = [
   "В описание не пиши: пересказ стрима, проекта и соседних задач; название, оценку, исполнителя, связи и флаги (они в полях); общие слова («обеспечить качество», «согласовать с командой», «протестировать»); риски, альтернативы и планы на всякий случай; пустые разделы и заголовки ради шаблона. Нечего добавить к названию — не передавай description вовсе. Не знаешь — не выдумывай: поставь attention и спроси.",
   "Описание — Markdown; заголовки ### и мельче — только если без них не прочесть (# и ## понижаются автоматически).",
   "Ход работы по задаче — status (update_task): todo → in_progress → review → done, canceled — отказались. Спринт задачи — sprint (спринты даёт list_sprints), визуальная группа на доске — group или group_tasks для нескольких сразу; layout_tasks раскладывает доску заново.",
-  "Задачи из Jira (tracked: true): название и описание у них не меняются. status, estimate, assignee и sprint пишутся черновиком плана, связи (add_depends_on / remove_depends_on) — в заметку; в Jira ничего не уходит, изменения видны в jira_changes; discard_jira_changes отменяет их все. Связь с локальной задачей остаётся локальной. Отправляет изменения в Jira только человек — кнопкой в плагине, инструмента для этого нет. Задачи есть у стримов верхнего уровня и их подстримов (can_have_tasks: true): задачи подстрима (этапа) лежат в стриме с полем substream — их видно и на доске стрима, и на доске подстрима; связи между задачами разных этапов одного стрима допустимы.",
+  "Задачи из Jira (tracked: true): название и описание у них не меняются. status, estimate, assignee и sprint пишутся черновиком плана, связи (add_depends_on / remove_depends_on) — в заметку; в Jira ничего не уходит, изменения видны в jira_changes; discard_jira_changes отменяет их все. Связь с локальной задачей остаётся локальной, связь с задачей другой команды (other_team) — тоже: такие связи видны в local_depends_on. Отправляет изменения в Jira только человек — кнопкой в плагине, инструмента для этого нет. Задачи есть у стримов верхнего уровня и их подстримов (can_have_tasks: true): задачи подстрима (этапа) лежат в стриме с полем substream — их видно и на доске стрима, и на доске подстрима; связи между задачами разных этапов одного стрима допустимы.",
   "Стрим, связанный с эпиком Jira (epic), меняй осторожно: его задачи приходят из Jira. Удалить (delete_stream) можно только пустой набросок.",
 ].join("\n");
 
@@ -1026,6 +1026,9 @@ export function createMcpTools(host: McpHost): McpTool[] {
           : {}),
       flags: task.flags,
       depends_on: task.dependsOnPaths,
+      ...(task.localDependsOnPaths.length > 0
+        ? { local_depends_on: task.localDependsOnPaths }
+        : {}),
       ...(task.danglingDependsOn.length > 0 ? { dangling_depends_on: task.danglingDependsOn } : {}),
       ...(place.name !== undefined ? { sprint: place.name } : {}),
       ...(place.path !== null ? { sprint_path: place.path } : {}),
@@ -2056,6 +2059,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
             );
           };
           let dependsOn = [...task.dependsOnPaths];
+          const localDeps = [...task.localDependsOnPaths];
           for (const ref of removeDeps) {
             const path = resolveTask(ref);
             dependsOn = dependsOn.filter((other) => other !== path);
@@ -2071,6 +2075,11 @@ export function createMcpTools(host: McpHost): McpTool[] {
               );
             }
             dependsOn.push(path);
+            // A link with another team's task stays here: their project is theirs.
+            const other = tasks.find((candidate) => candidate.path === path);
+            if ((task.otherTeam || other?.otherTeam) && !localDeps.includes(path)) {
+              localDeps.push(path);
+            }
           }
           const assigneePath =
             assigneeArg === undefined
@@ -2142,7 +2151,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
             await repository.setTaskSubstream(task.path, substream);
           }
           if (dependsOn.join("\n") !== task.dependsOnPaths.join("\n")) {
-            await repository.setTaskDependencies(task, dependsOn);
+            await repository.setTaskDependencies(task, dependsOn, localDeps);
           }
           if (description !== undefined) {
             await repository.setTaskDescription(task.path, demoteHeadings(description));
