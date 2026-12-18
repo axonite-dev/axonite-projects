@@ -43,7 +43,13 @@ import {
   writeTaskStatus,
 } from "@/jiraChanges";
 import { renderTaskOverview, sprintDates } from "@/TaskOverview";
-import { renderTaskCard, taskCardMarks } from "@/TaskCard";
+import { renderForeignMark, renderTaskCard, taskCardMarks } from "@/TaskCard";
+import {
+  foreignDay,
+  markForeignTasks,
+  streamEpicOf,
+  withForeignOnOwnSprints,
+} from "@/foreignTasks";
 import {
   clearGroupClouds,
   cloudPads,
@@ -592,10 +598,20 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     // A task planned into a sprint locally (`plan_sprint`) stands in it on the sprints'
     // projection, the burndown's strip and the automatic layout — the plan wins over Jira.
     this.home = this.repository.taskHome(this.streamPath);
-    this.raw = this.repository.listStreamTasks(this.streamPath, persons);
-    this.tasks = withPlannedSprints(
-      this.raw,
-      this.project.teams.flatMap((team) => team.sprints),
+    // Another team's tasks (in its own sprints) stay on the board but count nowhere, and
+    // the sprints' projection stands them in the stream team's sprint theirs ends in.
+    const teams = this.project.teams;
+    this.raw = markForeignTasks(
+      this.repository.listStreamTasks(this.streamPath, persons),
+      teams,
+      streamEpicOf(this.stream, this.project.streams),
+    );
+    this.tasks = withForeignOnOwnSprints(
+      withPlannedSprints(
+        this.raw,
+        teams.flatMap((team) => team.sprints),
+      ),
+      burndownTeam(this.raw, teams),
     ).map((task) => (isTrackerTask(task) ? plannedTask(task) : task));
     this.changes = projectTrackerChanges(
       this.repository,
@@ -1380,12 +1396,30 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     const conflicts = this.placement?.conflicts ?? [];
     const waits = conflicts.filter((link) => link.to === task.path);
     const awaited = conflicts.filter((link) => link.from === task.path);
+    // Another team's task is ready at its sprint's end (see `projectOnSprints`).
+    const foreignEnd = (path: string): string | undefined => {
+      const other = this.tasks.find((each) => each.path === path)?.otherTeam;
+      if (!other) return undefined;
+      const sprint = other.sprint;
+      if (!sprint) return "у этой задачи другой команды нет спринта";
+      return `спринт другой команды «${sprint.name}» кончается ${sprint.end ? foreignDay(sprint.end) : "позже"}`;
+    };
     const conflict =
       waits.length > 0 || awaited.length > 0
         ? [
             "Зависимость нарушена:",
-            ...waits.map((link) => `ждёт «${this.taskTitle(link.from)}», а стоит не правее`),
-            ...awaited.map((link) => `«${this.taskTitle(link.to)}» ждёт её, а стоит не правее`),
+            ...waits.map((link) => {
+              const end = foreignEnd(link.from);
+              return end
+                ? `ждёт «${this.taskTitle(link.from)}», а ${end}`
+                : `ждёт «${this.taskTitle(link.from)}», а стоит не правее`;
+            }),
+            ...awaited.map((link) => {
+              const end = foreignEnd(task.path);
+              return end
+                ? `«${this.taskTitle(link.to)}» ждёт её, а ${end}`
+                : `«${this.taskTitle(link.to)}» ждёт её, а стоит не правее`;
+            }),
           ].join("\n")
         : undefined;
     const card = renderTaskCard(cell, task, {
@@ -1424,6 +1458,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     });
     if (!draft) {
       this.renderStageMark(card, task);
+      renderForeignMark(card, task);
       this.renderChangesMark(card, task);
     }
     if (!draft) {

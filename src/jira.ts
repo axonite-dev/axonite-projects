@@ -690,7 +690,13 @@ function currentSprintOf(value: unknown): TrackerSprintRef | null {
     if (!id || !name) continue;
     const state = (asText(item?.state) ?? "").toLowerCase();
     const candidate = {
-      ref: { id, name, start: localDayOf(item?.startDate), end: localDayOf(item?.endDate) },
+      ref: {
+        id,
+        name,
+        start: localDayOf(item?.startDate),
+        end: localDayOf(item?.endDate),
+        board: asText(item?.boardId),
+      },
       rank: rank[state] ?? 3,
       at: timeOf(item?.completeDate) ?? timeOf(item?.endDate) ?? (Number(id) || 0),
     };

@@ -32,6 +32,7 @@ import {
 } from "@/capacity";
 import { dayIndexOf, isoOfDayIndex, todayDayIndex } from "@/gantt";
 import { burndownSprints } from "@/burndown";
+import { markForeignTasks, ownSprintNoteFor, streamEpicOf } from "@/foreignTasks";
 import {
   resolveKindColor,
   STREAM_PRIORITIES,
@@ -93,7 +94,7 @@ import { renderGroupHeading } from "@/groupHeading";
 import { attachFilterPopup } from "@/StreamsFilterPopup";
 import { drawTaskGraph, taskGraphMarks } from "@/TaskGraph";
 import { GROUPED_ROW_GAP } from "@/taskGroups";
-import type { TaskCardOptions } from "@/TaskCard";
+import { renderForeignMark, type TaskCardOptions } from "@/TaskCard";
 import { tintMenuIcon } from "@/menuIcons";
 import { editNumberInPlace } from "@/inlineNumber";
 import { renderSprintDays } from "@/sprintDays";
@@ -563,7 +564,12 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
           repository.canHaveTasks(stream.path),
       )
       .map((stream) => {
-        const tasks = repository.listStreamTasks(stream.path, persons);
+        // Another team's tasks stay in the lane but count nowhere (see `foreignTasks.ts`).
+        const tasks = markForeignTasks(
+          repository.listStreamTasks(stream.path, persons),
+          project.teams,
+          streamEpicOf(stream, project.streams),
+        );
         const need =
           sprint.start && sprint.end
             ? streamNeed(
@@ -860,13 +866,25 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
+   * The sprint note a task stands in on the board: its place — except another team's
+   * task not planned locally, which stands in the plan team's sprint its own sprint ends
+   * in (`ownSprintNoteFor`), the backlog when none.
+   */
+  private boardPath(item: PlanTask, loaded: Loaded): string | null {
+    const { task } = item;
+    if (!task.otherTeam || task.planSprint !== undefined) return item.place.path;
+    const sprint = task.otherTeam.sprint;
+    return sprint ? (ownSprintNoteFor(sprint, loaded.team)?.path ?? null) : null;
+  }
+
+  /**
    * The board's groups, left to right: the sprint before the planned one (when a shown
    * task stands in it — its tail), the planned one, the later sprints some shown task is
    * in, and the backlog (no sprint, or an earlier one).
    */
   private boardGroups(loaded: Loaded, items: readonly PlanTask[]): (string | null)[] {
     const { sprint, previous } = loaded;
-    const used = new Set(items.map((item) => item.place.path));
+    const used = new Set(items.map((item) => this.boardPath(item, loaded)));
     const keys: (string | null)[] = [];
     if (previous && used.has(previous.path)) keys.push(previous.path);
     keys.push(sprint.path);
@@ -904,8 +922,10 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       ...open.flatMap(itemsOf),
       ...outsideLanes.flatMap((lane) => lane.items),
     ]);
-    const groupOf = (task: StreamTask): string | null =>
-      this.items.get(task.path)?.place.path ?? null;
+    const groupOf = (task: StreamTask): string | null => {
+      const item = this.items.get(task.path);
+      return item ? this.boardPath(item, loaded) : null;
+    };
     const layout = layoutSprintBoard(keys, [
       ...open.map((line) => ({
         key: line.stream.path,
@@ -1331,8 +1351,9 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       const star = marks.createSpan({ cls: "axonite-projects-plan-star", text: "*" });
       setTooltip(star, changesTooltip(changes));
     }
+    renderForeignMark(card, task);
     // A sprint the board has no column for (an earlier one, standing in the backlog).
-    if (!inSprint && item.place.name && !shown.includes(item.place.path)) {
+    if (!inSprint && !task.otherTeam && item.place.name && !shown.includes(item.place.path)) {
       const tag = marks.createSpan({ cls: "axonite-projects-plan-tag", text: item.place.name });
       setTooltip(tag, item.place.local ? "Запланирована в этот спринт" : "Спринт в Jira");
     }

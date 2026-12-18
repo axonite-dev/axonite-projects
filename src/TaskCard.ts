@@ -1,4 +1,5 @@
 import { Menu, setIcon, setTooltip } from "obsidian";
+import { otherTeamLabel, otherTeamText } from "@/foreignTasks";
 import { tintMenuIcon } from "@/menuIcons";
 import {
   formatEstimate,
@@ -121,6 +122,25 @@ export function taskCardMarks(card: HTMLElement): HTMLElement {
     card.querySelector<HTMLElement>(".axonite-projects-task-top") ??
     card
   );
+}
+
+/**
+ * The mark of another team's task (`otherTeam`, see `foreignTasks.ts`) right after the
+ * tracker key: the team's sprint by name (else its tracker project), what it means in
+ * the tooltip; the card gets `is-foreign`.
+ */
+export function renderForeignMark(card: HTMLElement, task: StreamTask): void {
+  const other = task.otherTeam;
+  if (!other) return;
+  card.addClass("is-foreign");
+  const top = taskCardMarks(card);
+  const mark = createSpan({ cls: "axonite-projects-task-foreign" });
+  const key = top.querySelector(".axonite-projects-task-key");
+  if (key && key.parentElement === top) top.insertBefore(mark, key.nextSibling);
+  else top.prepend(mark);
+  setIcon(mark.createSpan({ cls: "axonite-projects-task-foreign-icon" }), "users");
+  mark.createSpan({ cls: "axonite-projects-task-foreign-name", text: otherTeamLabel(other) });
+  setTooltip(mark, otherTeamText(other));
 }
 
 /** The card's estimate chip — what a host turns into a field. */

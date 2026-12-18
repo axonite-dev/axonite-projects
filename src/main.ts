@@ -2778,6 +2778,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
           ["tracker_sprint_id", sprint?.id, now?.id],
           ["tracker_sprint_start", sprint?.start, now?.start],
           ["tracker_sprint_end", sprint?.end, now?.end],
+          ["tracker_sprint_board", sprint?.board, now?.board],
         ] as const) {
           if (value !== undefined && value !== was) set[field] = value;
           else if (value === undefined && was !== undefined) remove.push(field);

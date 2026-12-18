@@ -140,6 +140,7 @@ import {
   GanttViewState,
 } from "@/streamViewStore";
 import { burndownSprints, computeBurndown, type ForecastBasis } from "@/burndown";
+import { markForeignTasks, streamEpicOf } from "@/foreignTasks";
 import { streamHealth, type StreamHealth } from "@/streamHealth";
 import { attachFilterPopup } from "@/StreamsFilterPopup";
 
@@ -5445,7 +5446,12 @@ export class ProjectGanttView extends ItemView implements StreamsRefreshTarget {
       if (stream.status === "done" || stream.status === "canceled") continue;
       try {
         if (!this.repository.hasTaskBoard(stream.path)) continue;
-        const tasks = this.repository.listStreamTasks(stream.path, persons);
+        // Another team's tasks count nowhere (see `foreignTasks.ts`).
+        const tasks = markForeignTasks(
+          this.repository.listStreamTasks(stream.path, persons),
+          project.teams,
+          streamEpicOf(stream, project.streams),
+        );
         if (tasks.length === 0) continue;
         const burndown = computeBurndown(
           tasks,

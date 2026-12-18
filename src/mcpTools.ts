@@ -37,6 +37,8 @@ import {
   withPlannedSprints,
 } from "@/sprintPlan";
 import type { Sprint } from "@/teams";
+import { burndownTeam } from "@/burndown";
+import { markForeignTasks, streamEpicOf, withForeignOnOwnSprints } from "@/foreignTasks";
 import { autoLayoutPositions } from "@/taskLayout";
 import {
   filterTasks,
@@ -815,14 +817,23 @@ export function createMcpTools(host: McpHost): McpTool[] {
    * tracker's values (see `sprintPlan.ts`), `trackerSprint` the tracker's own.
    */
   const streamTasks = (home: StreamHome): StreamTask[] =>
-    repository.listStreamTasks(
-      home.stream.path,
-      new Set(home.project.persons.map((person) => person.path)),
+    markForeignTasks(
+      repository.listStreamTasks(
+        home.stream.path,
+        new Set(home.project.persons.map((person) => person.path)),
+      ),
+      home.project.teams,
+      streamEpicOf(home.stream, home.project.streams),
     );
 
   /** Lays out a stream's visible tasks anew, as the board's «Разложить автоматически». */
   const autoLayout = (home: StreamHome): void => {
-    const tasks = withPlannedSprints(streamTasks(home), sprintsOf(home.project));
+    const raw = streamTasks(home);
+    // As the board lays them out: another team's task in the stream team's sprint.
+    const tasks = withForeignOnOwnSprints(
+      withPlannedSprints(raw, sprintsOf(home.project)),
+      burndownTeam(raw, home.project.teams),
+    );
     const visible = filterTasks(tasks, host.taskFilter());
     const positions = new Map(Object.entries(host.taskPositions(home.stream.path)));
     const next = autoLayoutPositions(visible, positions, placeTasks(visible, positions));
@@ -1020,6 +1031,14 @@ export function createMcpTools(host: McpHost): McpTool[] {
       ...(place.path !== null ? { sprint_path: place.path } : {}),
       ...(task.group !== undefined ? { group: task.group } : {}),
       ...(task.substreamPath !== null ? { substream: task.substreamPath } : {}),
+      ...(raw.otherTeam
+        ? {
+            other_team: {
+              ...(raw.otherTeam.sprint ? { sprint: raw.otherTeam.sprint.name } : {}),
+              ...(raw.otherTeam.project ? { project: raw.otherTeam.project } : {}),
+            },
+          }
+        : {}),
       tracked: raw.trackerId !== undefined,
       ...(raw.trackerKey ? { tracker_key: raw.trackerKey } : {}),
       ...(raw.trackerUrl ? { tracker_url: raw.trackerUrl } : {}),
@@ -1224,7 +1243,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
       name: "list_tasks",
       title: "Задачи стрима",
       description: [
-        "Задачи стрима: путь, название, статус (todo / in_progress / review / done / canceled), оценка в SP, исполнитель, флаги (draft — не проработана, attention — вопрос к человеку, blocked — заблокирована извне, out_of_scope — вне объёма стрима), depends_on (пути задач, которых она ждёт), спринт (sprint, sprint_path), группа (group), tracked (из Jira) с ключом, ссылкой и статусом Jira, jira_changes — изменения, которые план ещё должен внести в Jira, started / finished — когда работа началась и закончилась, pull_requests с состоянием ревью.",
+        "Задачи стрима: путь, название, статус (todo / in_progress / review / done / canceled), оценка в SP, исполнитель, флаги (draft — не проработана, attention — вопрос к человеку, blocked — заблокирована извне, out_of_scope — вне объёма стрима), other_team (задача другой команды — её спринт sprint или проект Jira project: в объём, burndown и прогноз стрима не входит), depends_on (пути задач, которых она ждёт), спринт (sprint, sprint_path), группа (group), tracked (из Jira) с ключом, ссылкой и статусом Jira, jira_changes — изменения, которые план ещё должен внести в Jira, started / finished — когда работа началась и закончилась, pull_requests с состоянием ревью.",
         "Фильтры: status — только эти статусы; assignee — исполнитель (имя или путь; пустая строка — без исполнителя); sprint — спринт (название или путь; пустая строка — без спринта); flag — с этим флагом.",
       ].join("\n"),
       inputSchema: {

@@ -7163,3 +7163,35 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Another team's task (`foreignSprint`): its sprint, after the tracker key. */
+.axonite-projects-task-foreign {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 0 4px;
+  border-radius: var(--radius-s);
+  background-color: var(--background-modifier-hover);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.4;
+}
+
+.axonite-projects-task-foreign-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.axonite-projects-task-foreign-icon .svg-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.axonite-projects-task-foreign-name {
+  overflow: hidden;
+  max-width: 8em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

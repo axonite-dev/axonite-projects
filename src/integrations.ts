@@ -207,6 +207,8 @@ export interface TrackerSprintRef {
   start?: string;
   /** The last day, `YYYY-MM-DD` (local); absent while the sprint has no dates. */
   end?: string;
+  /** The board the sprint was made on (Jira's `boardId`), when the tracker says. */
+  board?: string;
 }
 
 /** A task of a container as the tracker has it, in the neutral shape the notes take. */

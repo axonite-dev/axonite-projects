@@ -99,11 +99,12 @@ export const TASK_FLAG_COLORS: Record<TaskFlag, string> = {
 
 /**
  * Whether the task counts towards its stream: one flagged `out_of_scope` (an epic's
- * issue the stream does not need) stays on the board but is left out of the burndown,
- * the stream's health and what the sprint plan says the stream takes and needs.
+ * issue the stream does not need) or another team's (`otherTeam`, see
+ * `foreignTasks.ts`) stays on the board but is left out of the burndown, the stream's
+ * health and what the sprint plan says the stream takes and needs.
  */
 export function inStreamScope(task: StreamTask): boolean {
-  return !task.flags.includes("out_of_scope");
+  return !task.flags.includes("out_of_scope") && task.otherTeam === undefined;
 }
 
 /** A task note of a stream. */
@@ -211,6 +212,20 @@ export interface StreamTask {
    * own stream counts, else `null`. Filled by the repository.
    */
   substreamPath: string | null;
+  /**
+   * Set on another team's task — the feature's work another team does (see
+   * `markForeignTasks` in `foreignTasks.ts`). Not a frontmatter field: set by the
+   * readers that know the project's teams and the stream's epic.
+   */
+  otherTeam?: OtherTeam;
+}
+
+/** Why a task is another team's: its sprint (another team's), its tracker project (another than the epic's). */
+export interface OtherTeam {
+  /** The tracker's sprint the task stands in, when it is in one. */
+  sprint?: TaskSprint;
+  /** The issue's tracker project, when it is another than the stream's epic's. */
+  project?: string;
 }
 
 /** A description the note and the tracker disagree on, both as Markdown. */
@@ -269,6 +284,8 @@ export interface TaskSprint {
   name: string;
   start?: string;
   end?: string;
+  /** `tracker_sprint_board`: the board the sprint was made on (Jira's `boardId`), when known. */
+  board?: string;
 }
 
 function asTrimmedString(value: unknown): string | undefined {
@@ -377,6 +394,7 @@ function parseTaskSprint(fm: RawFrontmatter): TaskSprint | undefined {
     name,
     start: asIsoDate(fm.tracker_sprint_start),
     end: asIsoDate(fm.tracker_sprint_end),
+    board: asTrimmedString(fm.tracker_sprint_board),
   };
 }
 
@@ -950,7 +968,9 @@ export function compareSprints(a: TaskSprint, b: TaskSprint): number {
  * stand right under them, an empty row apart (from the top in a column of their own),
  * since the board put them under rows the projection may have taken elsewhere. Nothing is stored — the
  * projection is a reading of the board, and a link whose waiting task now stands in its
- * predecessor's column or left of it is a conflict as on the board itself.
+ * predecessor's column or left of it is a conflict as on the board itself; so is one
+ * waiting for another team's open task (`otherTeam`) in its sprint or an earlier
+ * one, since that task is ready only at its sprint's end.
  */
 export function projectOnSprints(
   tasks: readonly StreamTask[],
@@ -970,6 +990,7 @@ export function projectOnSprints(
   const order: (TaskSprint | null)[] = [...[...sprints.values()].sort(compareSprints), null];
 
   const slotOf = new Map<string, number>();
+  const groupIndexOf = new Map<string, number>();
   const groups: SprintGroup[] = [];
   let cursor = 0;
   for (const sprint of order) {
@@ -982,6 +1003,7 @@ export function projectOnSprints(
       slotOf.set(task.path, column.get(placement.slotOf.get(task.path) ?? 0) ?? cursor);
     }
     const span = Math.max(1, slots.length);
+    for (const task of list) groupIndexOf.set(task.path, groups.length);
     groups.push({ sprint, first: cursor, span, count: list.length });
     cursor += span;
   }
@@ -989,8 +1011,20 @@ export function projectOnSprints(
   const rowOf = liftUnlinked(slotOf, placement);
   const cells = new Map<string, string>();
   for (const [path, slot] of slotOf) cells.set(cellKey(slot, rowOf.get(path) ?? 0), path);
+  // Another team's open task is ready only at its sprint's end, which falls in the group
+  // it stands in: a task of the stream waiting for it stands in a later sprint, or the
+  // future.
+  const byPath = new Map(tasks.map((task) => [task.path, task]));
+  const future = groups.length - 1;
+  const waitsTooEarly = (link: TaskLink): boolean => {
+    const from = byPath.get(link.from);
+    if (!from?.otherTeam || from.status === "done" || from.status === "canceled") return false;
+    if (byPath.get(link.to)?.otherTeam) return false;
+    const group = groupIndexOf.get(link.to);
+    return group !== undefined && group !== future && group <= (groupIndexOf.get(link.from) ?? 0);
+  };
   const conflicts = placement.links.filter(
-    (link) => (slotOf.get(link.to) ?? 0) <= (slotOf.get(link.from) ?? 0),
+    (link) => (slotOf.get(link.to) ?? 0) <= (slotOf.get(link.from) ?? 0) || waitsTooEarly(link),
   );
   return {
     // The projection moves tasks between columns and rows: a group is gathered anew.
