@@ -59,6 +59,7 @@ import {
   groupNames,
 } from "@/taskGroups";
 import { GroupNameModal } from "@/GroupNameModal";
+import { RedundantLinksModal } from "@/RedundantLinksModal";
 import { roundedPath, RouteEdge, RouteGrid, routeHops, routeLinks, RouteSpan } from "@/taskRoutes";
 import {
   formatEstimate,
@@ -72,6 +73,7 @@ import {
   placeTasks,
   dropPositions,
   prunePositions,
+  redundantLinks,
   sortPositionsByKey,
   StreamTask,
   TASK_FLAG_ICONS,
@@ -1068,7 +1070,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     add.addEventListener("click", () => this.openDraft(0, 0));
   }
 
-  /** The header's automatic layout, undo and redo. */
+  /** The header's removal of the transitive links, automatic layout, undo and redo. */
   private renderLayoutTools(header: HTMLElement): void {
     const group = header.createDiv({ cls: "axonite-projects-tasks-layout" });
     const button = (icon: string, tip: string, enabled: boolean, run: () => void): void => {
@@ -1079,6 +1081,10 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       el.disabled = !enabled;
       el.addEventListener("click", run);
     };
+    const redundant = redundantLinks(this.visible).length;
+    button("unlink", `Удалить транзитивные связи: ${redundant}`, redundant > 0, () =>
+      this.dropRedundantLinks(),
+    );
     button(
       "wand-sparkles",
       "Разложить автоматически: по зависимостям, с короткими стрелками и меньшим числом пересечений",
@@ -2434,6 +2440,49 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         }),
     );
     menu.showAtMouseEvent(event);
+  }
+
+  /**
+   * Drops the visible tasks' transitive links (see `redundantLinks`) once confirmed. Those
+   * in Jira become changes to send, like any link dropped here.
+   */
+  private dropRedundantLinks(): void {
+    const found = redundantLinks(this.visible);
+    if (found.length === 0) return;
+    const stream = this.streamPath;
+    const byPath = new Map(this.tasks.map((task) => [task.path, task]));
+    const inTracker = found.some(({ from, to }) => {
+      const [pred, task] = [byPath.get(from), byPath.get(to)];
+      if (!pred || !task || !isTrackerTask(pred) || !isTrackerTask(task)) return false;
+      return (
+        !task.localDependsOnPaths.includes(from) &&
+        !(task.trackerLinkChanges ?? []).some((change) => change.added && change.path === from)
+      );
+    });
+    const rows = found.map(({ from, to, via }) => ({
+      task: this.taskTitle(to),
+      predecessor: this.taskTitle(from),
+      via: via.map((path) => this.taskTitle(path)),
+    }));
+    new RedundantLinksModal(this.app, rows, inTracker, () => {
+      if (this.streamPath !== stream) return;
+      // The notes may have changed meanwhile: only what was confirmed and still holds goes.
+      const confirmed = new Set(found.map(taskLinkKey));
+      const drop = new Map<string, Set<string>>();
+      for (const link of redundantLinks(this.visible)) {
+        if (!confirmed.has(taskLinkKey(link))) continue;
+        drop.set(link.to, (drop.get(link.to) ?? new Set()).add(link.from));
+      }
+      const waiting = this.tasks.filter((task) => drop.has(task.path));
+      void this.run(async () => {
+        for (const task of waiting) {
+          await this.repository.setTaskDependencies(
+            task,
+            task.dependsOnPaths.filter((path) => !drop.get(task.path)?.has(path)),
+          );
+        }
+      });
+    }).open();
   }
 
   /**

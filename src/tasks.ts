@@ -1370,6 +1370,72 @@ export function taskDependencyTargets(from: string, tasks: readonly StreamTask[]
   return targets;
 }
 
+/** A link the others make superfluous, and the tasks (paths) the order still goes through. */
+export interface RedundantLink extends TaskLink {
+  via: string[];
+}
+
+/**
+ * The transitive links among `tasks`: `to` waits for `from` directly and also through
+ * other tasks, so dropping all of them together leaves the order as it is. A canceled
+ * task keeps no order, so a chain through one does not count. A link the tracker may
+ * have (not kept here only, neither end `local_only`) needs a chain of such links — else
+ * the tracker would lose the order. Links are taken out one by one, each weighed against
+ * those still left, so a cycle (a hand edit) is not dropped whole.
+ */
+export function redundantLinks(tasks: readonly StreamTask[]): RedundantLink[] {
+  const byPath = new Map(tasks.map((task) => [task.path, task]));
+  const shared = (from: string, to: string): boolean => {
+    const waiting = byPath.get(to);
+    return (
+      !waiting?.localOnly &&
+      !byPath.get(from)?.localOnly &&
+      !waiting?.localDependsOnPaths.includes(from)
+    );
+  };
+  // Each task's predecessors, less the links already found superfluous.
+  const preds = new Map(
+    tasks.map((task) => [
+      task.path,
+      new Set(task.dependsOnPaths.filter((path) => path !== task.path && byPath.has(path))),
+    ]),
+  );
+  /** The shortest chain from `from` to `to` other than their own link: the tasks between. */
+  const chain = ({ from, to }: TaskLink): string[] | null => {
+    const sharedOnly = shared(from, to);
+    // Backwards from `to`; `next` — the task a visited one leads to.
+    const next = new Map<string, string>();
+    const queue = [to];
+    for (let i = 0; i < queue.length; i++) {
+      const path = queue[i];
+      for (const pred of preds.get(path) ?? []) {
+        if (pred === to || next.has(pred) || (path === to && pred === from)) continue;
+        if (sharedOnly && !shared(pred, path)) continue;
+        if (pred === from) {
+          const via: string[] = [];
+          for (let step = path; step !== to; step = next.get(step) as string) via.push(step);
+          return via;
+        }
+        if (byPath.get(pred)?.status === "canceled") continue;
+        next.set(pred, path);
+        queue.push(pred);
+      }
+    }
+    return null;
+  };
+  const dropped: TaskLink[] = [];
+  for (const task of tasks) {
+    for (const from of [...(preds.get(task.path) ?? [])]) {
+      const link = { from, to: task.path };
+      if (chain(link) === null) continue;
+      preds.get(task.path)?.delete(from);
+      dropped.push(link);
+    }
+  }
+  // The chains are read over what is left, so none goes through another dropped link.
+  return dropped.map((link) => ({ ...link, via: chain(link) ?? [] }));
+}
+
 /**
  * The tasks screens' filter — one for every project and stream, kept in `data.json`:
  * the statuses whose tasks are hidden. By default the canceled ones.

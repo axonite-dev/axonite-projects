@@ -5382,6 +5382,23 @@
   pointer-events: none;
 }
 
+/* The confirmation of dropping the transitive links. */
+.axonite-projects-redundant-links {
+  max-height: 50vh;
+  margin: 0 0 var(--size-4-4);
+  padding-left: var(--size-4-5);
+  overflow-y: auto;
+}
+
+.axonite-projects-redundant-links li {
+  margin-bottom: var(--size-4-2);
+}
+
+.axonite-projects-redundant-links-via {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
 /* ---------- Планирование спринта (SprintPlanView) ---------- */
 
 .axonite-projects-plan.view-content {
