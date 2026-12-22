@@ -2302,15 +2302,56 @@ export class ProjectsRepository {
 
   /** Moves a task note to the trash and drops the links of the stream's other tasks to it. */
   async deleteTask(task: StreamTask, siblings: readonly StreamTask[]): Promise<void> {
+    await this.deleteTasks([task], siblings);
+  }
+
+  /**
+   * Moves the notes of `tasks` to the trash and drops the links of the stream's other
+   * tasks to them, each note written once. Returns how many `depends_on` entries each
+   * rewritten note is left with, by its path.
+   */
+  async deleteTasks(
+    tasks: readonly StreamTask[],
+    siblings: readonly StreamTask[],
+  ): Promise<Map<string, number>> {
+    const gone = new Set(tasks.map((task) => task.path));
+    const rewritten = new Map<string, number>();
     for (const sibling of siblings) {
-      if (sibling.path === task.path || !sibling.dependsOnPaths.includes(task.path)) continue;
-      await this.setTaskDependencies(
-        sibling,
-        sibling.dependsOnPaths.filter((path) => path !== task.path),
-      );
+      if (gone.has(sibling.path)) continue;
+      const kept = sibling.dependsOnPaths.filter((path) => !gone.has(path));
+      if (kept.length === sibling.dependsOnPaths.length) continue;
+      await this.setTaskDependencies(sibling, kept);
+      rewritten.set(sibling.path, kept.length + sibling.danglingDependsOn.length);
     }
-    const file = this.app.vault.getAbstractFileByPath(task.path);
-    if (file instanceof TFile) await this.app.fileManager.trashFile(file);
+    for (const path of gone) {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      if (file instanceof TFile) await this.app.fileManager.trashFile(file);
+    }
+    return rewritten;
+  }
+
+  /**
+   * Moves a task note into the `Tasks/` of another top-level stream (a taken name gets
+   * « 2», …): its `stream` is re-pointed and its `substream`, a stage of the old stream,
+   * dropped; everything else stays. Returns the note's path afterwards.
+   *
+   * @throws {EntityCreateError} for a stream without tasks of its own or a missing note.
+   */
+  async moveTaskToStream(path: string, streamPath: string): Promise<string> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    const stream = this.app.vault.getAbstractFileByPath(streamPath);
+    const dir = this.topStreamDir(streamPath);
+    if (!(file instanceof TFile) || !(stream instanceof TFile) || dir === null) {
+      throw new EntityCreateError(`Не удалось перенести задачу ${path} в ${streamPath}.`);
+    }
+    const target = this.freeTaskPath(dir, file.basename);
+    await this.ensureFolder(buildTaskPath(dir, file.basename).folder);
+    await this.app.fileManager.renameFile(file, target);
+    await this.updateTask(target, (fm) => {
+      fm.stream = this.streamLink(stream, target);
+      delete fm.substream;
+    });
+    return target;
   }
 
   /**

@@ -266,6 +266,14 @@ export interface TasksProvider {
     changedWithinMinutes?: number,
     knownPullRequests?: ReadonlyMap<string, string>,
   ): Promise<TrackerIssue[]>;
+  /**
+   * The containers the issues `ids` are in now, by issue id: `null` for an issue in none;
+   * an issue the tracker does not show (deleted, or no access) is left out.
+   */
+  fetchContainers(
+    auth: IntegrationAuth,
+    ids: readonly string[],
+  ): Promise<Map<string, { id: string; key: string } | null>>;
   /** Every status of the tracker's project `projectKey` (over all its issue types). */
   projectStatuses(auth: IntegrationAuth, projectKey: string): Promise<TrackerStatus[]>;
   /** The users found by `email` (the search matches it even where the tracker hides addresses). */

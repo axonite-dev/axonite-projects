@@ -912,6 +912,9 @@ function reconcileQuery(base: string): string {
     .join("");
 }
 
+/** How many issues one bulk fetch takes (Jira's cap). */
+const BULK_FETCH_ISSUES = 100;
+
 /** A JQL string literal. */
 function jqlString(value: string): string {
   return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
@@ -1030,6 +1033,34 @@ export const jiraTasks: TasksProvider = {
     );
     const issues = read.filter((issue): issue is TrackerIssue => issue !== null);
     return issues;
+  },
+
+  /** `POST /rest/api/3/issue/bulkfetch` with the `parent` alone — read past the search's lag. */
+  async fetchContainers(
+    auth: IntegrationAuth,
+    ids: readonly string[],
+  ): Promise<Map<string, { id: string; key: string } | null>> {
+    const result = new Map<string, { id: string; key: string } | null>();
+    for (let from = 0; from < ids.length; from += BULK_FETCH_ISSUES) {
+      const body = asObject(
+        await postJson("Jira", `${siteBase(auth)}/rest/api/3/issue/bulkfetch`, xsrfFree(auth), {
+          issueIdsOrKeys: ids.slice(from, from + BULK_FETCH_ISSUES),
+          fields: ["parent"],
+        }),
+      );
+      for (const raw of asArray(body?.issues)) {
+        const item = asObject(raw);
+        const id = asText(item?.id);
+        const fields = asObject(item?.fields);
+        if (!id || !fields) continue;
+        const parent = asObject(fields.parent);
+        const parentId = asText(parent?.id);
+        const key = asText(parent?.key);
+        if (!parent) result.set(id, null);
+        else if (parentId && key) result.set(id, { id: parentId, key });
+      }
+    }
+    return result;
   },
 
   /** `GET /rest/api/3/project/{key}/statuses`: the statuses of every issue type, each once. */

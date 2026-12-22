@@ -73,6 +73,13 @@ export interface TrackerBase {
   diverged?: boolean;
   /** Tracker ids of the issues it waits for, sorted. */
   dependsOn: string[];
+  /** The container (Jira's epic key) it was pulled from; absent in a base of an earlier version. */
+  epic?: string;
+}
+
+/** `true` when two container keys are the same one, whatever their case. */
+export function sameEpic(a: string | undefined, b: string | undefined): boolean {
+  return a !== undefined && b !== undefined && a.trim().toUpperCase() === b.trim().toUpperCase();
 }
 
 /** The key of a task's base in the store: the tracker and its id. */
@@ -97,6 +104,7 @@ export function sanitizeTrackerBases(raw: unknown): Record<string, TrackerBase> 
       description: item.description,
       dependsOn,
       ...(item.diverged === true ? { diverged: true } : {}),
+      ...(typeof item.epic === "string" ? { epic: item.epic } : {}),
     };
   }
   return out;

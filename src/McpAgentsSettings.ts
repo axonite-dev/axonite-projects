@@ -162,7 +162,7 @@ export class McpAgentsSection {
         tooltip = "Переподключить";
         break;
       case "missing":
-        tooltip = `Не найдена команда ${agent.binary}`;
+        tooltip = agent.missing;
         break;
       case "unsupported":
         tooltip = "Подключать агентов из настроек можно только на macOS и Linux";

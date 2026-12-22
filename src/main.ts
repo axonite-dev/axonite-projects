@@ -106,6 +106,7 @@ import {
   remapTaskSlots,
   sanitizeTaskFilter,
   sanitizeTaskSlots,
+  StreamTask,
   serializePullRequests,
   TaskFilter,
   TaskPosition,
@@ -117,6 +118,7 @@ import {
   LocalTaskState,
   PersonMatchReport,
   planTaskPull,
+  sameEpic,
   projectKeyOf,
   readDescription,
   sameName,
@@ -2220,14 +2222,19 @@ export default class AxoniteProjectsPlugin extends Plugin {
 
   /** Waits (at most `TASK_INDEX_TIMEOUT`) until the cache knows the notes `ids` by their `tracker_id`. */
   private async taskIdsIndexed(ids: ReadonlyMap<string, string>): Promise<void> {
-    const deadline = Date.now() + TASK_INDEX_TIMEOUT;
-    const behind = (): boolean =>
+    await this.untilIndexed(() =>
       [...ids].some(([path, id]) => {
         const file = this.app.vault.getAbstractFileByPath(path);
         if (!(file instanceof TFile)) return false;
         const known: unknown = this.app.metadataCache.getFileCache(file)?.frontmatter?.tracker_id;
         return String(known) !== id;
-      });
+      }),
+    );
+  }
+
+  /** Waits (at most `TASK_INDEX_TIMEOUT`) while the cache is `behind` the notes just written. */
+  private async untilIndexed(behind: () => boolean): Promise<void> {
+    const deadline = Date.now() + TASK_INDEX_TIMEOUT;
     while (behind() && Date.now() < deadline) {
       await new Promise((resolve) => window.setTimeout(resolve, 50));
     }
@@ -2376,7 +2383,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
    * search by email, a name match, or a person made from Jira — `resolveJiraAssignees`).
    * Every run reads the whole epic — cheap, since unchanged pull requests are not read
    * again — so pull requests added in Jira, which leave an issue's `updated` as it was,
-   * are not missed. A stream's failure is kept in {@link trackerTasksState}; nothing is deleted.
+   * are not missed. A stream's failure is kept in {@link trackerTasksState}. A task whose
+   * issue left the epic leaves the stream too — see {@link releaseMovedTasks}.
    * `onlyProject` (a project's folder) narrows the run to that project's streams.
    */
   syncStreamTasks(notify = false, onlyStream?: string, onlyProject?: string): Promise<void> {
@@ -2453,8 +2461,17 @@ export default class AxoniteProjectsPlugin extends Plugin {
           }
           for (const { stream, issues } of pulled) {
             try {
+              await this.claimMovedTasks(project, stream, issues);
+              // What left could not be read — the epic's own issues are pulled all the same.
+              let unreleased: unknown = null;
+              try {
+                await this.releaseMovedTasks(project, stream, issues, auth, provider);
+              } catch (error) {
+                unreleased = error ?? new Error("не удалось проверить ушедшие из эпика задачи");
+              }
               written += await this.applyStreamPull(project, stream, issues, assignees);
-              this.trackerTasksState.set(stream.path, { at: new Date() });
+              if (unreleased !== null) fail(stream, unreleased);
+              else this.trackerTasksState.set(stream.path, { at: new Date() });
             } catch (error) {
               fail(stream, error);
             }
@@ -2664,6 +2681,150 @@ export default class AxoniteProjectsPlugin extends Plugin {
   }
 
   /**
+   * Moves into `stream` the notes of the pulled `issues` that another stream of the
+   * project still holds — the issue was moved to this epic — so no second note is made.
+   * A stream linked to the same epic keeps its own.
+   */
+  private async claimMovedTasks(
+    project: Project,
+    stream: Stream,
+    issues: readonly TrackerIssue[],
+  ): Promise<void> {
+    const personPaths = new Set(project.persons.map((person) => person.path));
+    const own = new Set(
+      this.repository.listStreamTasks(stream.path, personPaths).map((task) => task.trackerId),
+    );
+    const wanted = new Set(issues.map((issue) => issue.id).filter((id) => !own.has(id)));
+    if (wanted.size === 0) return;
+    const moved = new Map<string, string>();
+    for (const other of project.streams) {
+      if (other.path === stream.path || !this.repository.canHaveTasks(other.path)) continue;
+      if (sameEpic(other.trackerParent, stream.trackerParent)) continue;
+      for (const task of this.repository.listStreamTasks(other.path, personPaths)) {
+        const id = task.trackerId;
+        if (!isTrackerTask(task) || id === undefined || !wanted.delete(id)) continue;
+        moved.set(await this.moveTrackerTask(task.path, other, stream), id);
+      }
+    }
+    if (moved.size > 0) await this.taskIdsIndexed(moved);
+  }
+
+  /**
+   * Takes out of `stream` the tasks whose issues are no longer among its epic's
+   * `issues`: Jira is asked where each is now, and one in another epic (or in none) goes
+   * to the project's stream linked to that epic, else to the trash, its unsent drafts
+   * kept for the sprint plan's «Вне стримов». An issue Jira does not show (deleted, or no
+   * access) keeps its note, as does one pulled from another epic — the stream's epic was
+   * changed, the issue did not move.
+   */
+  private async releaseMovedTasks(
+    project: Project,
+    stream: Stream,
+    issues: readonly TrackerIssue[],
+    auth: IntegrationAuth,
+    provider: TasksProvider,
+  ): Promise<void> {
+    const epic = stream.trackerParent;
+    if (epic === undefined) return;
+    const inEpic = new Set(issues.map((issue) => issue.id));
+    const personPaths = new Set(project.persons.map((person) => person.path));
+    const tasks = this.repository.listStreamTasks(stream.path, personPaths);
+    const missing = tasks.filter((task) => {
+      if (!isTrackerTask(task) || inEpic.has(task.trackerId as string)) return false;
+      const from = this.trackerBases[baseKey(TRACKER_JIRA, task.trackerId as string)]?.epic;
+      return (
+        from === undefined ||
+        sameEpic(from, epic) ||
+        // Pulled by the stream of its new epic already: this note is the second one.
+        project.streams.some(
+          (other) => other.path !== stream.path && sameEpic(other.trackerParent, from),
+        )
+      );
+    });
+    if (missing.length === 0) return;
+    const containers = await provider.fetchContainers(
+      auth,
+      missing.map((task) => task.trackerId as string),
+    );
+    const moved = new Map<string, string>();
+    const gone: { task: StreamTask; held: boolean }[] = [];
+    for (const task of missing) {
+      const id = task.trackerId as string;
+      const now = containers.get(id);
+      if (now === undefined) continue;
+      // Still in the epic: the search has not caught up with a fresh issue.
+      if (now !== null && (sameEpic(now.key, epic) || now.id === epic.trim())) continue;
+      const target =
+        now === null
+          ? undefined
+          : project.streams.find(
+              (other) =>
+                other.path !== stream.path &&
+                (other.tracker ?? TRACKER_JIRA) === TRACKER_JIRA &&
+                (sameEpic(other.trackerParent, now.key) || other.trackerParent === now.id) &&
+                this.repository.canHaveTasks(other.path),
+            );
+      // The stream of the new epic may have pulled the issue into a note of its own already.
+      const held =
+        target !== undefined &&
+        this.repository
+          .listStreamTasks(target.path, personPaths)
+          .some((other) => other.trackerId === id);
+      if (target && !held) moved.set(await this.moveTrackerTask(task.path, stream, target), id);
+      else gone.push({ task, held });
+    }
+    if (moved.size > 0) await this.taskIdsIndexed(moved);
+    if (gone.length > 0) {
+      const movedIds = new Set(moved.values());
+      const left = await this.repository.deleteTasks(
+        gone.map((item) => item.task),
+        tasks.filter((task) => !movedIds.has(task.trackerId ?? "")),
+      );
+      for (const { task, held } of gone) {
+        // The other note goes by the same base.
+        if (held) continue;
+        const id = task.trackerId as string;
+        const drafts: OutsidePlan = {};
+        const sprint = task.planSprint === PLAN_NONE ? PLAN_NONE : task.planSprintPath;
+        if (sprint) drafts.sprint = sprint;
+        if (task.planEstimate !== undefined) drafts.estimate = task.planEstimate ?? PLAN_NONE;
+        const assignee = task.planAssignee === PLAN_NONE ? PLAN_NONE : task.planAssigneePath;
+        if (assignee) drafts.assignee = assignee;
+        if (task.planStatus !== undefined) drafts.status = task.planStatus;
+        if (Object.keys(drafts).length > 0) this.outsidePlans[outsidePath(id)] = drafts;
+        delete this.trackerBases[baseKey(TRACKER_JIRA, id)];
+        delete this.trackerPrStamps[baseKey(TRACKER_JIRA, id)];
+      }
+      // The pull reads the links next: wait for the rewritten ones.
+      await this.untilIndexed(() =>
+        this.repository
+          .listStreamTasks(stream.path, personPaths)
+          .some((task) => left.has(task.path) && task.dependsOn.length !== left.get(task.path)),
+      );
+    }
+    if (moved.size + gone.length === 0) return;
+    const parts = [
+      ...(moved.size > 0 ? [`перенесено в стримы их новых эпиков — ${moved.size}`] : []),
+      ...(gone.length > 0 ? [`убрано в корзину — ${gone.length}`] : []),
+    ];
+    new Notice(
+      `Axonite Projects: задачи ушли из эпика ${epic} («${stream.title}»): ${parts.join(", ")}.`,
+    );
+  }
+
+  /** Moves a tracked task's note from one stream to another, its place on the board with it. */
+  private async moveTrackerTask(path: string, from: Stream, to: Stream): Promise<string> {
+    const position = this.taskSlots[from.path]?.[path];
+    const after = await this.repository.moveTaskToStream(path, to.path);
+    if (position !== undefined) {
+      delete this.taskSlots[from.path]?.[path];
+      delete this.taskSlots[from.path]?.[after];
+      (this.taskSlots[to.path] ??= {})[after] = position;
+    }
+    return after;
+  }
+
+  /**
    * Writes the pulled `issues` into the task notes of `stream`: makes the notes of the
    * new ones, rewrites the tracker's fields of the known ones and the shared fields
    * `planTaskPull` takes, then their links. Returns how many notes were written.
@@ -2867,7 +3028,10 @@ export default class AxoniteProjectsPlugin extends Plugin {
         delete this.outsidePlans[outsidePath(issue.id)];
         touched = true;
       }
-      this.trackerBases[baseKey(TRACKER_JIRA, issue.id)] = plan.base;
+      this.trackerBases[baseKey(TRACKER_JIRA, issue.id)] = {
+        ...plan.base,
+        ...(stream.trackerParent !== undefined ? { epic: stream.trackerParent } : {}),
+      };
       if (issue.pullRequestsStamp !== undefined) {
         this.trackerPrStamps[baseKey(TRACKER_JIRA, issue.id)] = issue.pullRequestsStamp;
       }
