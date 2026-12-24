@@ -2,9 +2,11 @@ import {
   App,
   debounce,
   Editor,
+  getFrontMatterInfo,
   MarkdownView,
   Menu,
   Notice,
+  parseYaml,
   Platform,
   Plugin,
   TFile,
@@ -36,6 +38,7 @@ import {
   LogEntry,
   parseStreamFrontmatter,
   Project,
+  RawFrontmatter,
   Stream,
   StreamDates,
   StreamRef,
@@ -309,6 +312,20 @@ export interface McpState {
 
 /** The least time a start / stop / restart is shown for, ms. */
 const MCP_MIN_TRANSITION_MS = 400;
+
+/**
+ * The stream reference of a note read from its `content`, or `null` when its frontmatter
+ * is not a stream's. Not from the metadata cache: `getFileCache` gives `null` between a
+ * write and the end of its indexing, so right after one the cache cannot be asked.
+ */
+function streamRefOfContent(path: string, content: string): StreamRef | null {
+  try {
+    const fm: unknown = parseYaml(getFrontMatterInfo(content).frontmatter);
+    return streamRefOf(path, (fm ?? undefined) as RawFrontmatter | undefined);
+  } catch {
+    return null;
+  }
+}
 
 /** Ribbon tooltip and header of the projects menu. */
 const PROJECTS_MENU_TITLE = "Проекты";
@@ -1111,11 +1128,17 @@ export default class AxoniteProjectsPlugin extends Plugin {
             }
           },
           taskFilter: () => this.taskFilter,
-          setStreamDates: (path, dates, reason) => this.writeStreamDates(path, dates, reason),
+          setStreamDates: async (path, dates, reason) => {
+            const changed = await this.writeStreamDates(path, dates, reason);
+            await this.substreamLogQueue;
+            return changed;
+          },
           addStreamLog: async (path, text) => {
             const file = this.app.vault.getAbstractFileByPath(path);
             if (!(file instanceof TFile)) throw new LogEntryError("Заметка стрима не найдена.");
             await this.addLogEntry(file, text);
+            // The parent's copy too, so the tool answers with both notes written.
+            await this.substreamLogQueue;
           },
         }),
       });
@@ -3742,7 +3765,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
     // Keep the watcher's baseline ahead of the write so it does not re-emit
     // this change as a manual edit — the event is emitted here.
     this.statusWatcher.syncLogSnapshot(file.path, logged.content);
-    const stream = streamRefOf(file.path, this.app.metadataCache.getFileCache(file)?.frontmatter);
+    const stream = streamRefOfContent(file.path, logged.content);
     if (stream) this.events.emitLogEntry({ ...logged.change, stream });
     return true;
   }
@@ -3893,7 +3916,9 @@ export default class AxoniteProjectsPlugin extends Plugin {
 
   // --- Public API: change-log entries of a stream note (Task 8) ----------------
   // Each mutation writes through the repository, refreshes the watcher's snapshot
-  // (so it does not re-emit the same change), and fires a `log-entry` event.
+  // (so it does not re-emit the same change), and fires a `log-entry` event. The
+  // stream reference is read before the write, so an unreadable note is refused
+  // untouched and a written entry never ends in an error.
   // Documented in `docs/log-events-api.md`.
 
   /** Reads the change-log entries of a stream note, in file order. */
@@ -3906,32 +3931,30 @@ export default class AxoniteProjectsPlugin extends Plugin {
   async addLogEntry(file: TFile, text: string): Promise<LogEntry> {
     this.requireStream(file);
     if (!text.trim()) throw new LogEntryError("Текст записи пуст.");
+    const stream = await this.readStreamRef(file);
     const { entry, content } = await this.repository.appendLog(file, text);
     this.statusWatcher.syncLogSnapshot(file.path, content);
-    this.events.emitLogEntry({ op: "add", stream: this.streamRefOrThrow(file), entry });
+    this.events.emitLogEntry({ op: "add", stream, entry });
     return entry;
   }
 
   /** Replaces the text of the entry at `index`; emits an `update` event. */
   async updateLogEntry(file: TFile, index: number, text: string): Promise<LogEntry> {
     this.requireStream(file);
+    const stream = await this.readStreamRef(file);
     const { entry, previous, content } = await this.repository.replaceLog(file, index, text);
     this.statusWatcher.syncLogSnapshot(file.path, content);
-    this.events.emitLogEntry({
-      op: "update",
-      stream: this.streamRefOrThrow(file),
-      entry,
-      previous,
-    });
+    this.events.emitLogEntry({ op: "update", stream, entry, previous });
     return entry;
   }
 
   /** Removes the entry at `index`; emits a `delete` event. */
   async deleteLogEntry(file: TFile, index: number): Promise<LogEntry> {
     this.requireStream(file);
+    const stream = await this.readStreamRef(file);
     const { entry, content } = await this.repository.removeLog(file, index);
     this.statusWatcher.syncLogSnapshot(file.path, content);
-    this.events.emitLogEntry({ op: "delete", stream: this.streamRefOrThrow(file), entry });
+    this.events.emitLogEntry({ op: "delete", stream, entry });
     return entry;
   }
 
@@ -3943,6 +3966,8 @@ export default class AxoniteProjectsPlugin extends Plugin {
    */
   private async mirrorToParent(event: LogEntryEvent): Promise<void> {
     try {
+      // The event follows a write, and the tree leaves out a note being indexed.
+      await this.streamsIndexed(event.stream.path);
       const project = this.repository
         .buildTree()
         .projects.find((candidate) => candidate.streams.some((s) => s.path === event.stream.path));
@@ -3956,10 +3981,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       const mirrored = await this.repository.mirrorSubstreamLog(parentFile, childFile, event);
       if (!mirrored) return;
       this.statusWatcher.syncLogSnapshot(parentFile.path, mirrored.content);
-      const stream = streamRefOf(
-        parentFile.path,
-        this.app.metadataCache.getFileCache(parentFile)?.frontmatter,
-      );
+      const stream = streamRefOfContent(parentFile.path, mirrored.content);
       if (stream) this.events.emitLogEntry({ ...mirrored.change, stream });
     } catch (error) {
       if (error instanceof RootFolderMissingError) return;
@@ -3977,9 +3999,27 @@ export default class AxoniteProjectsPlugin extends Plugin {
     }
   }
 
-  /** Builds the stream reference for a log event, or throws if the frontmatter is unreadable. */
-  private streamRefOrThrow(file: TFile): StreamRef {
-    const ref = streamRefOf(file.path, this.app.metadataCache.getFileCache(file)?.frontmatter);
+  /**
+   * Waits ({@link untilIndexed}) until the metadata cache holds every stream note of the
+   * project the note at `path` belongs to.
+   */
+  private async streamsIndexed(path: string): Promise<void> {
+    const folder = this.repository.projectFolderForPath(path);
+    const files = this.app.vault
+      .getMarkdownFiles()
+      .filter(
+        (file) =>
+          this.repository.isStreamPath(file) &&
+          this.repository.projectFolderForPath(file.path) === folder,
+      );
+    await this.untilIndexed(() =>
+      files.some((file) => this.app.metadataCache.getFileCache(file) === null),
+    );
+  }
+
+  /** Reads the stream reference for a log event from the note; throws if it is unreadable. */
+  private async readStreamRef(file: TFile): Promise<StreamRef> {
+    const ref = streamRefOfContent(file.path, await this.app.vault.read(file));
     if (!ref) throw new LogEntryError("Не удалось прочитать данные стрима из frontmatter.");
     return ref;
   }

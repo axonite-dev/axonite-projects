@@ -77,11 +77,11 @@ export interface McpHost {
   taskFilter(): TaskFilter;
   /**
    * Writes a stream's `start` / `end` (`null` clears them) the way the Gantt does: a 📅
-   * change-log entry ending with `reason`, copied into the parent's log. Returns whether
-   * the dates changed.
+   * change-log entry ending with `reason`, copied into the parent's log. Resolves once the
+   * copy is written too; returns whether the dates changed.
    */
   setStreamDates(path: string, dates: StreamDates | null, reason?: string): Promise<boolean>;
-  /** Appends an entry to a stream's change log (copied into the parent's log). */
+  /** Appends an entry to a stream's change log; resolves once the parent's copy is written too. */
   addStreamLog(path: string, text: string): Promise<void>;
 }
 
@@ -1857,9 +1857,10 @@ export function createMcpTools(host: McpHost): McpTool[] {
           if (text.trim().length === 0) throw new McpToolError("Текст записи пуст.");
           const file = app.vault.getAbstractFileByPath(stream.path);
           if (!(file instanceof TFile)) throw new McpToolError("Заметка стрима пропала.");
-          const before = await watch.snapshot([stream.path]);
+          const paths = [stream.path, ...(stream.parentPath ? [stream.parentPath] : [])];
+          const before = await watch.snapshot(paths);
           await host.addStreamLog(stream.path, text);
-          await watch.settle([stream.path], before);
+          await watch.settle(paths, before);
           return {
             path: stream.path,
             title: stream.title,
