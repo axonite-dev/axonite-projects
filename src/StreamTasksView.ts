@@ -2317,11 +2317,11 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         y2: toRow ? (toRow.start + toRow.end) / 2 : to.mid,
       });
     }
-    const routes = routed.length > 0 ? routeLinks(grid, routed) : new Map();
+    const routes = routeLinks(grid, routed);
     // Clear of the corners, so a hop never runs into a bend.
     const hops = routeHops(routes, HOP_RADIUS, ROUTE_RADIUS + HOP_RADIUS + 1);
     for (const { link, from: fromEl, to: toEl, d: plain } of drawn) {
-      const points = routes.get(taskLinkKey(link));
+      const points = routes.points.get(taskLinkKey(link));
       let d = plain;
       if (d === undefined && points) {
         d = roundedPath(points, ROUTE_RADIUS, hops.get(taskLinkKey(link)));

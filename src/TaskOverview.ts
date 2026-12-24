@@ -139,7 +139,7 @@ export function renderTaskOverview(
       y2: y(toCell.row) + SQUARE / 2,
     };
   });
-  const routes = edges.length > 0 ? routeLinks(grid, edges) : new Map<string, [number, number][]>();
+  const routes = routeLinks(grid, edges);
   const hops = routeHops(routes, HOP_RADIUS, ROUTE_RADIUS + HOP_RADIUS + 1);
   const conflicts = new Set(placement.conflicts.map(taskLinkKey));
   const byPath = new Map(tasks.map((task) => [task.path, task]));
@@ -240,7 +240,7 @@ export function renderTaskOverview(
     };
     for (const link of placement.links) {
       const key = taskLinkKey(link);
-      const points = routes.get(key);
+      const points = routes.points.get(key);
       if (!points) continue;
       const line = document.createElementNS(svgNs, "path");
       line.classList.add("axonite-projects-overview-link");

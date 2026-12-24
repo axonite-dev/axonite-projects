@@ -17,8 +17,10 @@
  *   source's column, along a horizontal corridor, into the gap before the target's
  *   column: the corridor is the free one bending the arrow least.
  *
- * Runs of one source share a lane (a trunk that branches), as do the final runs into
- * one target; any other runs overlapping in a corridor get lanes side by side — in a
+ * Sources that all lead to the same targets share one **bus** in the gap: every pair
+ * of its ends is a link, so a single line says it all where a lane per target would
+ * weave. Runs of one source share a lane (a trunk that branches), as do the final runs
+ * into one target; any other runs overlapping in a corridor get lanes side by side — in a
  * column gap runs that do not overlap share a lane whatever their side, a source's
  * leaning left, a target's right.
  */
@@ -53,6 +55,12 @@ export interface RouteEdge {
 }
 
 export type RoutePoint = [number, number];
+
+/** The routed arrows: their points by id, and the ids of the arrows of each bus. */
+export interface LinkRoutes {
+  points: Map<string, RoutePoint[]>;
+  buses: Set<string>[];
+}
 
 /** Room left of the first column and right of the last for a lane. */
 const SIDE_MARGIN = 24;
@@ -103,17 +111,21 @@ const COST_TIE = 0.5;
 /** A turn of a route: down a column gap's lane, or along a horizontal corridor's lane. */
 type Leg = { corridor: Corridor; net: string };
 
+/** An arrow passing a column gap from side to side: by a run of its own, or straight. */
+interface Pass {
+  edge: RouteEdge;
+  run?: { segment: Segment; leg: Leg };
+}
+
 const cell = (slot: number, row: number): string => `${slot}:${row}`;
 
-export function routeLinks(
-  grid: RouteGrid,
-  edges: readonly RouteEdge[],
-): Map<string, RoutePoint[]> {
+export function routeLinks(grid: RouteGrid, edges: readonly RouteEdge[]): LinkRoutes {
   const { columns, rows, occupied } = grid;
   const n = columns.length;
   const m = rows.length;
   const routes = new Map<string, RoutePoint[]>();
-  if (n === 0 || m === 0) return routes;
+  const buses: Set<string>[] = [];
+  if (n === 0 || m === 0) return { points: routes, buses };
 
   // Column gap g lies left of column g; gap n is right of the last.
   const columnGaps: Corridor[] = [];
@@ -148,6 +160,13 @@ export function routeLinks(
     rowTracks[row].segments.push({ net, side, lo, hi, pinned: true, ends: [] });
   };
 
+  const passes = new Map<Corridor, Pass[]>();
+  const pass = (gap: number, edge: RouteEdge, run?: Pass["run"]): void => {
+    const list = passes.get(columnGaps[gap]);
+    if (list) list.push({ edge, run });
+    else passes.set(columnGaps[gap], [{ edge, run }]);
+  };
+
   const plans = new Map<string, Leg[] | null>();
   const deferred: {
     corridor: Corridor;
@@ -178,18 +197,23 @@ export function routeLinks(
       // Straight along one row.
       if (fr === tr && rowFree(fr, fc + 1, tc - 1)) {
         if (tc === fc + 1) {
+          pass(gapA, edge);
           plans.set(edge.id, null);
           continue;
         }
         if (!pinnedClash(fr, sNet, edge.x1, edge.x2)) {
           pin(fr, sNet, "s", edge.x1, edge.x2);
+          pass(gapA, edge);
+          pass(gapB, edge);
           plans.set(edge.id, null);
           continue;
         }
       }
       if (tc === fc + 1) {
         const leg = { corridor: columnGaps[gapA], net: sNet };
-        addSegment(leg.corridor, sNet, "s", edge.y1, edge.y2, "L", "R", { net: tNet, leg });
+        const alt = { net: tNet, leg };
+        const segment = addSegment(leg.corridor, sNet, "s", edge.y1, edge.y2, "L", "R", alt);
+        pass(gapA, edge, { segment, leg });
         plans.set(edge.id, [leg]);
         continue;
       }
@@ -198,7 +222,8 @@ export function routeLinks(
       if (rowFree(fr, fc + 1, tc - 1) && !pinnedClash(fr, sNet, edge.x1, late)) {
         pin(fr, sNet, "s", edge.x1, late);
         const leg = { corridor: columnGaps[gapB], net: tNet };
-        addSegment(leg.corridor, tNet, "t", edge.y1, edge.y2, "L", "R");
+        const segment = addSegment(leg.corridor, tNet, "t", edge.y1, edge.y2, "L", "R");
+        pass(gapB, edge, { segment, leg });
         plans.set(edge.id, [leg]);
         continue;
       }
@@ -206,7 +231,9 @@ export function routeLinks(
       if (rowFree(tr, fc + 1, tc - 1) && !pinnedClash(tr, tNet, early, edge.x2)) {
         pin(tr, tNet, "t", early, edge.x2);
         const leg = { corridor: columnGaps[gapA], net: sNet };
-        addSegment(leg.corridor, sNet, "s", edge.y1, edge.y2, "L", "R", { net: tNet, leg });
+        const alt = { net: tNet, leg };
+        const segment = addSegment(leg.corridor, sNet, "s", edge.y1, edge.y2, "L", "R", alt);
+        pass(gapA, edge, { segment, leg });
         plans.set(edge.id, [leg]);
         continue;
       }
@@ -281,6 +308,7 @@ export function routeLinks(
     addSegment(run.corridor, run.net, run.side, run.y, at, run.dir, run.turn);
   }
   for (const track of columnGaps) {
+    buses.push(...joinBuses(passes.get(track) ?? []));
     joinTargetBundles(track);
     assignLanes(track);
   }
@@ -307,7 +335,7 @@ export function routeLinks(
     points.push([x, edge.y2], [edge.x2, edge.y2]);
     routes.set(edge.id, dedupe(points));
   }
-  return routes;
+  return { points: routes, buses };
 }
 
 function corridor(kind: Corridor["kind"], lo: number, hi: number, pad: number): Corridor {
@@ -329,8 +357,8 @@ function addSegment(
   dirA: End,
   dirB: End,
   alt?: Segment["alt"],
-): void {
-  track.segments.push({
+): Segment {
+  const segment: Segment = {
     net,
     side,
     lo: Math.min(a, b),
@@ -340,7 +368,83 @@ function addSegment(
       [b, dirB],
     ],
     alt,
-  });
+  };
+  track.segments.push(segment);
+  return segment;
+}
+
+/** Sets of targets tried for a bus, at most: a guard for a gap of very many arrows. */
+const BUS_CANDIDATES_MAX = 256;
+
+/**
+ * Puts the arrows of a column gap that link each of several sources with each of
+ * several targets on one lane, the bus covering the most arrows first; the arrows left
+ * over keep their lanes. Returns the ids of every bus's arrows.
+ */
+function joinBuses(passes: readonly Pass[]): Set<string>[] {
+  const buses: Set<string>[] = [];
+  let left = [...passes];
+  for (;;) {
+    const targetsOf = new Map<string, Set<string>>();
+    for (const { edge } of left) {
+      const targets = targetsOf.get(edge.from);
+      if (targets) targets.add(edge.to);
+      else targetsOf.set(edge.from, new Set([edge.to]));
+    }
+    const best = largestBus(targetsOf);
+    if (!best) return buses;
+    const inBus = ({ edge }: Pass): boolean =>
+      best.sources.has(edge.from) && best.targets.has(edge.to);
+    const joined = left.filter(inBus);
+    left = left.filter((each) => !inBus(each));
+    const net = `b:${buses.length}`;
+    for (const { run } of joined) {
+      if (!run) continue;
+      run.segment.net = net;
+      run.segment.side = "s";
+      run.segment.alt = undefined;
+      run.leg.net = net;
+    }
+    buses.push(new Set(joined.map(({ edge }) => edge.id)));
+  }
+}
+
+/**
+ * The sources (two at least) all linked to the same targets (two at least) with the most
+ * links between them, or `null`. The sets of targets worth trying are the sources' own
+ * and their intersections.
+ */
+function largestBus(
+  targetsOf: Map<string, Set<string>>,
+): { sources: Set<string>; targets: Set<string> } | null {
+  const candidates: Set<string>[] = [];
+  const seen = new Set<string>();
+  const consider = (targets: Set<string>): void => {
+    if (targets.size < 2 || candidates.length >= BUS_CANDIDATES_MAX) return;
+    const key = JSON.stringify([...targets].sort());
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push(targets);
+  };
+  for (const targets of targetsOf.values()) consider(targets);
+  // Grows while it is walked, up to the guard.
+  for (const candidate of candidates) {
+    for (const targets of targetsOf.values()) {
+      consider(new Set([...candidate].filter((target) => targets.has(target))));
+    }
+  }
+  let best: { sources: Set<string>; targets: Set<string> } | null = null;
+  for (const targets of candidates) {
+    const sources = new Set<string>();
+    for (const [source, own] of targetsOf) {
+      if ([...targets].every((target) => own.has(target))) sources.add(source);
+    }
+    if (sources.size < 2) continue;
+    if (!best || sources.size * targets.size > best.sources.size * best.targets.size) {
+      best = { sources, targets };
+    }
+  }
+  return best;
 }
 
 /**
@@ -491,12 +595,13 @@ export type RouteHops = Map<number, [number, number][]>;
  * half-circle of `radius` drawn by the path — so the lines read one over the other;
  * when the crossing is within `margin` of the horizontal run's end (a corner, a port)
  * the vertical run hops instead, and when it is near the vertical's end too there is
- * no hop. Runs only touching (a trunk's branching) do not cross; hops closer than
+ * no hop. Runs only touching (a trunk's branching) do not cross, and arrows of one bus
+ * meeting are its junction; hops closer than
  * their width merge into one. Keyed by the route's id, then by the index of its run
  * (from point i to i + 1).
  */
 export function routeHops(
-  routes: Map<string, RoutePoint[]>,
+  { points: routes, buses }: LinkRoutes,
   radius: number,
   margin: number,
 ): Map<string, RouteHops> {
@@ -525,6 +630,7 @@ export function routeHops(
   for (const h of horizontal) {
     for (const v of vertical) {
       if (v.id === h.id || !inside(v.at, h, 0.5) || !inside(h.at, v, 0.5)) continue;
+      if (buses.some((bus) => bus.has(h.id) && bus.has(v.id))) continue;
       if (inside(v.at, h, margin)) add(h, v.at);
       else if (inside(h.at, v, margin)) add(v, h.at);
     }

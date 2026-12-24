@@ -223,13 +223,13 @@ export function drawTaskGraph(
       y2: y(toCell.row) + cardHeight / 2,
     };
   });
-  const routes = edges.length > 0 ? routeLinks(grid, edges) : new Map();
+  const routes = routeLinks(grid, edges);
   const hops = routeHops(routes, HOP_RADIUS, ROUTE_RADIUS + HOP_RADIUS + 1);
   const conflicts = new Set(placement.conflicts.map(taskLinkKey));
   const byPath = new Map(tasks.map((task) => [task.path, task]));
   for (const link of placement.links) {
     const key = taskLinkKey(link);
-    const points = routes.get(key);
+    const points = routes.points.get(key);
     if (!points) continue;
     const path = document.createElementNS(svgNs, "path");
     path.classList.add("axonite-projects-graph-link");
