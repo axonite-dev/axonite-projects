@@ -95,6 +95,7 @@ export const MCP_INSTRUCTIONS = [
   "Новые задачи локальные: сами в Jira не уходят, в эпике стрима их создаёт человек кнопкой «Отправить в Jira». Флаг draft — задача не проработана; снимай его (update_task, remove_flags) только когда ясно, что сделать и как проверить готовность, и есть оценка. Флаг attention — вопрос к человеку: задай его в описании одной строкой «Вопрос: …». Флаг blocked — задача заблокирована извне. Флаг out_of_scope — задача эпика, которая стриму не нужна: она не входит в его объём, burndown и прогноз; ставь его только по просьбе человека.",
   "У стрима есть чек-лист ToDo (мелкие дела, не задачи: задачи — create_tasks) и таблица ссылок (тредики, страницы, макеты, задачи Jira) — get_stream отдаёт их полями todo и links, update_stream правит (todo_add / todo_done / todo_reopen / todo_remove, links_add / links_remove), create_streams задаёт сразу (todo, links).",
   "Пункт ToDo отвечает на вопрос «что нужно сделать?»: одно действие, начинается с глагола в неопределённой форме, коротко — до 6–8 слов, без пояснений и точки в конце. Хорошо: «Согласовать макет оплаты с дизайном», «Завести эпик в Jira». Плохо: «Макет оплаты», «Нужно не забыть обсудить с командой, как мы будем…». Не влезает в строку — значит, это задача (create_tasks) или несколько пунктов.",
+  "Лог стрима — его история для людей и отчётов: заметный результат, решение, договорённость или препятствие запиши add_stream_log — коротко, по факту, одна запись на событие. Смену статуса и сроков и отметки ToDo плагин пишет в лог сам.",
   "Описания читают люди — пиши коротко и только то, чего не видно из названия и полей. Задача: 1–3 предложения, что сделать; критерий готовности — списком, только если он не очевиден; всего не больше 8 строк. Стрим: 2–5 строк, что это за работа; цель, DoD, ToDo и ссылки — в свои поля, не в описание.",
   "В описание не пиши: пересказ стрима, проекта и соседних задач; название, оценку, исполнителя, связи и флаги (они в полях); общие слова («обеспечить качество», «согласовать с командой», «протестировать»); риски, альтернативы и планы на всякий случай; пустые разделы и заголовки ради шаблона. Нечего добавить к названию — не передавай description вовсе. Не знаешь — не выдумывай: поставь attention и спроси.",
   "Описание — Markdown; заголовки ### и мельче — только если без них не прочесть (# и ## понижаются автоматически).",
@@ -268,6 +269,31 @@ export function demoteHeadings(text: string): string {
         return line;
       }
       return !fenced && /^#{1,2}\s/.test(line) ? `##${line}` : line;
+    })
+    .join("\n");
+}
+
+/**
+ * An agent's text as the body of one change-log entry. The log section ends at any
+ * heading and splits at any line that is only a date (`parseLogEntries`), so a heading
+ * becomes bold (inside a code block it is indented) and a bare date line gets a colon.
+ */
+export function logEntryText(text: string): string {
+  let fenced = false;
+  return text
+    .trim()
+    .split("\n")
+    .map((line) => {
+      if (/^\s*(```|~~~)/.test(line)) {
+        fenced = !fenced;
+        return line;
+      }
+      if (/^\s*\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?\s*$/.test(line)) return `${line.trimEnd()}:`;
+      const heading = /^#{1,6}\s+(.*)$/.exec(line);
+      if (!heading) return line;
+      if (fenced) return ` ${line}`;
+      const title = heading[1].replace(/\s+#+\s*$/, "").trim();
+      return title.length > 0 ? `**${title}**` : "";
     })
     .join("\n");
 }
@@ -1773,7 +1799,7 @@ export function createMcpTools(host: McpHost): McpTool[] {
           }
           if (todo) await repository.updateStreamTodo(stream.path, todo);
           if (links) await repository.updateStreamLinks(stream.path, links);
-          if (log !== undefined) await host.addStreamLog(stream.path, log);
+          if (log !== undefined) await host.addStreamLog(stream.path, logEntryText(log));
           let path = stream.path;
           let moved: { from: string; to: string }[] = [];
           if (title !== undefined && title !== stream.title) {
@@ -1803,6 +1829,43 @@ export function createMcpTools(host: McpHost): McpTool[] {
                     .map((entry) => ({ at: entry.timestamp, text: entry.text })),
                 }
               : {}),
+          };
+        }),
+    },
+    {
+      name: "add_stream_log",
+      title: "Записать в лог стрима",
+      description:
+        "Добавляет запись в лог стрима или подстрима (раздел «Логи») с текущими датой и временем: что сделано, решено, выяснилось, что мешает. Запись подстрима повторяется в логе родителя сама. Смену статуса, сроков и отметки ToDo плагин пишет в лог сам — не дублируй их. Прежние записи не меняются; читает лог get_stream (logs).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          stream: STREAM_ARG,
+          text: {
+            type: "string",
+            description:
+              "Текст записи, Markdown без заголовков и без даты: 1–3 предложения или короткий список.",
+          },
+        },
+        required: ["stream", "text"],
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+      run: (args) =>
+        writing(async (watch) => {
+          const { stream } = findStream(requiredString(args, "stream"));
+          const text = logEntryText(requiredString(args, "text"));
+          if (text.trim().length === 0) throw new McpToolError("Текст записи пуст.");
+          const file = app.vault.getAbstractFileByPath(stream.path);
+          if (!(file instanceof TFile)) throw new McpToolError("Заметка стрима пропала.");
+          const before = await watch.snapshot([stream.path]);
+          await host.addStreamLog(stream.path, text);
+          await watch.settle([stream.path], before);
+          return {
+            path: stream.path,
+            title: stream.title,
+            logs: (await repository.readLogEntries(file))
+              .slice(-3)
+              .map((entry) => ({ at: entry.timestamp, text: entry.text })),
           };
         }),
     },
