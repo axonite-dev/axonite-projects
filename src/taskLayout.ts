@@ -20,8 +20,9 @@
  * leftmost column of a linked task of its tracker sprint (else the first), by sprint,
  * status (done first), then `created` — a task of a visual group in the leftmost column
  * of its group's linked tasks instead. At the end every group's tasks are gathered into
- * one block (`gatherGroups`). Pure logic — the view stores what
- * {@link autoLayoutPositions} returns.
+ * one block (`gatherGroups`), and what that moved away from its links is centred on them
+ * again (`centreOnLinks`). Pure logic — the view stores what {@link autoLayoutPositions}
+ * returns.
  */
 
 import {
@@ -38,6 +39,8 @@ import {
 const ORDER_SWEEPS = 24;
 /** Sweeps of the row straightening step (it stops earlier once nothing moves). */
 const ROW_PASSES = 40;
+/** Sweeps centring the tasks on their links after the visual groups are gathered. */
+const CENTRE_PASSES = 10;
 /** Empty rows between two connected groups of tasks. */
 const GROUP_GAP = 1;
 /** The weight of a segment of a long link (through virtual tasks) against a plain one. */
@@ -228,7 +231,77 @@ export function layoutCells(
     out.set(task.path, { slot, row });
     nextRow.set(slot, row + 1);
   }
-  return gatherGroups(out, (path) => byPath.get(path)?.group);
+  const groupName = (path: string): string | undefined => byPath.get(path)?.group;
+  if (!order.some((task) => task.group !== undefined)) return out;
+  return centreOnLinks(gatherGroups(out, groupName), groupName, pred, succ);
+}
+
+/**
+ * The gathered cells with every task — a visual group's tasks of one column move as one
+ * run — put on the row its links are the shortest from, at their middle when several are:
+ * gathering moves tasks after the rows were straightened. Nothing changes its column or
+ * its order there; a group's run stays within the height of the group's longest column,
+ * which itself stays put.
+ */
+function centreOnLinks(
+  cells: ReadonlyMap<string, { slot: number; row: number }>,
+  groupOf: (path: string) => string | undefined,
+  pred: ReadonlyMap<string, string[]>,
+  succ: ReadonlyMap<string, string[]>,
+): Map<string, { slot: number; row: number }> {
+  const row = new Map([...cells].map(([path, cell]) => [path, cell.row]));
+  const rowOf = (path: string): number => row.get(path) ?? 0;
+
+  const columns = new Map<number, { group?: string; paths: string[] }[]>();
+  for (const path of [...cells.keys()].sort((a, b) => rowOf(a) - rowOf(b))) {
+    const slot = cells.get(path)?.slot ?? 0;
+    const column = columns.get(slot) ?? [];
+    columns.set(slot, column);
+    const group = groupOf(path);
+    const last = column[column.length - 1];
+    if (group !== undefined && last?.group === group) last.paths.push(path);
+    else column.push({ group, paths: [path] });
+  }
+  const blocks = new Map<string, { top: number; height: number }>();
+  for (const { group, paths } of [...columns.values()].flat()) {
+    if (group === undefined || paths.length <= (blocks.get(group)?.height ?? 0)) continue;
+    blocks.set(group, { top: rowOf(paths[0]), height: paths.length });
+  }
+
+  for (let pass = 0; pass < CENTRE_PASSES; pass++) {
+    let moved = false;
+    for (const column of columns.values()) {
+      column.forEach(({ group, paths }, i) => {
+        // Where the run's first task would stand for each link to be straight.
+        const wants = paths.flatMap((path, at) =>
+          [...(pred.get(path) ?? []), ...(succ.get(path) ?? [])].map((other) => rowOf(other) - at),
+        );
+        if (wants.length === 0) return;
+        const above = column[i - 1]?.paths;
+        const below = column[i + 1]?.paths;
+        let from = above ? rowOf(above[above.length - 1]) + 1 : 0;
+        let to = below ? rowOf(below[0]) - paths.length : Infinity;
+        const block = group === undefined ? undefined : blocks.get(group);
+        if (block) {
+          from = Math.max(from, block.top);
+          to = Math.min(to, block.top + block.height - paths.length);
+        }
+        if (from > to) return;
+        // The links' length is the same anywhere between the two middle ones.
+        wants.sort((a, b) => a - b);
+        const low = wants[Math.floor((wants.length - 1) / 2)];
+        const high = wants[Math.floor(wants.length / 2)];
+        const mean = Math.round(wants.reduce((sum, want) => sum + want, 0) / wants.length);
+        const best = Math.min(Math.max(mean, low), high);
+        const start = Math.min(Math.max(best, from), to);
+        if (start === rowOf(paths[0])) return;
+        paths.forEach((path, at) => row.set(path, start + at));
+        moved = true;
+      });
+    }
+    if (!moved) break;
+  }
+  return new Map([...cells].map(([path, cell]) => [path, { ...cell, row: rowOf(path) }]));
 }
 
 /** Virtual tasks (of long links) have ids no vault path has. */

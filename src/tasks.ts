@@ -844,65 +844,96 @@ export interface TaskCell {
   row: number;
 }
 
+/** Passes of {@link gatherGroups}: a group pushed down in one column takes its others along. */
+const GATHER_PASSES = 20;
+
 /**
  * The rows that keep every group's tasks together (`groupOf`: a task's group, none for a
- * task in no group): in each column a group's tasks stand one under another, from the
- * group's topmost row on the whole grid — so the group's columns line up and its tasks
- * make one block — the tasks of no group below it in that column moving down as far as
- * they must, those above it staying. Columns never change, so neither do the conflicts.
- * The order inside a group's run is the rows' order; groups anchored on one row go by
- * name. Without groups the cells come back as they were.
+ * task in no group): in each column a group's tasks stand one under another. The group's
+ * longest column says where the group stands — from that column's topmost row — and the
+ * shorter ones keep to their own rows within its height, so a task the rest of its group
+ * waits for stays at their middle, and the group makes one block. The tasks of no group in
+ * the way move down as far as they must, those above staying; groups sharing a column
+ * stand in the same order in each. Columns never change, so neither do the conflicts. The
+ * order inside a group's run is the rows' order. Without groups the cells come back as
+ * they were.
  */
 export function gatherGroups(
   cells: ReadonlyMap<string, TaskCell>,
   groupOf: (path: string) => string | undefined,
 ): Map<string, TaskCell> {
-  const anchor = new Map<string, number>();
-  for (const [path, cell] of cells) {
-    const group = groupOf(path);
-    if (group !== undefined) anchor.set(group, Math.min(anchor.get(group) ?? Infinity, cell.row));
-  }
   const out = new Map<string, TaskCell>();
   for (const [path, cell] of cells) out.set(path, { ...cell });
-  if (anchor.size === 0) return out;
 
-  const columns = new Map<number, string[]>();
-  for (const [path, cell] of cells) {
-    const column = columns.get(cell.slot) ?? [];
-    column.push(path);
-    columns.set(cell.slot, column);
-  }
   const rowOf = (path: string): number => cells.get(path)?.row ?? 0;
-  for (const column of columns.values()) {
-    if (!column.some((path) => groupOf(path) !== undefined)) continue;
-    column.sort((a, b) => rowOf(a) - rowOf(b) || a.localeCompare(b));
-    // A group's run sorts just before the row it is anchored on.
-    const items: { key: number; name: string; paths: string[] }[] = [];
-    const runs = new Map<string, { key: number; name: string; paths: string[] }>();
-    for (const path of column) {
-      const group = groupOf(path);
-      if (group === undefined) {
-        items.push({ key: rowOf(path), name: "", paths: [path] });
-        continue;
-      }
-      const run = runs.get(group);
-      if (run) run.paths.push(path);
-      else {
-        const next = { key: (anchor.get(group) ?? 0) - 0.5, name: group, paths: [path] };
-        runs.set(group, next);
-        items.push(next);
+  const columns = new Map<number, { loose: string[]; runs: Map<string, string[]> }>();
+  const sorted = [...cells.keys()].sort((a, b) => rowOf(a) - rowOf(b) || a.localeCompare(b));
+  for (const path of sorted) {
+    const slot = cells.get(path)?.slot ?? 0;
+    const column = columns.get(slot) ?? { loose: [], runs: new Map<string, string[]>() };
+    columns.set(slot, column);
+    const group = groupOf(path);
+    if (group === undefined) column.loose.push(path);
+    else column.runs.set(group, [...(column.runs.get(group) ?? []), path]);
+  }
+
+  // Each group's block: the height of its longest column, from that column's top row (the
+  // topmost of the equally long).
+  const blocks = new Map<string, { top: number; height: number }>();
+  for (const { runs } of columns.values()) {
+    for (const [group, run] of runs) {
+      const top = rowOf(run[0]);
+      const block = blocks.get(group);
+      const taller = !block || run.length > block.height;
+      if (taller || (run.length === block.height && top < block.top)) {
+        blocks.set(group, { top, height: run.length });
       }
     }
-    items.sort((a, b) => a.key - b.key || a.name.localeCompare(b.name));
-    let cursor = 0;
-    for (const item of items) {
-      const start = Math.max(cursor, item.name ? Math.ceil(item.key) : item.key);
-      item.paths.forEach((path, i) => {
-        const cell = out.get(path);
-        if (cell) cell.row = start + i;
-      });
-      cursor = start + item.paths.length;
+  }
+  if (blocks.size === 0) return out;
+  const order = [...blocks.keys()].sort(
+    (a, b) => (blocks.get(a)?.top ?? 0) - (blocks.get(b)?.top ?? 0) || a.localeCompare(b),
+  );
+
+  for (let pass = 0; pass < GATHER_PASSES; pass++) {
+    let pushed = false;
+    for (const { loose, runs } of columns.values()) {
+      if (runs.size === 0) continue;
+      const items: { want: number; group?: string; paths: string[] }[] = [];
+      let free = 0;
+      for (const group of order) {
+        const run = runs.get(group);
+        const block = blocks.get(group);
+        if (!run || !block) continue;
+        // The run's middle stays where it is, as far as the block's height lets it.
+        const mean = run.reduce((sum, path) => sum + rowOf(path), 0) / run.length;
+        const own = Math.round(mean - (run.length - 1) / 2);
+        const last = block.top + block.height - run.length;
+        const want = Math.max(free, Math.min(Math.max(own, block.top), last));
+        items.push({ want, group, paths: run });
+        free = want + run.length;
+      }
+      // On one row a group's run goes first (the sort is stable).
+      for (const path of loose) items.push({ want: rowOf(path), paths: [path] });
+      items.sort((a, b) => a.want - b.want);
+      let cursor = 0;
+      for (const { want, group, paths } of items) {
+        const start = Math.max(cursor, want);
+        paths.forEach((path, i) => {
+          const cell = out.get(path);
+          if (cell) cell.row = start + i;
+        });
+        cursor = start + paths.length;
+        const block = group === undefined ? undefined : blocks.get(group);
+        if (!block) continue;
+        const top = start + paths.length - block.height;
+        if (top > block.top) {
+          block.top = top;
+          pushed = true;
+        }
+      }
     }
+    if (!pushed) break;
   }
   return out;
 }
