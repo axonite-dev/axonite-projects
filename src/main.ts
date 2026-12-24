@@ -64,7 +64,11 @@ import { NewPeriod, PeriodTrack } from "@/periods";
 import { CreatePersonModal } from "@/CreatePersonModal";
 import { NewAbsence, NewPerson, Person } from "@/persons";
 import { streamLinkIconExtension, streamLinkIconProcessor } from "@/StreamLinkIcon";
-import { streamLogEventIconExtension, streamLogEventIconProcessor } from "@/StreamLogEventIcon";
+import {
+  streamLogEventIconExtension,
+  streamLogEventIconProcessor,
+  withLogMarker,
+} from "@/StreamLogEventIcon";
 import { linkServiceIconExtension, linkServiceIconProcessor } from "@/LinkServiceIcon";
 import { StreamsRefreshTarget } from "@/StreamsWidget";
 import {
@@ -1136,7 +1140,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
           addStreamLog: async (path, text) => {
             const file = this.app.vault.getAbstractFileByPath(path);
             if (!(file instanceof TFile)) throw new LogEntryError("Заметка стрима не найдена.");
-            await this.addLogEntry(file, text);
+            await this.addLogEntry(file, withLogMarker(text));
             // The parent's copy too, so the tool answers with both notes written.
             await this.substreamLogQueue;
           },

@@ -158,6 +158,19 @@ export function parseStreamLogEvent(
 }
 
 /**
+ * An entry's text opening with the manual entry's marker, so it gets an icon like one
+ * added by the button (an agent's, through the MCP server). A text that already opens
+ * with an event marker stays as it is; one opening with a Markdown block (a list, a
+ * quote, a table, a code fence) gets the marker on a line of its own, to stay a block.
+ */
+export function withLogMarker(text: string): string {
+  const body = text.trim();
+  if (body.length === 0 || parseStreamLogEvent(body)) return body;
+  const isBlock = /^([-*+]\s|\d+[.)]\s|>|\||```|~~~)/.test(body);
+  return `${MANUAL_LOG_MARKER}${isBlock ? "\n" : " "}${body}`;
+}
+
+/**
  * Builds the icon shown in place of an entry's event emoji: the canonical status
  * icon in its status color (the same `STREAM_STATUS_ICONS` / `STREAM_STATUS_COLORS`
  * pair the streams table, the status panel and stream links use), the ToDo
