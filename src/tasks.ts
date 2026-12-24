@@ -844,18 +844,53 @@ export interface TaskCell {
   row: number;
 }
 
-/** Passes of {@link gatherGroups}: a group pushed down in one column takes its others along. */
-const GATHER_PASSES = 20;
+/** The rectangle of cells a visual group takes: the columns `first`…`last`, `height` rows. */
+export interface GroupBlock {
+  top: number;
+  height: number;
+  first: number;
+  last: number;
+}
 
 /**
- * The rows that keep every group's tasks together (`groupOf`: a task's group, none for a
- * task in no group): in each column a group's tasks stand one under another. The group's
- * longest column says where the group stands — from that column's topmost row — and the
- * shorter ones keep to their own rows within its height, so a task the rest of its group
- * waits for stays at their middle, and the group makes one block. The tasks of no group in
- * the way move down as far as they must, those above staying; groups sharing a column
- * stand in the same order in each. Columns never change, so neither do the conflicts. The
- * order inside a group's run is the rows' order. Without groups the cells come back as
+ * The groups' rectangles: from a group's leftmost column to its rightmost one, as high as
+ * its longest column, from that column's top row (the topmost of the equally long).
+ */
+export function groupBlocks(
+  cells: ReadonlyMap<string, TaskCell>,
+  groupOf: (path: string) => string | undefined,
+): Map<string, GroupBlock> {
+  const columns = new Map<string, Map<number, number[]>>();
+  for (const [path, { slot, row }] of cells) {
+    const group = groupOf(path);
+    if (group === undefined) continue;
+    const bySlot = columns.get(group) ?? new Map<number, number[]>();
+    columns.set(group, bySlot);
+    bySlot.set(slot, [...(bySlot.get(slot) ?? []), row]);
+  }
+  const out = new Map<string, GroupBlock>();
+  for (const [group, bySlot] of columns) {
+    const height = Math.max(...[...bySlot.values()].map((rows) => rows.length));
+    const longest = [...bySlot.values()].filter((rows) => rows.length === height);
+    out.set(group, {
+      top: Math.min(...longest.map((rows) => Math.min(...rows))),
+      height,
+      first: Math.min(...bySlot.keys()),
+      last: Math.max(...bySlot.keys()),
+    });
+  }
+  return out;
+}
+
+/**
+ * The rows that keep every group's tasks in one rectangle of its own (`groupOf`: a task's
+ * group, none for a task in no group; {@link groupBlocks}): in each column a group's tasks
+ * stand one under another, the longest column filling the rectangle's height and the
+ * shorter ones keeping to their own rows within it, so a task the rest of its group waits
+ * for stays at their middle. Nothing else stands in the rectangle, the columns between the
+ * group's own included: the tasks in the way — and the groups below — move down as far as
+ * they must, those above staying. Columns never change, so neither do the conflicts. The
+ * order inside a group's column is the rows' order. Without groups the cells come back as
  * they were.
  */
 export function gatherGroups(
@@ -864,6 +899,8 @@ export function gatherGroups(
 ): Map<string, TaskCell> {
   const out = new Map<string, TaskCell>();
   for (const [path, cell] of cells) out.set(path, { ...cell });
+  const blocks = groupBlocks(cells, groupOf);
+  if (blocks.size === 0) return out;
 
   const rowOf = (path: string): number => cells.get(path)?.row ?? 0;
   const columns = new Map<number, { loose: string[]; runs: Map<string, string[]> }>();
@@ -876,64 +913,58 @@ export function gatherGroups(
     if (group === undefined) column.loose.push(path);
     else column.runs.set(group, [...(column.runs.get(group) ?? []), path]);
   }
-
-  // Each group's block: the height of its longest column, from that column's top row (the
-  // topmost of the equally long).
-  const blocks = new Map<string, { top: number; height: number }>();
+  // Groups sharing a column stand in the same order in each.
+  const order = [...blocks].sort(([a, x], [b, y]) => x.top - y.top || a.localeCompare(b));
+  // Where a group's shorter column stands in its rectangle: its middle stays where it is,
+  // as far as the height lets it.
+  const offsets = new Map<string[], number>();
   for (const { runs } of columns.values()) {
     for (const [group, run] of runs) {
-      const top = rowOf(run[0]);
       const block = blocks.get(group);
-      const taller = !block || run.length > block.height;
-      if (taller || (run.length === block.height && top < block.top)) {
-        blocks.set(group, { top, height: run.length });
-      }
+      if (!block) continue;
+      const mean = run.reduce((sum, path) => sum + rowOf(path), 0) / run.length;
+      const own = Math.round(mean - (run.length - 1) / 2) - block.top;
+      offsets.set(run, Math.min(Math.max(own, 0), block.height - run.length));
     }
   }
-  if (blocks.size === 0) return out;
-  const order = [...blocks.keys()].sort(
-    (a, b) => (blocks.get(a)?.top ?? 0) - (blocks.get(b)?.top ?? 0) || a.localeCompare(b),
-  );
 
-  for (let pass = 0; pass < GATHER_PASSES; pass++) {
-    let pushed = false;
-    for (const { loose, runs } of columns.values()) {
-      if (runs.size === 0) continue;
-      const items: { want: number; group?: string; paths: string[] }[] = [];
+  // A rectangle pushed down in one column goes down in all of them: repeated until none
+  // moves (they only go down, and no further than the tasks above them reach).
+  for (let pushed = true; pushed; ) {
+    pushed = false;
+    for (const [slot, { loose, runs }] of columns) {
+      const items: { want: number; block?: GroupBlock; group?: string; path?: string }[] = [];
       let free = 0;
-      for (const group of order) {
-        const run = runs.get(group);
-        const block = blocks.get(group);
-        if (!run || !block) continue;
-        // The run's middle stays where it is, as far as the block's height lets it.
-        const mean = run.reduce((sum, path) => sum + rowOf(path), 0) / run.length;
-        const own = Math.round(mean - (run.length - 1) / 2);
-        const last = block.top + block.height - run.length;
-        const want = Math.max(free, Math.min(Math.max(own, block.top), last));
-        items.push({ want, group, paths: run });
-        free = want + run.length;
+      for (const [group, block] of order) {
+        if (slot < block.first || slot > block.last) continue;
+        const want = Math.max(free, block.top);
+        items.push({ want, block, group });
+        free = want + block.height;
       }
-      // On one row a group's run goes first (the sort is stable).
-      for (const path of loose) items.push({ want: rowOf(path), paths: [path] });
+      if (items.length === 0) continue;
+      // On one row a group goes first (the sort is stable).
+      for (const path of loose) items.push({ want: rowOf(path), path });
       items.sort((a, b) => a.want - b.want);
       let cursor = 0;
-      for (const { want, group, paths } of items) {
+      for (const { want, block, group, path } of items) {
         const start = Math.max(cursor, want);
-        paths.forEach((path, i) => {
+        cursor = start + (block?.height ?? 1);
+        if (path !== undefined) {
           const cell = out.get(path);
-          if (cell) cell.row = start + i;
-        });
-        cursor = start + paths.length;
-        const block = group === undefined ? undefined : blocks.get(group);
+          if (cell) cell.row = start;
+        }
         if (!block) continue;
-        const top = start + paths.length - block.height;
-        if (top > block.top) {
-          block.top = top;
+        if (start > block.top) {
+          block.top = start;
           pushed = true;
         }
+        const run = runs.get(group ?? "") ?? [];
+        run.forEach((member, i) => {
+          const cell = out.get(member);
+          if (cell) cell.row = start + (offsets.get(run) ?? 0) + i;
+        });
       }
     }
-    if (!pushed) break;
   }
   return out;
 }
@@ -1154,7 +1185,8 @@ export type TaskMoves = ReadonlyMap<string, { slot: number; row: number }>;
  * The cells after the tasks in `moves` are dropped into their target cells: each takes
  * its cell, and a task left standing in one of them — with every task right below it,
  * down to the first free cell — moves down as far as it must. The cells the moved tasks
- * leave are free; the rest stay. What a drag shows, and what a drop writes.
+ * leave are free; the rest stay. What a drop writes; a drag shows them with the visual
+ * groups gathered ({@link gatherGroups}), as the board draws them after it.
  */
 export function cellsAfterMove(
   placement: TaskPlacement,

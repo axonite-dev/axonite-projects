@@ -20,7 +20,7 @@
  * leftmost column of a linked task of its tracker sprint (else the first), by sprint,
  * status (done first), then `created` — a task of a visual group in the leftmost column
  * of its group's linked tasks instead. At the end every group's tasks are gathered into
- * one block (`gatherGroups`), and what that moved away from its links is centred on them
+ * one rectangle (`gatherGroups`), and what that moved away from its links is centred on them
  * again (`centreOnLinks`). Pure logic — the view stores what {@link autoLayoutPositions}
  * returns.
  */
@@ -32,6 +32,7 @@ import {
   type TaskStatus,
   compareSprints,
   gatherGroups,
+  groupBlocks,
   placeTasks,
 } from "./tasks";
 
@@ -240,8 +241,8 @@ export function layoutCells(
  * The gathered cells with every task — a visual group's tasks of one column move as one
  * run — put on the row its links are the shortest from, at their middle when several are:
  * gathering moves tasks after the rows were straightened. Nothing changes its column or
- * its order there; a group's run stays within the height of the group's longest column,
- * which itself stays put.
+ * its order there; the groups' rectangles stay put, a run staying within its own one and
+ * a task of no group out of them all.
  */
 function centreOnLinks(
   cells: ReadonlyMap<string, { slot: number; row: number }>,
@@ -251,6 +252,7 @@ function centreOnLinks(
 ): Map<string, { slot: number; row: number }> {
   const row = new Map([...cells].map(([path, cell]) => [path, cell.row]));
   const rowOf = (path: string): number => row.get(path) ?? 0;
+  const blocks = groupBlocks(cells, groupOf);
 
   const columns = new Map<number, { group?: string; paths: string[] }[]>();
   for (const path of [...cells.keys()].sort((a, b) => rowOf(a) - rowOf(b))) {
@@ -262,29 +264,33 @@ function centreOnLinks(
     if (group !== undefined && last?.group === group) last.paths.push(path);
     else column.push({ group, paths: [path] });
   }
-  const blocks = new Map<string, { top: number; height: number }>();
-  for (const { group, paths } of [...columns.values()].flat()) {
-    if (group === undefined || paths.length <= (blocks.get(group)?.height ?? 0)) continue;
-    blocks.set(group, { top: rowOf(paths[0]), height: paths.length });
-  }
 
   for (let pass = 0; pass < CENTRE_PASSES; pass++) {
     let moved = false;
-    for (const column of columns.values()) {
+    for (const [slot, column] of columns) {
+      const walls = [...blocks.values()].filter((b) => b.first <= slot && slot <= b.last);
       column.forEach(({ group, paths }, i) => {
         // Where the run's first task would stand for each link to be straight.
         const wants = paths.flatMap((path, at) =>
           [...(pred.get(path) ?? []), ...(succ.get(path) ?? [])].map((other) => rowOf(other) - at),
         );
         if (wants.length === 0) return;
-        const above = column[i - 1]?.paths;
-        const below = column[i + 1]?.paths;
-        let from = above ? rowOf(above[above.length - 1]) + 1 : 0;
-        let to = below ? rowOf(below[0]) - paths.length : Infinity;
+        const at = rowOf(paths[0]);
+        let from = 0;
+        let to = Infinity;
         const block = group === undefined ? undefined : blocks.get(group);
         if (block) {
-          from = Math.max(from, block.top);
-          to = Math.min(to, block.top + block.height - paths.length);
+          from = block.top;
+          to = block.top + block.height - paths.length;
+        } else {
+          const above = column[i - 1]?.paths;
+          const below = column[i + 1]?.paths;
+          if (above) from = rowOf(above[above.length - 1]) + 1;
+          if (below) to = rowOf(below[0]) - 1;
+          for (const wall of walls) {
+            if (wall.top > at) to = Math.min(to, wall.top - 1);
+            else from = Math.max(from, wall.top + wall.height);
+          }
         }
         if (from > to) return;
         // The links' length is the same anywhere between the two middle ones.
@@ -294,8 +300,8 @@ function centreOnLinks(
         const mean = Math.round(wants.reduce((sum, want) => sum + want, 0) / wants.length);
         const best = Math.min(Math.max(mean, low), high);
         const start = Math.min(Math.max(best, from), to);
-        if (start === rowOf(paths[0])) return;
-        paths.forEach((path, at) => row.set(path, start + at));
+        if (start === at) return;
+        paths.forEach((path, offset) => row.set(path, start + offset));
         moved = true;
       });
     }

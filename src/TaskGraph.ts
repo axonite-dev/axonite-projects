@@ -1,6 +1,7 @@
 import { renderTaskCard, taskCardMarks, type TaskCardOptions } from "@/TaskCard";
 import {
   cellKey,
+  gatherPlacement,
   placeTasks,
   StreamTask,
   TaskLink,
@@ -107,7 +108,9 @@ export function renderTaskGraph(
 ): HTMLElement {
   const scroll = parent.createDiv({ cls: "axonite-projects-graph" });
   if (tasks.length === 0) return scroll;
-  const placement = compact(placeTasks(tasks, options.positions ?? new Map()));
+  const placement = compact(
+    gatherPlacement(placeTasks(tasks, options.positions ?? new Map()), tasks),
+  );
   const x = (slot: number): number => PAD_X + slot * (CARD_WIDTH + COLUMN_GAP);
   const y = (row: number): number => PAD_Y + row * (CARD_HEIGHT + ROW_GAP);
   const board = scroll.createDiv({ cls: "axonite-projects-graph-board" });

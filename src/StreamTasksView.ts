@@ -69,6 +69,7 @@ import {
   cellsAfterMove,
   conflictsAt,
   filterTasks,
+  gatherGroups,
   gatherPlacement,
   newConflictsAt,
   placeTasks,
@@ -863,6 +864,10 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       placement = projection.placement;
       this.sprintGroups = projection.groups;
       if (this.edit?.kind === "draft") this.edit = null;
+    } else {
+      // Every visual group in a rectangle of its own, whatever rows are stored: a task
+      // moved, linked or added since may stand in its way.
+      placement = gatherPlacement(placement, this.visible);
     }
     this.placement = placement;
     this.conflictKeys = new Set(placement.conflicts.map(taskLinkKey));
@@ -1803,9 +1808,9 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
-   * Puts the tasks into the group `name` (`null` — out of their groups). On the board a
-   * new group's tasks are gathered into one block at once (`gatherPlacement`; a step of
-   * the layout's history); the sprints' projection gathers them as it draws.
+   * Puts the tasks into the group `name` (`null` — out of their groups). Every board
+   * gathers a group into a rectangle as it draws; here the rows that gives are stored
+   * too, as a step of the layout's history.
    */
   private async setGroup(targets: readonly StreamTask[], name: string | null): Promise<void> {
     const changed = targets.filter((task) => (task.group ?? null) !== name);
@@ -2223,7 +2228,6 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     const keyOfCell = new Map([...this.cellEls].map(([key, el]) => [el, key]));
     const slotOf = new Map<string, number>();
     const rowOf = new Map<string, number>();
-    const cells = new Map<string, string>();
     for (const [path, card] of this.cardEls) {
       const stand = this.movePlaceholders?.get(path) ?? card;
       const key = stand.parentElement ? keyOfCell.get(stand.parentElement) : undefined;
@@ -2231,13 +2235,12 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       const [slot, row] = key.split(":").map(Number);
       slotOf.set(path, slot);
       rowOf.set(path, row);
-      cells.set(key, path);
     }
     const { columns, rows } = this.gridSpans();
     const gap = parseFloat(getComputedStyle(board).rowGap) || 12;
     drawGroupClouds(
       svg,
-      groupClouds(grouped, { slotOf, rowOf, cells }),
+      groupClouds(grouped, { slotOf, rowOf }),
       {
         box: (cell) => {
           const column = columns[cell.slot];
@@ -2711,7 +2714,8 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
    * going left of the first column or above the first row): the cards follow the pointer
    * as ghosts, and placeholders stand in the cells they would take. A task holding such
    * a cell moves down, with every task right below it, to the first free cell
-   * (`cellsAfterMove`), and the board shows that as it would be. When the dependencies
+   * (`cellsAfterMove`), the visual groups keep their rectangles (`gatherGroups`), and the
+   * board shows that as it would be. When the dependencies
    * do not allow the tasks in those columns (`newConflictsAt`) the placeholders turn red,
    * as do the arrows and the cards at both ends of every link the drop would break. The
    * drop keeps every task's row and, when the tasks changed columns, pins them there
@@ -2743,6 +2747,8 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         { slot: placement.slotOf.get(path) ?? 0, row: placement.rowOf.get(path) ?? 0 },
       ]),
     );
+    const groups = new Map(this.visible.map((each) => [each.path, each.group]));
+    const groupOf = (path: string): string | undefined => groups.get(path);
     const fromSlot = placement.slotOf.get(task.path) ?? 0;
     const fromRow = placement.rowOf.get(task.path) ?? 0;
     // The grabbed task goes no further left or up than the group allows.
@@ -2817,7 +2823,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         );
         // Lay the board out as the drop would leave it: the shifted cards in their new
         // cells, the placeholders in the target ones.
-        const next = cellsAfterMove(placement, moves);
+        const next = gatherGroups(cellsAfterMove(placement, moves), groupOf);
         // Room for the targets and one more cell beyond them, so the pointer can go on;
         // a shift down may push a card past the grid's last row too.
         const cells = [...next.values()];
