@@ -9,7 +9,7 @@ import {
   taskLinkKey,
   TaskPlacement,
 } from "@/tasks";
-import { drawGroupClouds, groupClouds } from "@/taskGroups";
+import { drawGroupClouds, type GroupColors, groupClouds } from "@/taskGroups";
 import { roundedPath, RouteEdge, RouteGrid, RouteHops, routeHops, routeLinks } from "@/taskRoutes";
 
 /**
@@ -84,6 +84,8 @@ function compactRows(placement: TaskPlacement): TaskPlacement {
 export interface TaskOverviewOptions {
   /** Today, `YYYY-MM-DD`: the current sprint is accented. */
   today: string;
+  /** The groups' colours, over the whole stream (see `groupColors`). */
+  groupColors: GroupColors;
   /** A click on a square. */
   open: (task: StreamTask) => void;
 }
@@ -217,19 +219,24 @@ export function renderTaskOverview(
       layer.setAttribute("width", String(width * scale));
       layer.setAttribute("height", String(height * scale));
       field.appendChild(layer);
-      drawGroupClouds(layer, clouds, {
-        box: (cell) => ({
-          left: x(cell.slot) * scale,
-          top: y(cell.row) * scale,
-          right: (x(cell.slot) + SQUARE) * scale,
-          bottom: (y(cell.row) + SQUARE) * scale,
-        }),
-        padX: CLOUD_PAD * scale,
-        padTop: CLOUD_PAD * scale,
-        padBottom: CLOUD_PAD * scale,
-        radius: CLOUD_RADIUS * scale,
-        labelSize: 0,
-      });
+      drawGroupClouds(
+        layer,
+        clouds,
+        {
+          box: (cell) => ({
+            left: x(cell.slot) * scale,
+            top: y(cell.row) * scale,
+            right: (x(cell.slot) + SQUARE) * scale,
+            bottom: (y(cell.row) + SQUARE) * scale,
+          }),
+          padX: CLOUD_PAD * scale,
+          padTop: CLOUD_PAD * scale,
+          padBottom: CLOUD_PAD * scale,
+          radius: CLOUD_RADIUS * scale,
+          labelSize: 0,
+        },
+        options.groupColors,
+      );
     }
     field.appendChild(svg);
     const lines = new Map<string, SVGPathElement[]>();

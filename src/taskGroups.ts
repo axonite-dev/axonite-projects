@@ -17,7 +17,7 @@ export interface GroupCloud {
   label?: TaskCell;
 }
 
-/** The colours groups are told apart by, picked by the name. */
+/** The colours groups are told apart by (red is left to the conflicts). */
 const GROUP_COLORS = [
   "var(--color-blue)",
   "var(--color-purple)",
@@ -28,12 +28,47 @@ const GROUP_COLORS = [
   "var(--color-yellow)",
 ];
 
-/** A group's colour: the same name, the same colour on every board. */
-export function groupColor(group: string): string {
+/** The colour a group's name asks for, an index into {@link GROUP_COLORS}. */
+function preferredColor(group: string): number {
   // FNV-1a: close names spread over the colours.
   let hash = 0x811c9dc5;
   for (const char of group) hash = Math.imul(hash ^ (char.codePointAt(0) ?? 0), 0x01000193) >>> 0;
-  return GROUP_COLORS[hash % GROUP_COLORS.length];
+  return hash % GROUP_COLORS.length;
+}
+
+/** The groups' colours, by name. */
+export type GroupColors = ReadonlyMap<string, string>;
+
+/**
+ * The colours of the groups the tasks are in, all different while there are enough of
+ * them: a group takes the colour its name asks for, and when another one (earlier by
+ * name) has it — the next least used one. Taken over **every** task of a stream, not the
+ * shown ones, so a group looks the same on each board whatever its filter hides.
+ */
+export function groupColors(tasks: readonly StreamTask[]): GroupColors {
+  const used = GROUP_COLORS.map(() => 0);
+  const out = new Map<string, string>();
+  const take = (name: string, index: number): void => {
+    used[index]++;
+    out.set(name, GROUP_COLORS[index]);
+  };
+  const names = groupNames(tasks);
+  // First the names whose colour is free, so a clash moves as few groups as it can.
+  for (const name of names) {
+    const index = preferredColor(name);
+    if (used[index] === 0) take(name, index);
+  }
+  for (const name of names) {
+    if (out.has(name)) continue;
+    const from = preferredColor(name);
+    let best = from;
+    for (let step = 1; step < GROUP_COLORS.length; step++) {
+      const index = (from + step) % GROUP_COLORS.length;
+      if (used[index] < used[best]) best = index;
+    }
+    take(name, best);
+  }
+  return out;
 }
 
 /** The names of the groups the tasks are in, sorted. */
@@ -343,7 +378,7 @@ export function clearGroupClouds(svg: SVGSVGElement, labels?: SVGSVGElement): vo
 /**
  * Draws `clouds` into `svg` (a layer under the cards): per piece, the outline of its
  * cells (see {@link cloudOutline}) with rounded corners, filled faintly in the group's
- * colour; and the group's name inside the cloud's top padding over the top-left task —
+ * colour (`colors`, see {@link groupColors}); and the group's name inside the cloud's top padding over the top-left task —
  * into `labels` when given (a layer over the arrows, so none crosses a name), each with a
  * halo of the cloud's tint. Replaces what an earlier call drew.
  */
@@ -351,10 +386,12 @@ export function drawGroupClouds(
   svg: SVGSVGElement,
   clouds: readonly GroupCloud[],
   geometry: CloudGeometry,
+  colors: GroupColors,
   labels?: SVGSVGElement,
 ): void {
   clearGroupClouds(svg, labels);
   if (clouds.length === 0) return;
+  const colorOf = (group: string): string => colors.get(group) ?? GROUP_COLORS[0];
   const layer = document.createElementNS(SVG_NS, "g");
   layer.classList.add("axonite-projects-group-layer");
   svg.prepend(layer);
@@ -366,7 +403,7 @@ export function drawGroupClouds(
     path.classList.add("axonite-projects-group-cloud");
     path.setAttribute("d", roundedOutline(loops, geometry.radius));
     path.setAttribute("fill-rule", "evenodd");
-    path.style.setProperty("--axonite-group-color", groupColor(cloud.group));
+    path.style.setProperty("--axonite-group-color", colorOf(cloud.group));
     layer.appendChild(path);
   }
   const size = geometry.labelSize;
@@ -382,7 +419,7 @@ export function drawGroupClouds(
     const box = geometry.box(cloud.label);
     const text = document.createElementNS(SVG_NS, "text");
     text.classList.add("axonite-projects-group-label");
-    text.style.setProperty("--axonite-group-color", groupColor(cloud.group));
+    text.style.setProperty("--axonite-group-color", colorOf(cloud.group));
     text.style.fontSize = `${size}px`;
     // In the padding above the card, from its left side.
     text.setAttribute("x", String(box.left + 2));

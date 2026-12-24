@@ -93,7 +93,7 @@ import { openStreamTasksTab } from "@/StreamTasksView";
 import { renderGroupHeading } from "@/groupHeading";
 import { attachFilterPopup } from "@/StreamsFilterPopup";
 import { drawTaskGraph, taskGraphMarks } from "@/TaskGraph";
-import { GROUPED_ROW_GAP } from "@/taskGroups";
+import { GROUPED_ROW_GAP, type GroupColors, groupColors } from "@/taskGroups";
 import { renderForeignMark, type TaskCardOptions } from "@/TaskCard";
 import { tintMenuIcon } from "@/menuIcons";
 import { editNumberInPlace } from "@/inlineNumber";
@@ -143,6 +143,8 @@ interface Loaded {
   previous?: Sprint;
   /** The tasks as their notes hold them (not as planned), by path — what a write compares with. */
   raw: Map<string, StreamTask>;
+  /** The task groups' colours by the stream's path, over all its tasks. */
+  groupColors: Map<string, GroupColors>;
   /** The changes for Jira of the tasks shown (`jiraChanges.ts`). */
   changes: TrackerChangeRow[];
   /** Every task of the project's streams — where the sprint's Jira id may be read. */
@@ -401,7 +403,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       sprint,
       projectTasks,
     );
-    const { plan, raw, changes } = this.buildPlan(
+    const { plan, raw, changes, colors } = this.buildPlan(
       project,
       sprint,
       capacity,
@@ -437,6 +439,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       sections,
       previous,
       raw,
+      groupColors: colors,
       changes,
       projectTasks,
       outsideEpics,
@@ -550,7 +553,12 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     capacities: ReadonlyMap<string, number>,
     /** The issues no stream holds, as their drafts leave them unread (see `outsideTask`). */
     outside: readonly StreamTask[],
-  ): { plan: SprintPlan; raw: Map<string, StreamTask>; changes: TrackerChangeRow[] } {
+  ): {
+    plan: SprintPlan;
+    raw: Map<string, StreamTask>;
+    changes: TrackerChangeRow[];
+    colors: Map<string, GroupColors>;
+  } {
     const { repository } = this.plugin;
     const persons = new Set(project.persons.map((person) => person.path));
     const today = isoOfDayIndex(todayDayIndex());
@@ -613,6 +621,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       ),
       raw,
       changes,
+      colors: new Map(streams.map(({ stream, tasks }) => [stream.path, groupColors(tasks)])),
     };
   }
 
@@ -1180,7 +1189,15 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     if (folded) return;
 
     if (lane && lane.placement.slotOf.size > 0) {
-      this.drawLaneGraph(el, [...line.tasks, ...line.backlog], line.tasks, lane, loaded, board);
+      this.drawLaneGraph(
+        el,
+        [...line.tasks, ...line.backlog],
+        line.tasks,
+        lane,
+        loaded,
+        board,
+        loaded.groupColors.get(line.stream.path),
+      );
     } else {
       el.createDiv({
         cls: "axonite-projects-sboard-sticky axonite-projects-plan-muted",
@@ -1200,6 +1217,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
     lane: BoardLane,
     loaded: Loaded,
     board: { x: (slot: number) => number; width: number; keys: readonly (string | null)[] },
+    colors?: GroupColors,
   ): void {
     const byPath = new Map(items.map((item) => [item.task.path, item]));
     const inSprint = new Set(inSprintItems.map((item) => item.task.path));
@@ -1227,6 +1245,7 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
         height: y(lane.placement.rowCount) - gapY + top,
       },
       {
+        groupColors: colors,
         personName: (path) => this.personName(loaded, path),
         markLink: (link) => waiting.has(`${link.from}\n${link.to}`),
         card: (task) => {

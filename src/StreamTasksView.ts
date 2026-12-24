@@ -56,6 +56,7 @@ import {
   GROUPED_CLOUD_PAD,
   drawGroupClouds,
   groupClouds,
+  groupColors,
   groupNames,
 } from "@/taskGroups";
 import { GroupNameModal } from "@/GroupNameModal";
@@ -803,7 +804,11 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         root,
         this.visible,
         projectOnSprints(this.visible, placeTasks(this.visible, positions)),
-        { today: localDay(new Date()), open: (task) => this.openNote(task.path) },
+        {
+          today: localDay(new Date()),
+          groupColors: groupColors(this.siblings),
+          open: (task) => this.openNote(task.path),
+        },
       );
       return;
     }
@@ -2246,6 +2251,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         ...cloudPads(gap),
         radius: CLOUD_RADIUS,
       },
+      groupColors(this.siblings),
       labels,
     );
   }

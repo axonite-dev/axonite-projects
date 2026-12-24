@@ -8,7 +8,14 @@ import {
   TaskPlacement,
   TaskPosition,
 } from "@/tasks";
-import { cloudPads, drawGroupClouds, GROUPED_CLOUD_PAD, groupClouds } from "@/taskGroups";
+import {
+  cloudPads,
+  drawGroupClouds,
+  GROUPED_CLOUD_PAD,
+  type GroupColors,
+  groupClouds,
+  groupColors,
+} from "@/taskGroups";
 import { roundedPath, RouteEdge, RouteGrid, routeHops, routeLinks } from "@/taskRoutes";
 
 /**
@@ -38,6 +45,8 @@ export interface TaskGraphOptions {
   positions?: ReadonlyMap<string, TaskPosition>;
   /** A person's name by their note's path, for the assignee. */
   personName?: (path: string) => string | undefined;
+  /** The groups' colours, over the whole stream; by default — over the drawn tasks. */
+  groupColors?: GroupColors;
   /** Called for every card once it is drawn: marks, handlers, drag. */
   decorate?: (card: HTMLElement, task: StreamTask) => void;
   /** Called for every arrow: `true` marks it (drawn in the warning colour). */
@@ -185,6 +194,7 @@ export function drawTaskGraph(
         ...cloudPads(y(1) - y(0) - cardHeight),
         radius: 10,
       },
+      options.groupColors ?? groupColors(tasks),
       names,
     );
   }
