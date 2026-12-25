@@ -1,0 +1,284 @@
+// Holds the arrows of the task boards to the rule of `src/taskRoutes.ts`. A routing that
+// looks right on one board goes wrong on the next, so it is read here on hundreds of random
+// ones — the same on every run — in the sizes the screens draw them in: every arrow comes
+// from its card to its card, crosses no other card, and nobody following the lines from a
+// card arrives at one it is not linked to. The boards in PICTURES are small copies of the
+// drawings that were once wrong: add one for every new complaint.
+// Run by `yarn build`; more boards: `yarn check:routes <boards of a size> <the first seed>`.
+import esbuild from "esbuild";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+
+const bundle = await esbuild.build({
+  absWorkingDir: path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."),
+  entryPoints: ["src/taskRoutes.ts"],
+  bundle: true,
+  format: "esm",
+  write: false,
+});
+const code = Buffer.from(bundle.outputFiles[0].contents).toString("base64");
+const { routeLinks } = await import(`data:text/javascript;base64,${code}`);
+
+/** A card and the gaps beside and below it on each screen, px. */
+const SIZES = {
+  "tasks screen": { card: [240, 104], gap: [72, 12] },
+  "tasks screen with groups": { card: [240, 104], gap: [72, 30] },
+  "sprint plan": { card: [190, 76], gap: [28, 8] },
+  "eagle eye": { card: [32, 32], gap: [56, 12] },
+};
+
+/** `across` and `down` — how many lines the arrows make between the rows and the columns. */
+const PICTURES = [
+  {
+    name: "arrows into one card run between the rows as one line",
+    cards: ["a b c .", "d e f x"],
+    links: "a>x b>x c>x",
+    across: 1,
+  },
+  {
+    name: "arrows into different cards run there side by side",
+    cards: ["a b c d e", "f g h x y"],
+    links: "a>x b>y",
+    across: 2,
+  },
+  {
+    name: "a card's arrows up and down leave it by one line",
+    cards: [". x", "a .", ". y"],
+    links: "a>x a>y",
+    down: 1,
+  },
+  {
+    name: "cards all linked to the same ones share one line",
+    cards: ["a x", "b y"],
+    links: "a>x a>y b>x b>y",
+    down: 1,
+  },
+  {
+    name: "arrows crosswise change sides on their way, not at the cards",
+    cards: ["a x", "b y"],
+    links: "a>y b>x",
+    down: 3,
+  },
+  {
+    name: "a line into a card is no way for its neighbour at that height",
+    cards: ["a .", "b x", ". y"],
+    links: "a>x a>y b>y",
+  },
+];
+
+/** The router's input for cards (id → its cell) and links between them. */
+function boardOf({ card, gap }, cards, links) {
+  const cells = [...cards.values()];
+  const spans = (axis, count) =>
+    Array.from({ length: count }, (_, i) => {
+      const start = 24 + i * (card[axis] + gap[axis]);
+      return { start, end: start + card[axis] };
+    });
+  const grid = {
+    columns: spans(0, Math.max(...cells.map(({ slot }) => slot)) + 2),
+    rows: spans(1, Math.max(...cells.map(({ row }) => row)) + 2),
+    occupied: new Set(cells.map(({ slot, row }) => `${slot}:${row}`)),
+  };
+  const middle = ({ start, end }) => (start + end) / 2;
+  const edges = links.map(([from, to]) => {
+    const [fromCell, toCell] = [cards.get(from), cards.get(to)];
+    return {
+      id: `${from}>${to}`,
+      from,
+      to,
+      fromCell,
+      toCell,
+      x1: grid.columns[fromCell.slot].end,
+      y1: middle(grid.rows[fromCell.row]),
+      x2: grid.columns[toCell.slot].start - 1,
+      y2: middle(grid.rows[toCell.row]),
+    };
+  });
+  return { grid, edges };
+}
+
+/** Cards here and there and links between them, most of them to the next columns. */
+function randomBoard(seed) {
+  let state = seed;
+  const random = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+  };
+  const pick = (list) => list[Math.floor(random() * list.length)];
+  const [slots, rows, filled] = [3 + random() * 6, 3 + random() * 9, 0.3 + random() * 0.5];
+  const cards = new Map();
+  for (let slot = 0; slot < slots; slot++) {
+    for (let row = 0; row < rows; row++) {
+      if (random() < filled) cards.set(`${slot}:${row}`, { slot, row });
+    }
+  }
+  const links = new Map();
+  const add = (from, to) => {
+    if (from === to || links.has(`${to}>${from}`)) return;
+    links.set(`${from}>${to}`, [from, to]);
+  };
+  const ids = [...cards.keys()];
+  const backwards = random() < 0.25 ? 0.1 : 0;
+  for (let left = ids.length * (0.5 + random() * 1.3); left > 0; left--) {
+    const from = pick(ids);
+    const { slot } = cards.get(from);
+    const ahead = ids.filter((id) => cards.get(id).slot > slot);
+    const near = ahead.filter((id) => cards.get(id).slot <= slot + 2);
+    const to = pick(random() < backwards ? ids : random() < 0.75 ? near : ahead);
+    if (!to) continue;
+    add(from, to);
+    // Now and then its neighbours are linked to the same cards.
+    if (random() > 0.1) continue;
+    const beside = ids.filter((id) => cards.get(id).slot === slot).slice(0, 3);
+    for (const other of [from, ...beside]) for (const id of near.slice(0, 3)) add(other, id);
+  }
+  return { cards, links: [...links.values()] };
+}
+
+/** The straight lines of the arrows, each with the one its arrow goes on by. */
+function linesOf(edges, points) {
+  const lines = [];
+  for (const edge of edges) {
+    let last;
+    const way = points.get(edge.id);
+    for (let i = 1; i < way.length; i++) {
+      const across = way[i - 1][1] === way[i][1];
+      const [from, to] = across ? [way[i - 1][0], way[i][0]] : [way[i - 1][1], way[i][1]];
+      const line = { edge, across, at: way[i][across ? 1 : 0], from, to, index: lines.length };
+      line.lo = Math.min(from, to);
+      line.hi = Math.max(from, to);
+      line.ahead = to > from;
+      if (last) last.next = line;
+      else line.first = true;
+      lines.push(line);
+      last = line;
+    }
+  }
+  return lines;
+}
+
+/** Lines closer than this, or beside each other for less, are one to the eye, or none, px. */
+const EYE = 1;
+
+/** The cards a reader comes to from each card: straight on, turning only as an arrow does. */
+function readingsOf(lines) {
+  const beside = lines.map((line) =>
+    lines.filter(
+      (other) =>
+        other !== line &&
+        other.across === line.across &&
+        Math.abs(other.at - line.at) < EYE &&
+        Math.min(other.hi, line.hi) - Math.max(other.lo, line.lo) > EYE,
+    ),
+  );
+  const readings = new Map();
+  for (const { edge } of lines.filter(({ first }) => first)) readings.set(edge.from, new Set());
+  for (const [card, reached] of readings) {
+    /** The lines walked, each way, from the farthest place back. */
+    const walked = new Map();
+    const queue = lines.filter(({ first, edge }) => first && edge.from === card);
+    const steps = queue.map((line) => [line, line.ahead, line.from]);
+    while (steps.length > 0) {
+      const [line, ahead, at] = steps.pop();
+      const key = line.index * 2 + (ahead ? 1 : 0);
+      const before = walked.get(key);
+      if (before !== undefined && (ahead ? before <= at : before >= at)) continue;
+      walked.set(key, at);
+      for (const other of beside[line.index]) {
+        // Which way an arrow goes shows on a line across: to the right, or all of it red.
+        if (other.across && other.ahead !== ahead) continue;
+        const start = ahead ? Math.max(at, other.lo) : Math.min(at, other.hi);
+        const end = ahead ? Math.min(line.hi, other.hi) : Math.max(line.lo, other.lo);
+        if ((ahead ? end - start : start - end) > EYE) steps.push([other, ahead, start]);
+      }
+      if (line.ahead !== ahead) continue;
+      if (line.next) steps.push([line.next, line.next.ahead, line.next.from]);
+      else reached.add(line.edge.to);
+    }
+  }
+  return readings;
+}
+
+/** What is wrong with a drawing. */
+function problemsOf({ grid, edges }) {
+  const { points } = routeLinks(grid, edges);
+  const problems = [];
+  for (const { id, x1, y1, x2, y2 } of edges) {
+    const way = points.get(id) ?? [];
+    const straight = way.every(
+      ([x, y], i) => i === 0 || x === way[i - 1][0] || y === way[i - 1][1],
+    );
+    const arrives = `${way.at(0)} ${way.at(-1)}` === `${[x1, y1]} ${[x2, y2]}`;
+    if (!straight || !arrives) return [`${id} goes astray`];
+  }
+  const lines = linesOf(edges, points);
+  for (const cell of grid.occupied) {
+    const [slot, row] = cell.split(":").map(Number);
+    const [x, y] = [grid.columns[slot], grid.rows[row]];
+    for (const { edge, across, at, lo, hi } of lines) {
+      const [along, side] = across ? [x, y] : [y, x];
+      if (side.start < at && at < side.end && lo < along.end - EYE && along.start + EYE < hi) {
+        problems.push(`${edge.id} crosses the card ${cell}`);
+      }
+    }
+  }
+  const links = new Set(edges.map(({ id }) => id));
+  for (const [from, reached] of readingsOf(lines)) {
+    for (const to of reached) {
+      if (from !== to && !links.has(`${from}>${to}`)) problems.push(`reads as ${from}>${to}`);
+    }
+  }
+  const again = routeLinks(grid, [...edges].reverse()).points;
+  if (edges.some(({ id }) => JSON.stringify(points.get(id)) !== JSON.stringify(again.get(id)))) {
+    problems.push("depends on the order of the links");
+  }
+  return problems;
+}
+
+const failures = [];
+const report = (board, problems) => {
+  if (problems.length > 0) failures.push(`${board}: ${problems.slice(0, 3).join("; ")}`);
+};
+
+for (const { name, cards: rows, links, ...expected } of PICTURES) {
+  const pairs = links.split(" ").map((link) => link.split(">"));
+  const cards = new Map();
+  rows.forEach((ids, row) =>
+    ids.split(" ").forEach((id, slot) => {
+      if (id !== ".") cards.set(id, { slot, row });
+    }),
+  );
+  for (const [size, sizes] of Object.entries(SIZES)) {
+    const board = boardOf(sizes, cards, pairs);
+    const problems = problemsOf(board);
+    const lines = linesOf(board.edges, routeLinks(board.grid, board.edges).points);
+    // At a card's height an arrow only leaves or enters it.
+    const between = { across: lines.filter(({ first, next }) => !first && next), down: lines };
+    for (const [way, count] of Object.entries(expected)) {
+      const places = new Set(
+        between[way].filter(({ across }) => across === (way === "across")).map(({ at }) => at),
+      );
+      if (places.size !== count) problems.push(`${places.size} lines ${way}, not ${count}`);
+    }
+    report(`«${name}» (${size})`, problems);
+  }
+}
+
+const [boards = 60, firstSeed = 1] = process.argv.slice(2).map(Number);
+for (const [size, sizes] of Object.entries(SIZES)) {
+  for (let seed = firstSeed; seed < firstSeed + boards; seed++) {
+    const { cards, links } = randomBoard(seed);
+    if (links.length > 0)
+      report(`${size}, board ${seed}`, problemsOf(boardOf(sizes, cards, links)));
+  }
+}
+
+if (failures.length > 0) {
+  console.error(`check-routes: ${failures.length} boards are drawn wrong.`);
+  for (const failure of failures.slice(0, 20)) console.error(`  ${failure}`);
+  process.exit(1);
+}
+const count = boards * Object.keys(SIZES).length;
+console.log(`check-routes: ${count} random boards and ${PICTURES.length} pictures are drawn right`);

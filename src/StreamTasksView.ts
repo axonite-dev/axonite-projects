@@ -61,7 +61,16 @@ import {
 } from "@/taskGroups";
 import { GroupNameModal } from "@/GroupNameModal";
 import { RedundantLinksModal } from "@/RedundantLinksModal";
-import { roundedPath, RouteEdge, RouteGrid, routeHops, routeLinks, RouteSpan } from "@/taskRoutes";
+import {
+  LinkRoutes,
+  roundedPath,
+  RouteEdge,
+  RouteGrid,
+  RouteHops,
+  routeHops,
+  routeLinks,
+  RouteSpan,
+} from "@/taskRoutes";
 import {
   formatEstimate,
   isTrackerTask,
@@ -357,6 +366,8 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   /** How many columns and rows of cells the grid has (see {@link growGrid}). */
   private gridSize = { columns: 0, rows: 0 };
   private links: TaskLink[] = [];
+  /** The arrows as they were last routed, and what for (see {@link routesOf}). */
+  private routed: { key: string; routes: LinkRoutes; hops: Map<string, RouteHops> } | null = null;
   /** Where the tasks were put by hand (see {@link TaskSlotStore}). */
   private positions = new Map<string, TaskPosition>();
   private placement: TaskPlacement | null = null;
@@ -2265,6 +2276,24 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     return path;
   }
 
+  /**
+   * The arrows' routes and hops, taken anew only when a card or a link has changed its
+   * place: a moved card's ghost redraws the arrows with every step of the pointer.
+   */
+  private routesOf(
+    grid: RouteGrid,
+    edges: readonly RouteEdge[],
+  ): { routes: LinkRoutes; hops: Map<string, RouteHops> } {
+    const key = JSON.stringify([grid.columns, grid.rows, [...grid.occupied], edges]);
+    if (this.routed?.key !== key) {
+      const routes = routeLinks(grid, edges);
+      // Clear of the corners, so a hop never runs into a bend.
+      const hops = routeHops(routes, HOP_RADIUS, ROUTE_RADIUS + HOP_RADIUS + 1);
+      this.routed = { key, routes, hops };
+    }
+    return this.routed;
+  }
+
   /** (Re)draws the arrows from the cards' current boxes, each with a wider hit twin for its menu. */
   private layoutLinks(): void {
     const svg = this.linksEl;
@@ -2326,9 +2355,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         y2: toRow ? (toRow.start + toRow.end) / 2 : to.mid,
       });
     }
-    const routes = routeLinks(grid, routed);
-    // Clear of the corners, so a hop never runs into a bend.
-    const hops = routeHops(routes, HOP_RADIUS, ROUTE_RADIUS + HOP_RADIUS + 1);
+    const { routes, hops } = this.routesOf(grid, routed);
     for (const { link, from: fromEl, to: toEl, d: plain } of drawn) {
       const points = routes.points.get(taskLinkKey(link));
       let d = plain;
