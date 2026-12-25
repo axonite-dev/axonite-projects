@@ -6,6 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - **Never commit automatically.** Do not run `git commit` (or `git push`) unless the user explicitly asks for it in that request. Make changes and leave them staged/unstaged for the user to review.
 - **Run `yarn build` before handing work over.** Obsidian loads only `main.js`, and `yarn typecheck` / `yarn lint` do not update it. No need to rebuild after every edit — but once the changes to `src/` are done, before reporting them to the user, run `yarn build` so they can reload the plugin and see them. A failing load check there means Obsidian would refuse the plugin — fix it before handing over.
+- **An arrow never lies.** If a reader can follow a line from task A to task B, there is a link between them. Arrows share a line only when every source of that line is linked to every target of it; any others run side by side. Reproduce a complaint about the arrows as a picture in `PICTURES` (`scripts/check-routes.mjs`) first, then fix the routing step that got it wrong — no special cases. See «Arrows of the task boards».
 
 ## Project
 
