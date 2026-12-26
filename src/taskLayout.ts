@@ -287,6 +287,7 @@ function spreadGroups(
       balance(out, layers, segments, {
         room: () => [0, Infinity],
         together: (path) => [path],
+        groupOf,
         allowed: () => {
           if (!layers.every((layer) => isGroupColumn(layer.map(rowOf)))) return false;
           // Over the rectangle it had: growing is meant, not sliding over what stands beside.
@@ -302,11 +303,11 @@ function spreadGroups(
     };
     const least = Math.max(0, block.height - tight);
     let best = spread(least);
-    let score = flaws(best, segments);
+    let score = flaws(best, segments, groupOf);
     const ungrown = score.offMiddle;
     for (let growth = least + 1; growth <= GROUP_SLACK; growth++) {
       const next = spread(growth);
-      const { offMiddle, bends } = flaws(next, segments);
+      const { offMiddle, bends } = flaws(next, segments, groupOf);
       if (offMiddle >= ungrown) continue;
       const better =
         offMiddle < score.offMiddle || (offMiddle === score.offMiddle && bends < score.bends);
@@ -318,23 +319,42 @@ function spreadGroups(
 }
 
 /**
+ * Which of the tasks `others`, linked to `id` on one side, it stands at the middle of: a
+ * task of a visual group — of those in its group, when there are any, so a link leading out
+ * does not pull it off them; else of them all.
+ */
+function centredOn(
+  id: string,
+  others: readonly string[],
+  groupOf: (path: string) => string | undefined,
+): readonly string[] {
+  const group = groupOf(id);
+  if (group === undefined) return others;
+  const own = others.filter((other) => groupOf(other) === group);
+  return own.length > 0 ? own : others;
+}
+
+/**
  * How many times a task stands off the middle of the outer tasks it is linked to on one
- * side, and how many links that are the only ones at both their ends are bent.
+ * side ({@link centredOn}), and how many links that are the only ones at both their ends
+ * are bent.
  */
 function flaws(
   rows: ReadonlyMap<string, number>,
   segments: readonly Segment[],
+  groupOf: (path: string) => string | undefined,
 ): { offMiddle: number; bends: number } {
-  const after = new Map<string, number[]>();
-  const before = new Map<string, number[]>();
+  const after = new Map<string, string[]>();
+  const before = new Map<string, string[]>();
   for (const { from, to } of segments) {
-    after.set(from, [...(after.get(from) ?? []), rows.get(to) ?? 0]);
-    before.set(to, [...(before.get(to) ?? []), rows.get(from) ?? 0]);
+    after.set(from, [...(after.get(from) ?? []), to]);
+    before.set(to, [...(before.get(to) ?? []), from]);
   }
   let offMiddle = 0;
   for (const side of [after, before]) {
-    for (const [id, ends] of side) {
-      if (ends.length < 2) continue;
+    for (const [id, others] of side) {
+      if (others.length < 2) continue;
+      const ends = centredOn(id, others, groupOf).map((other) => rows.get(other) ?? 0);
       if (2 * (rows.get(id) ?? 0) !== Math.min(...ends) + Math.max(...ends)) offMiddle++;
     }
   }
@@ -403,6 +423,7 @@ function balanceGathered(
   balance(rows, layers, linksAmong(cells, edges), {
     room: (path) => room.get(path) ?? [0, Infinity],
     together: (path) => runOf.get(path) ?? [path],
+    groupOf,
   });
   return new Map([...cells].map(([path, cell]) => [path, { ...cell, row: rowOf(path) }]));
 }
@@ -815,6 +836,8 @@ interface Holds {
   room: (id: string) => [number, number];
   /** The tasks moving only together with this one, itself included. */
   together: (id: string) => readonly string[];
+  /** A task's visual group: whose tasks it is put at the middle of ({@link centredOn}). */
+  groupOf?: (id: string) => string | undefined;
   /** Whether the rows, as they are now, may stand so. */
   allowed?: () => boolean;
 }
@@ -833,7 +856,7 @@ function balance(
   rows: Map<string, number>,
   layers: readonly (readonly string[])[],
   segments: readonly Segment[],
-  { room, together, allowed = () => true }: Holds = {
+  { room, together, groupOf = () => undefined, allowed = () => true }: Holds = {
     room: () => [-Infinity, Infinity],
     together: (id) => [id],
   },
@@ -882,7 +905,8 @@ function balance(
     for (const id of tasks) {
       for (const side of [after.get(id) ?? [], before.get(id) ?? []]) {
         if (side.length < 2) continue;
-        const ends = side.map((link) => rowOf(across(id, link)));
+        const others = side.map((link) => across(id, link));
+        const ends = centredOn(id, others, groupOf).map(rowOf);
         const off = Math.abs(2 * rowOf(id) - Math.min(...ends) - Math.max(...ends));
         cost += firmness * OFF_MIDDLE * off;
       }
