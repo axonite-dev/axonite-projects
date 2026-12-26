@@ -23,7 +23,8 @@
  * leftmost column of a linked task of its tracker sprint (else the first), by sprint,
  * status (done first), then `created` — a task of a visual group in the leftmost column
  * of its group's linked tasks instead. At the end every group's tasks are gathered into
- * one rectangle (`gatherGroups`), and what that moved away from its links is balanced on
+ * one rectangle (`gatherGroups`), which grows a little when that puts a task at the middle
+ * of its links (`spreadGroups`), and what that moved away from its links is balanced on
  * them again (`balanceGathered`). Pure logic — the view stores what {@link autoLayoutPositions}
  * returns.
  */
@@ -35,8 +36,10 @@ import {
   type TaskStatus,
   compareSprints,
   gatherGroups,
+  GROUP_SLACK,
   GROUP_SPACE,
   groupBlocks,
+  isGroupColumn,
   placeTasks,
   ROW_PITCH,
 } from "./tasks";
@@ -248,7 +251,110 @@ export function layoutCells(
   }
   const groupName = (path: string): string | undefined => byPath.get(path)?.group;
   if (!order.some((task) => task.group !== undefined)) return out;
-  return balanceGathered(gatherGroups(out, groupName), groupName, acyclic);
+  const gathered = spreadGroups(gatherGroups(out, groupName), groupName, acyclic);
+  return balanceGathered(gatherGroups(gathered, groupName), groupName, acyclic);
+}
+
+/**
+ * The gathered cells with the tasks inside each group balanced on their links one by one.
+ * In a rectangle as high as its longest column that column has no room to move, so the
+ * rectangle may grow, by `GROUP_SLACK` at most — only when more tasks then stand at the
+ * middle of their links, and by as little as gives the most of them and, those being
+ * equal, the fewest bends. Everything outside the group stands still meanwhile; what the
+ * grown rectangle covers is moved out of it by the next `gatherGroups`.
+ */
+function spreadGroups(
+  cells: ReadonlyMap<string, { slot: number; row: number }>,
+  groupOf: (path: string) => string | undefined,
+  edges: ReadonlyArray<[string, string]>,
+): Map<string, { slot: number; row: number }> {
+  let rows = new Map([...cells].map(([path, cell]) => [path, cell.row]));
+  const segments = linksAmong(cells, edges);
+  const blocks = [...groupBlocks(cells, groupOf)].sort(([, a], [, b]) => a.top - b.top);
+  for (const [group, block] of blocks) {
+    const bySlot = new Map<number, string[]>();
+    for (const [path, { slot }] of cells) {
+      if (groupOf(path) === group) bySlot.set(slot, [...(bySlot.get(slot) ?? []), path]);
+    }
+    const layers = [...bySlot]
+      .sort(([a], [b]) => a - b)
+      .map(([, layer]) => layer.sort((a, b) => (rows.get(a) ?? 0) - (rows.get(b) ?? 0)));
+    const tight = Math.max(...layers.map((layer) => layer.length)) * ROW_PITCH;
+    /** The rows with the rectangle at most `growth` higher than its longest column. */
+    const spread = (growth: number): Map<string, number> => {
+      const out = new Map(rows);
+      const rowOf = (path: string): number => out.get(path) ?? 0;
+      balance(out, layers, segments, {
+        room: () => [0, Infinity],
+        together: (path) => [path],
+        allowed: () => {
+          if (!layers.every((layer) => isGroupColumn(layer.map(rowOf)))) return false;
+          // Over the rectangle it had: growing is meant, not sliding over what stands beside.
+          const top = Math.min(block.top, ...layers.map((layer) => rowOf(layer[0])));
+          const end = Math.max(
+            block.top + block.height,
+            ...layers.map((layer) => rowOf(layer[layer.length - 1]) + ROW_PITCH),
+          );
+          return end - top <= tight + growth;
+        },
+      });
+      return out;
+    };
+    const least = Math.max(0, block.height - tight);
+    let best = spread(least);
+    let score = flaws(best, segments);
+    const ungrown = score.offMiddle;
+    for (let growth = least + 1; growth <= GROUP_SLACK; growth++) {
+      const next = spread(growth);
+      const { offMiddle, bends } = flaws(next, segments);
+      if (offMiddle >= ungrown) continue;
+      const better =
+        offMiddle < score.offMiddle || (offMiddle === score.offMiddle && bends < score.bends);
+      if (better) [best, score] = [next, { offMiddle, bends }];
+    }
+    rows = best;
+  }
+  return new Map([...cells].map(([path, cell]) => [path, { ...cell, row: rows.get(path) ?? 0 }]));
+}
+
+/**
+ * How many times a task stands off the middle of the outer tasks it is linked to on one
+ * side, and how many links that are the only ones at both their ends are bent.
+ */
+function flaws(
+  rows: ReadonlyMap<string, number>,
+  segments: readonly Segment[],
+): { offMiddle: number; bends: number } {
+  const after = new Map<string, number[]>();
+  const before = new Map<string, number[]>();
+  for (const { from, to } of segments) {
+    after.set(from, [...(after.get(from) ?? []), rows.get(to) ?? 0]);
+    before.set(to, [...(before.get(to) ?? []), rows.get(from) ?? 0]);
+  }
+  let offMiddle = 0;
+  for (const side of [after, before]) {
+    for (const [id, ends] of side) {
+      if (ends.length < 2) continue;
+      if (2 * (rows.get(id) ?? 0) !== Math.min(...ends) + Math.max(...ends)) offMiddle++;
+    }
+  }
+  const bends = segments.filter(
+    ({ from, to }) =>
+      after.get(from)?.length === 1 &&
+      before.get(to)?.length === 1 &&
+      rows.get(from) !== rows.get(to),
+  ).length;
+  return { offMiddle, bends };
+}
+
+/** The links between the tasks of `cells`. */
+function linksAmong(
+  cells: ReadonlyMap<string, unknown>,
+  edges: ReadonlyArray<[string, string]>,
+): Segment[] {
+  return edges
+    .filter(([from, to]) => cells.has(from) && cells.has(to))
+    .map(([from, to]) => ({ from, to, weight: 1 }));
 }
 
 /**
@@ -283,9 +389,8 @@ function balanceGathered(
     const block = blocks.get(groupOf(path) ?? "");
     let [from, to] = [0, Infinity];
     if (block) {
-      const at = run.indexOf(path);
-      from = block.top + at * ROW_PITCH;
-      to = block.top + block.height - (run.length - at) * ROW_PITCH;
+      from = block.top + row - rowOf(run[0]);
+      to = block.top + block.height - ROW_PITCH - (rowOf(run[run.length - 1]) - row);
     } else {
       for (const wall of blocks.values()) {
         if (slot < wall.first || slot > wall.last) continue;
@@ -295,10 +400,7 @@ function balanceGathered(
     }
     room.set(path, [from, to]);
   }
-  const segments = edges
-    .filter(([from, to]) => cells.has(from) && cells.has(to))
-    .map(([from, to]): Segment => ({ from, to, weight: 1 }));
-  balance(rows, layers, segments, {
+  balance(rows, layers, linksAmong(cells, edges), {
     room: (path) => room.get(path) ?? [0, Infinity],
     together: (path) => runOf.get(path) ?? [path],
   });
@@ -713,6 +815,8 @@ interface Holds {
   room: (id: string) => [number, number];
   /** The tasks moving only together with this one, itself included. */
   together: (id: string) => readonly string[];
+  /** Whether the rows, as they are now, may stand so. */
+  allowed?: () => boolean;
 }
 
 /**
@@ -723,23 +827,29 @@ interface Holds {
  * between them. A task moves alone or with those it is linked to straight, so a chain
  * leading to it comes along, and what stands in the way is pushed on when that is worth
  * it; the order within the layers (`layers`, top to bottom) and the room between the
- * cards hold.
+ * cards hold. Tasks of `rows` in none of the layers stand still.
  */
 function balance(
   rows: Map<string, number>,
   layers: readonly (readonly string[])[],
   segments: readonly Segment[],
-  { room, together }: Holds = { room: () => [-Infinity, Infinity], together: (id) => [id] },
+  { room, together, allowed = () => true }: Holds = {
+    room: () => [-Infinity, Infinity],
+    together: (id) => [id],
+  },
 ): void {
   const rowOf = (id: string): number => rows.get(id) ?? 0;
   const after = new Map<string, Segment[]>();
   const before = new Map<string, Segment[]>();
   const above = new Map<string, string>();
   const below = new Map<string, string>();
+  for (const id of rows.keys()) {
+    after.set(id, []);
+    before.set(id, []);
+  }
+  const movable = new Set(layers.flat());
   for (const layer of layers) {
     layer.forEach((id, i) => {
-      after.set(id, []);
-      before.set(id, []);
       if (i > 0) above.set(id, layer[i - 1]);
       if (i + 1 < layer.length) below.set(id, layer[i + 1]);
     });
@@ -787,7 +897,8 @@ function balance(
       for (const other of together(each)) out.add(other);
       for (const link of linksOf(each)) {
         const other = across(each, link);
-        if (!cut.includes(link) && rowOf(other) === rowOf(each)) out.add(other);
+        if (!movable.has(other) || cut.includes(link)) continue;
+        if (rowOf(other) === rowOf(each)) out.add(other);
       }
     }
     return out;
@@ -831,7 +942,7 @@ function balance(
         if (!tasks) continue;
         const before = costOf(tasks);
         for (const id of tasks) rows.set(id, rowOf(id) + step);
-        const won = before - costOf(tasks);
+        const won = allowed() ? before - costOf(tasks) : 0;
         for (const id of tasks) rows.set(id, rowOf(id) - step);
         if (won > gain + 1e-6) [gain, best] = [won, { tasks, step }];
         if (tasks.size === set.size) break;

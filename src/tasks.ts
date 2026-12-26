@@ -698,6 +698,13 @@ export const ROW_PITCH = CARD_STEPS + 1;
 export const GROUP_SPACE = 1;
 
 /**
+ * How much higher than its longest column stacked tight a visual group's rectangle may
+ * be, in steps: up to a card, so that a task may stand at the middle of its links in a
+ * full column too.
+ */
+export const GROUP_SLACK = ROW_PITCH;
+
+/**
  * Where the tasks stand on the board — a grid: columns are abstract time slots, left to
  * right, rows go top to bottom — the steps of the tasks screen ({@link ROW_PITCH} from a
  * card to the next one), or, on a board with one task per row, the rows themselves.
@@ -919,34 +926,80 @@ export interface GroupBlock {
   height: number;
   first: number;
   last: number;
+  /** Where each of the group's tasks stands in it: rows below `top`. */
+  offsets: Map<string, number>;
+}
+
+/**
+ * Whether a group's column may stand at these rows (top to bottom): one card under
+ * another, any gap left between two of them under a card and all of them within the
+ * group's slack. Always stacked tight on a board of whole rows.
+ */
+export function isGroupColumn(rows: readonly number[], pitch = ROW_PITCH): boolean {
+  const spare = rows.slice(1).map((row, i) => row - rows[i] - pitch);
+  const slack = pitch === ROW_PITCH ? GROUP_SLACK : 0;
+  return spare.every((gap) => gap >= 0 && gap < pitch) && spare.reduce((a, b) => a + b, 0) <= slack;
 }
 
 /**
  * The groups' rectangles: from a group's leftmost column to its rightmost one, as high as
- * its longest column, from that column's top row (the topmost of the equally long).
+ * its longest column (from that column's top row, the topmost of the equally long) — and
+ * up to {@link GROUP_SLACK} higher where the columns stand shifted against each other or
+ * leave gaps between their cards ({@link isGroupColumn}; a looser one is stacked tight). A
+ * column that does not fit in that is moved into the rectangle of the others.
  */
 export function groupBlocks(
   cells: ReadonlyMap<string, TaskCell>,
   groupOf: (path: string) => string | undefined,
   pitch = ROW_PITCH,
 ): Map<string, GroupBlock> {
-  const columns = new Map<string, Map<number, number[]>>();
+  const columns = new Map<string, Map<number, { path: string; row: number }[]>>();
   for (const [path, { slot, row }] of cells) {
     const group = groupOf(path);
     if (group === undefined) continue;
-    const bySlot = columns.get(group) ?? new Map<number, number[]>();
+    const bySlot = columns.get(group) ?? new Map<number, { path: string; row: number }[]>();
     columns.set(group, bySlot);
-    bySlot.set(slot, [...(bySlot.get(slot) ?? []), row]);
+    bySlot.set(slot, [...(bySlot.get(slot) ?? []), { path, row }]);
   }
+  const slack = pitch === ROW_PITCH ? GROUP_SLACK : 0;
   const out = new Map<string, GroupBlock>();
   for (const [group, bySlot] of columns) {
-    const most = Math.max(...[...bySlot.values()].map((rows) => rows.length));
-    const longest = [...bySlot.values()].filter((rows) => rows.length === most);
+    const most = Math.max(...[...bySlot.values()].map((column) => column.length));
+    const runs = [...bySlot].map(([slot, column]) => {
+      column.sort((a, b) => a.row - b.row || a.path.localeCompare(b.path));
+      let rows = column.map(({ row }) => row);
+      if (!isGroupColumn(rows, pitch)) {
+        // Stacked tight: the longest column from its top, a shorter one round its middle.
+        const mean = rows.reduce((a, b) => a + b, 0) / rows.length;
+        const start =
+          rows.length === most ? rows[0] : Math.round(mean - ((rows.length - 1) * pitch) / 2);
+        rows = rows.map((_, i) => start + i * pitch);
+      }
+      return { slot, paths: column.map(({ path }) => path), rows };
+    });
+    runs.sort((a, b) => b.rows.length - a.rows.length || a.rows[0] - b.rows[0] || a.slot - b.slot);
+    // The longest column first, then every other one the rectangle may grow to.
+    let top = runs[0].rows[0];
+    let end = runs[0].rows[most - 1] + pitch;
+    for (const { rows } of runs) {
+      const from = Math.min(top, rows[0]);
+      const to = Math.max(end, rows[rows.length - 1] + pitch);
+      if (to - from <= most * pitch + slack) [top, end] = [from, to];
+    }
+    const offsets = new Map<string, number>();
+    for (const { paths, rows } of runs) {
+      const span = rows[rows.length - 1] + pitch - rows[0];
+      const fits = span <= end - top;
+      const height = fits ? span : rows.length * pitch;
+      const start = Math.min(Math.max(rows[0] - top, 0), end - top - height);
+      paths.forEach((path, i) => offsets.set(path, start + (fits ? rows[i] - rows[0] : i * pitch)));
+    }
     out.set(group, {
-      top: Math.min(...longest.map((rows) => Math.min(...rows))),
-      height: most * pitch,
+      top,
+      height: end - top,
       first: Math.min(...bySlot.keys()),
       last: Math.max(...bySlot.keys()),
+      offsets,
     });
   }
   return out;
@@ -955,11 +1008,11 @@ export function groupBlocks(
 /**
  * The rows that keep every group's tasks in one rectangle of its own (`groupOf`: a task's
  * group, none for a task in no group; {@link groupBlocks}): in each column a group's tasks
- * stand one under another, the longest column filling the rectangle's height and the
- * shorter ones keeping to their own rows within it, so a task the rest of its group waits
- * for stays at their middle. Nothing else stands in the rectangle, the columns between the
- * group's own included: the tasks in the way — and the groups below — move down as far as
- * they must, those above staying. Columns never change, so neither do the conflicts. The
+ * stand one under another, the rectangle as high as the longest column — a little higher
+ * where the tasks' own rows ask for it — and every column keeping to its rows within it, so
+ * a task the rest of its group waits for stays at their middle. Nothing else stands in the
+ * rectangle, the columns between the group's own included: the tasks in the way — and the
+ * groups below — move down as far as they must, those above staying. Columns never change, so neither do the conflicts. The
  * order inside a group's column is the rows' order. Between a rectangle and what stands
  * above or below it {@link GROUP_SPACE} is left. Without groups the cells come back as
  * they were. `pitch` as in {@link placeTasks}; on a board of whole rows the space is the
@@ -989,18 +1042,6 @@ export function gatherGroups(
   }
   // Groups sharing a column stand in the same order in each.
   const order = [...blocks].sort(([a, x], [b, y]) => x.top - y.top || a.localeCompare(b));
-  // Where a group's shorter column stands in its rectangle: its middle stays where it is,
-  // as far as the height lets it.
-  const offsets = new Map<string[], number>();
-  for (const { runs } of columns.values()) {
-    for (const [group, run] of runs) {
-      const block = blocks.get(group);
-      if (!block) continue;
-      const mean = run.reduce((sum, path) => sum + rowOf(path), 0) / run.length;
-      const own = Math.round(mean - ((run.length - 1) * pitch) / 2) - block.top;
-      offsets.set(run, Math.min(Math.max(own, 0), block.height - run.length * pitch));
-    }
-  }
 
   // A rectangle pushed down in one column goes down in all of them: repeated until none
   // moves (they only go down, and no further than the tasks above them reach).
@@ -1036,10 +1077,10 @@ export function gatherGroups(
           pushed = true;
         }
         const run = runs.get(group ?? "") ?? [];
-        run.forEach((member, i) => {
+        for (const member of run) {
           const cell = out.get(member);
-          if (cell) cell.row = start + (offsets.get(run) ?? 0) + i * pitch;
-        });
+          if (cell) cell.row = start + (block.offsets.get(member) ?? 0);
+        }
       }
     }
   }
