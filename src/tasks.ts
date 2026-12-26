@@ -692,6 +692,12 @@ export const CARD_STEPS = 3;
 export const ROW_PITCH = CARD_STEPS + 1;
 
 /**
+ * The empty steps kept between a visual group's rectangle and what stands above or below
+ * it, besides the gap under a card: groups never touch each other or other tasks.
+ */
+export const GROUP_SPACE = 1;
+
+/**
  * Where the tasks stand on the board — a grid: columns are abstract time slots, left to
  * right, rows go top to bottom — the steps of the tasks screen ({@link ROW_PITCH} from a
  * card to the next one), or, on a board with one task per row, the rows themselves.
@@ -954,8 +960,10 @@ export function groupBlocks(
  * for stays at their middle. Nothing else stands in the rectangle, the columns between the
  * group's own included: the tasks in the way — and the groups below — move down as far as
  * they must, those above staying. Columns never change, so neither do the conflicts. The
- * order inside a group's column is the rows' order. Without groups the cells come back as
- * they were. `pitch` as in {@link placeTasks}.
+ * order inside a group's column is the rows' order. Between a rectangle and what stands
+ * above or below it {@link GROUP_SPACE} is left. Without groups the cells come back as
+ * they were. `pitch` as in {@link placeTasks}; on a board of whole rows the space is the
+ * drawing's (`groupRowShifts`).
  */
 export function gatherGroups(
   cells: ReadonlyMap<string, TaskCell>,
@@ -966,6 +974,7 @@ export function gatherGroups(
   for (const [path, cell] of cells) out.set(path, { ...cell });
   const blocks = groupBlocks(cells, groupOf, pitch);
   if (blocks.size === 0) return out;
+  const space = pitch === ROW_PITCH ? GROUP_SPACE : 0;
 
   const rowOf = (path: string): number => cells.get(path)?.row ?? 0;
   const columns = new Map<number, { loose: string[]; runs: Map<string, string[]> }>();
@@ -1004,16 +1013,19 @@ export function gatherGroups(
         if (slot < block.first || slot > block.last) continue;
         const want = Math.max(free, block.top);
         items.push({ want, block, group });
-        free = want + block.height;
+        free = want + block.height + space;
       }
       if (items.length === 0) continue;
       // On one row a group goes first (the sort is stable).
       for (const path of loose) items.push({ want: rowOf(path), path });
       items.sort((a, b) => a.want - b.want);
       let cursor = 0;
-      for (const { want, block, group, path } of items) {
-        const start = Math.max(cursor, want);
+      let above: (typeof items)[number] | undefined;
+      for (const item of items) {
+        const { want, block, group, path } = item;
+        const start = Math.max(cursor + (above && (above.block || block) ? space : 0), want);
         cursor = start + (block?.height ?? pitch);
+        above = item;
         if (path !== undefined) {
           const cell = out.get(path);
           if (cell) cell.row = start;

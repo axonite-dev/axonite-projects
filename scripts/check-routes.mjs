@@ -22,12 +22,13 @@ const { routeLinks, stepGrid } = await import(`data:text/javascript;base64,${cod
 /**
  * A card and the gaps beside and below it on each screen, px; `steps` — how many steps of
  * the grid a card takes, the gap below it being one more: such cards stand between the
- * others' rows too.
+ * others' rows too; `apart` — how much more is left above every third row, as round the
+ * visual groups.
  */
 const SIZES = {
   "tasks screen": { card: [240, 105], gap: [72, 35], steps: 3 },
   "sprint plan": { card: [190, 76], gap: [28, 8] },
-  "sprint plan with groups": { card: [190, 76], gap: [28, 30] },
+  "sprint plan with groups": { card: [190, 76], gap: [44, 30], apart: 14 },
   "eagle eye": { card: [36, 36], gap: [56, 12], steps: 3 },
 };
 
@@ -71,11 +72,12 @@ const PICTURES = [
 ];
 
 /** The router's input for cards (id → its cell) and links between them. */
-function boardOf({ card, gap, steps }, cards, links) {
+function boardOf({ card, gap, steps, apart = 0 }, cards, links) {
   const cells = [...cards.values()];
   const spans = (axis, count) =>
     Array.from({ length: count }, (_, i) => {
-      const start = 24 + i * (card[axis] + gap[axis]);
+      const more = axis === 1 ? Math.floor(i / 3) * apart : 0;
+      const start = 24 + i * (card[axis] + gap[axis]) + more;
       return { start, end: start + card[axis] };
     });
   const columns = spans(0, Math.max(...cells.map(({ slot }) => slot)) + 2);

@@ -17,6 +17,7 @@ import {
   type GroupColors,
   groupClouds,
   groupColors,
+  groupRowShifts,
 } from "@/taskGroups";
 import { roundedPath, RouteEdge, RouteGrid, routeHops, routeLinks } from "@/taskRoutes";
 
@@ -93,6 +94,8 @@ function compact(placement: TaskPlacement): TaskPlacement {
 export interface GraphGeometry {
   cardWidth: number;
   cardHeight: number;
+  /** The gap between two rows, where no group asks for more (`groupRowShifts`). */
+  rowGap: number;
   /** The left edge of a column. */
   x: (slot: number) => number;
   /** The top edge of a row. */
@@ -117,7 +120,8 @@ export function renderTaskGraph(
     ),
   );
   const x = (slot: number): number => PAD_X + slot * (CARD_WIDTH + COLUMN_GAP);
-  const y = (row: number): number => PAD_Y + row * (CARD_HEIGHT + ROW_GAP);
+  const shifts = groupRowShifts(tasks, placement);
+  const y = (row: number): number => PAD_Y + row * (CARD_HEIGHT + ROW_GAP) + (shifts[row] ?? 0);
   const board = scroll.createDiv({ cls: "axonite-projects-graph-board" });
   drawTaskGraph(
     board,
@@ -126,6 +130,7 @@ export function renderTaskGraph(
     {
       cardWidth: CARD_WIDTH,
       cardHeight: CARD_HEIGHT,
+      rowGap: ROW_GAP,
       x,
       y,
       width: x(placement.columnCount) - COLUMN_GAP + PAD_X,
@@ -148,7 +153,7 @@ export function drawTaskGraph(
   geometry: GraphGeometry,
   options: TaskGraphOptions = {},
 ): void {
-  const { cardWidth, cardHeight, x, y, width, height } = geometry;
+  const { cardWidth, cardHeight, rowGap, x, y, width, height } = geometry;
   board.style.width = `${width}px`;
   board.style.height = `${height}px`;
 
@@ -199,7 +204,7 @@ export function drawTaskGraph(
           bottom: y(cell.row) + cardHeight,
         }),
         padX: Math.min(GROUPED_CLOUD_PAD, gapX / 2 - 2),
-        ...cloudPads(y(1) - y(0) - cardHeight),
+        ...cloudPads(rowGap),
         radius: 10,
       },
       options.groupColors ?? groupColors(tasks),

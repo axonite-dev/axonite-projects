@@ -139,6 +139,50 @@ export const GROUPED_ROW_GAP = 30;
 /** A cloud's padding on every side on a board with groups (see {@link cloudPads}). */
 export const GROUPED_CLOUD_PAD = (GROUPED_ROW_GAP - 2) / 2;
 
+/**
+ * The room more a board of whole rows leaves between a group and what stands right above,
+ * below or beside it, px, so the clouds never touch each other or other cards.
+ */
+export const GROUP_SPACE_PX = GROUPED_CLOUD_PAD;
+
+/** The gap between the columns of a board with groups: as between two groups' rows. */
+export const GROUPED_COLUMN_GAP = GROUPED_ROW_GAP + GROUP_SPACE_PX;
+
+/**
+ * How far down each row of a board of whole rows is shifted (the last number — the board's
+ * end) for the groups to stand off: `space` more above every row that begins right under a
+ * group, or begins a group right under something else.
+ */
+export function groupRowShifts(
+  tasks: readonly StreamTask[],
+  placement: Pick<TaskPlacement, "slotOf" | "rowOf" | "rowCount">,
+  space = GROUP_SPACE_PX,
+): number[] {
+  const clouds = groupClouds(tasks, placement);
+  const boxes: Pick<GroupCloud, "from" | "to">[] = [...clouds];
+  for (const task of tasks) {
+    const slot = placement.slotOf.get(task.path);
+    if (task.group !== undefined || slot === undefined) continue;
+    const cell = { slot, row: placement.rowOf.get(task.path) ?? 0 };
+    boxes.push({ from: cell, to: cell });
+  }
+  const apart = new Set<number>();
+  for (const { from, to } of clouds) {
+    for (const box of boxes) {
+      if (box.from.slot > to.slot || box.to.slot < from.slot) continue;
+      if (box.from.row === to.row + 1) apart.add(box.from.row);
+      if (box.to.row === from.row - 1) apart.add(from.row);
+    }
+  }
+  const shifts: number[] = [];
+  let shift = 0;
+  for (let row = 0; row <= placement.rowCount; row++) {
+    if (apart.has(row)) shift += space;
+    shifts.push(shift);
+  }
+  return shifts;
+}
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 /** Removes what {@link drawGroupClouds} drew into `svg` (and its names' layer). */

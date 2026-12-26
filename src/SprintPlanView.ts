@@ -93,7 +93,13 @@ import { openStreamTasksTab } from "@/StreamTasksView";
 import { renderGroupHeading } from "@/groupHeading";
 import { attachFilterPopup } from "@/StreamsFilterPopup";
 import { drawTaskGraph, taskGraphMarks } from "@/TaskGraph";
-import { GROUPED_ROW_GAP, type GroupColors, groupColors } from "@/taskGroups";
+import {
+  GROUPED_COLUMN_GAP,
+  GROUPED_ROW_GAP,
+  type GroupColors,
+  groupColors,
+  groupRowShifts,
+} from "@/taskGroups";
 import { renderForeignMark, type TaskCardOptions } from "@/TaskCard";
 import { tintMenuIcon } from "@/menuIcons";
 import { editNumberInPlace } from "@/inlineNumber";
@@ -950,9 +956,14 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
       })),
     ]);
     const lanes = new Map(layout.lanes.map((lane) => [lane.key, lane]));
-    const x = (slot: number): number => BOARD_PAD_X + slot * (CARD_W + CARD_GAP_X);
-    const groupLeft = (group: BoardGroup): number => x(group.first) - CARD_GAP_X / 2;
-    const groupRight = (group: BoardGroup): number => x(group.first + group.span) - CARD_GAP_X / 2;
+    // The columns are the whole board's: one lane with visual groups sets them apart for all.
+    const grouped = open.some((line) =>
+      itemsOf(line).some((item) => item.task.group !== undefined),
+    );
+    const gapX = grouped ? GROUPED_COLUMN_GAP : CARD_GAP_X;
+    const x = (slot: number): number => BOARD_PAD_X + slot * (CARD_W + gapX);
+    const groupLeft = (group: BoardGroup): number => x(group.first) - gapX / 2;
+    const groupRight = (group: BoardGroup): number => x(group.first + group.span) - gapX / 2;
     const width = Math.max(
       groupRight(layout.groups[layout.groups.length - 1]) + BOARD_PAD_X / 2,
       MIN_BOARD_WIDTH,
@@ -1226,19 +1237,23 @@ export class SprintPlanView extends ItemView implements StreamsRefreshTarget {
         item.waitsFor.map((pred) => `${pred.path}\n${item.task.path}`),
       ),
     );
-    // A lane with groups gets wider gaps between its rows: room for the clouds' names.
+    // A lane with groups gets wider gaps between its rows — room for the clouds' names —
+    // and wider still round the groups.
     const grouped = items.some((item) => item.task.group !== undefined);
     const gapY = grouped ? GROUPED_ROW_GAP : CARD_GAP_Y;
     const top = grouped ? GROUPED_ROW_GAP : BOARD_PAD_Y;
-    const y = (row: number): number => top + row * (CARD_H + gapY);
+    const tasks = items.map((item) => item.task);
+    const shifts = groupRowShifts(tasks, lane.placement);
+    const y = (row: number): number => top + row * (CARD_H + gapY) + (shifts[row] ?? 0);
     const graph = el.createDiv({ cls: "axonite-projects-graph-board is-compact" });
     drawTaskGraph(
       graph,
-      items.map((item) => item.task),
+      tasks,
       lane.placement,
       {
         cardWidth: CARD_W,
         cardHeight: CARD_H,
+        rowGap: gapY,
         x: board.x,
         y,
         width: board.width,

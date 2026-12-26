@@ -35,6 +35,7 @@ import {
   type TaskStatus,
   compareSprints,
   gatherGroups,
+  GROUP_SPACE,
   groupBlocks,
   placeTasks,
   ROW_PITCH,
@@ -254,7 +255,7 @@ export function layoutCells(
  * The gathered cells with every task — a visual group's tasks of one column move as one
  * run — balanced on its links again: gathering moves tasks after the rows were laid out.
  * Nothing changes its column or its order there; the groups' rectangles stay put, a run
- * staying within its own one and a task of no group out of them all.
+ * staying within its own one and a task of no group out of them all, `GROUP_SPACE` off.
  */
 function balanceGathered(
   cells: ReadonlyMap<string, { slot: number; row: number }>,
@@ -288,8 +289,8 @@ function balanceGathered(
     } else {
       for (const wall of blocks.values()) {
         if (slot < wall.first || slot > wall.last) continue;
-        if (wall.top > row) to = Math.min(to, wall.top - ROW_PITCH);
-        else from = Math.max(from, wall.top + wall.height);
+        if (wall.top > row) to = Math.min(to, wall.top - ROW_PITCH - GROUP_SPACE);
+        else from = Math.max(from, wall.top + wall.height + GROUP_SPACE);
       }
     }
     room.set(path, [from, to]);
