@@ -61,9 +61,9 @@ const COST = {
   detour: 0.75,
   bend: 30,
   crossing: 70,
-  /** Between two rows' cards rather than along an empty row. */
-  squeezed: 10,
-  /** Above the first row the sprints' heads may stand: a last resort. */
+  /** Where a line across goes (see `Corridors.room`): the top is a last resort. */
+  open: 0,
+  tight: 10,
   top: 60,
   /** A line more than a corridor holds. */
   crowd: 150,
@@ -160,7 +160,8 @@ export function chooseShapes(corridors: Corridors, arrows: readonly Arrow[]): Ma
 const sameShape = (a: Shape, b: Shape): boolean => a.kind === b.kind && a.at === b.at;
 
 /** The shapes an arrow could take, by their own cost. */
-function draftsOf({ columns, across, firstRow, free }: Corridors, arrow: Arrow): Draft[] {
+function draftsOf(corridors: Corridors, arrow: Arrow): Draft[] {
+  const { columns, across, firstRow, free, room } = corridors;
   const { x1, y1, x2, y2 } = arrow;
   const { slot: fromSlot, row: fromRow } = arrow.fromCell;
   const { slot: toSlot, row: toRow } = arrow.toCell;
@@ -203,7 +204,7 @@ function draftsOf({ columns, across, firstRow, free }: Corridors, arrow: Arrow):
       const row = track - firstRow;
       if (row >= 0 && (row === fromRow || row === toRow || !free(row, first, last - 1))) return;
       const detour = Math.abs(y - y1) + Math.abs(y - y2) - Math.abs(y1 - y2);
-      const place = track === 0 ? COST.top : row < 0 ? COST.squeezed : 0;
+      const place = COST[room(track, first, last - 1)];
       const [lo, hi] = [columns[first].center, columns[last].center];
       add(
         { kind: "around", at: track },
@@ -239,7 +240,7 @@ class Board {
     arrows: readonly Arrow[],
   ) {
     const { columns, across, firstRow } = corridors;
-    this.across = Array.from({ length: across.length + firstRow }, () => []);
+    this.across = Array.from({ length: 2 * across.length - firstRow }, () => []);
     this.passing = columns.map(() => new Map());
     this.down = columns.map(() => []);
     this.tally = new Tally(arrows);

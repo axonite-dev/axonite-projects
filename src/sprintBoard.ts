@@ -6,14 +6,15 @@ import {
   TaskCell,
   TaskPlacement,
   TaskPosition,
+  wholeRowPositions,
 } from "@/tasks";
 
 /**
  * The **sprint board** of the plan screen: every stream's tasks on one grid whose
  * columns are grouped by sprint — the same projection the tasks screen draws for one
  * stream (`projectOnSprints`), stretched over all of them. Each stream is a lane laid
- * out on its own (`placeTasks` over its stored positions: a task right of what it waits
- * for); inside a sprint's group the lane keeps its own columns in their order, and the
+ * out on its own (`placeTasks` over its stored positions, brought to whole rows: a task
+ * right of what it waits for); inside a sprint's group the lane keeps its own columns in their order, and the
  * group is as wide as the widest lane needs, so a sprint is one vertical across the
  * whole board. Pure: no DOM.
  */
@@ -67,7 +68,7 @@ export function layoutSprintBoard(
 
   // Each lane's own columns, per group: the base slots its tasks there stand in.
   const bases = lanes.map((lane) => {
-    const placement = placeTasks(lane.tasks, lane.positions);
+    const placement = placeTasks(lane.tasks, wholeRowPositions(lane.positions), 1);
     const slots = new Map<string | null, number[]>();
     for (const task of lane.tasks) {
       const slot = placement.slotOf.get(task.path);
@@ -107,7 +108,7 @@ export function layoutSprintBoard(
     for (const [path, slot] of slotOf) {
       placed.set(path, { slot, row: placement.rowOf.get(path) ?? 0 });
     }
-    const gathered = gatherGroups(placed, (path) => groupOf.get(path));
+    const gathered = gatherGroups(placed, (path) => groupOf.get(path), 1);
     // Rows squeezed to the occupied ones.
     const used = [...new Set([...gathered.values()].map((cell) => cell.row))].sort((a, b) => a - b);
     const rowIndex = new Map(used.map((row, i) => [row, i]));

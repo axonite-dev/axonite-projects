@@ -7,12 +7,15 @@
  * 2. Columns: each task stands right after its farthest predecessor (as the board puts
  *    it anyway), then a task with more successors than predecessors is pulled right up
  *    to its earliest successor, so its arrows get short.
- * 3. A link spanning several columns gets a virtual task in each column it crosses; its
- *    cell is kept empty, so the arrow runs straight along a free row.
+ * 3. A link spanning several columns gets a virtual task in each column it crosses: a
+ *    step of the grid is kept empty there, so the arrow runs straight — the gap between
+ *    two cards will do.
  * 4. The order within the columns: median sweeps down and up with adjacent swaps,
  *    seeded by the board's current rows, the order with the fewest crossings kept.
  * 5. Rows: every link as straight as it can be (long links weigh double), the order
- *    holding; rows are spent freely — space is cheaper than a bend.
+ *    holding; rows are spent freely — space is cheaper than a bend. Then every
+ *    task goes to the middle of the tasks waiting for it, or of those it waits for, what
+ *    is in the way pushed on (`balance`): the grid's steps are finer than a card.
  *
  * Connected groups of tasks are stacked top to bottom, the largest first, an empty row
  * apart. Tasks linked to nothing are stacked vertically — the horizontal is time —
@@ -20,8 +23,8 @@
  * leftmost column of a linked task of its tracker sprint (else the first), by sprint,
  * status (done first), then `created` — a task of a visual group in the leftmost column
  * of its group's linked tasks instead. At the end every group's tasks are gathered into
- * one rectangle (`gatherGroups`), and what that moved away from its links is centred on them
- * again (`centreOnLinks`). Pure logic — the view stores what {@link autoLayoutPositions}
+ * one rectangle (`gatherGroups`), and what that moved away from its links is balanced on
+ * them again (`balanceGathered`). Pure logic — the view stores what {@link autoLayoutPositions}
  * returns.
  */
 
@@ -34,16 +37,25 @@ import {
   gatherGroups,
   groupBlocks,
   placeTasks,
+  ROW_PITCH,
 } from "./tasks";
 
 /** Down + up median sweeps tried in the ordering step. */
 const ORDER_SWEEPS = 24;
 /** Sweeps of the row straightening step (it stops earlier once nothing moves). */
 const ROW_PASSES = 40;
-/** Sweeps centring the tasks on their links after the visual groups are gathered. */
-const CENTRE_PASSES = 10;
-/** Empty rows between two connected groups of tasks. */
-const GROUP_GAP = 1;
+/** Sweeps of the balancing step (it stops earlier once nothing moves). */
+const BALANCE_PASSES = 30;
+/**
+ * What the balancing step weighs against a step of a plain link's vertical run: half a step
+ * off the middle of the outer tasks a task is linked to on one side — enough to outweigh
+ * one of them being at the end of a long link — and a bend in a link that could run
+ * straight.
+ */
+const OFF_MIDDLE = 2;
+const BEND = 2;
+/** Between two connected groups of tasks, in the grid's steps: an empty row. */
+const GROUP_GAP = ROW_PITCH;
 /** The weight of a segment of a long link (through virtual tasks) against a plain one. */
 const LONG_LINK_WEIGHT = 2;
 
@@ -170,7 +182,7 @@ export function layoutCells(
 
   const out = new Map<string, { slot: number; row: number }>();
   let top = 0;
-  /** The lowest row taken in each column (by a task or a long link's arrow). */
+  /** The first step free in each column (below its tasks and the long links' arrows). */
   const columnBottom = new Map<number, number>();
   for (const group of linked) {
     const members = new Set(group);
@@ -186,9 +198,10 @@ export function layoutCells(
     let bottom = 0;
     for (const [id, cell] of cells) {
       const row = cell.row + top;
-      // A virtual task's cell is kept empty for its arrow, but the column is taken there.
-      columnBottom.set(cell.slot, Math.max(columnBottom.get(cell.slot) ?? -1, row));
-      bottom = Math.max(bottom, cell.row + 1);
+      // A virtual task's step is kept empty for its arrow, but the column is taken there.
+      const [, end] = extent(id, row);
+      columnBottom.set(cell.slot, Math.max(columnBottom.get(cell.slot) ?? 0, end));
+      bottom = Math.max(bottom, end - top);
       if (!isVirtual(id)) out.set(id, { slot: cell.slot, row });
     }
     top += bottom + GROUP_GAP;
@@ -228,91 +241,90 @@ export function layoutCells(
     const slot = own ?? (key === null ? 0 : (sprintColumn.get(key) ?? 0));
     if (task.group !== undefined && own === undefined) groupColumn.set(task.group, slot);
     const taken = columnBottom.get(slot);
-    const row = nextRow.get(slot) ?? (taken === undefined ? 0 : taken + 1 + GROUP_GAP);
+    const row = nextRow.get(slot) ?? (taken === undefined ? 0 : taken + GROUP_GAP);
     out.set(task.path, { slot, row });
-    nextRow.set(slot, row + 1);
+    nextRow.set(slot, row + ROW_PITCH);
   }
   const groupName = (path: string): string | undefined => byPath.get(path)?.group;
   if (!order.some((task) => task.group !== undefined)) return out;
-  return centreOnLinks(gatherGroups(out, groupName), groupName, pred, succ);
+  return balanceGathered(gatherGroups(out, groupName), groupName, acyclic);
 }
 
 /**
  * The gathered cells with every task — a visual group's tasks of one column move as one
- * run — put on the row its links are the shortest from, at their middle when several are:
- * gathering moves tasks after the rows were straightened. Nothing changes its column or
- * its order there; the groups' rectangles stay put, a run staying within its own one and
- * a task of no group out of them all.
+ * run — balanced on its links again: gathering moves tasks after the rows were laid out.
+ * Nothing changes its column or its order there; the groups' rectangles stay put, a run
+ * staying within its own one and a task of no group out of them all.
  */
-function centreOnLinks(
+function balanceGathered(
   cells: ReadonlyMap<string, { slot: number; row: number }>,
   groupOf: (path: string) => string | undefined,
-  pred: ReadonlyMap<string, string[]>,
-  succ: ReadonlyMap<string, string[]>,
+  edges: ReadonlyArray<[string, string]>,
 ): Map<string, { slot: number; row: number }> {
-  const row = new Map([...cells].map(([path, cell]) => [path, cell.row]));
-  const rowOf = (path: string): number => row.get(path) ?? 0;
+  const rows = new Map([...cells].map(([path, cell]) => [path, cell.row]));
+  const rowOf = (path: string): number => rows.get(path) ?? 0;
   const blocks = groupBlocks(cells, groupOf);
-
-  const columns = new Map<number, { group?: string; paths: string[] }[]>();
+  const layers: string[][] = [];
+  const runs = new Map<string, string[]>();
   for (const path of [...cells.keys()].sort((a, b) => rowOf(a) - rowOf(b))) {
     const slot = cells.get(path)?.slot ?? 0;
-    const column = columns.get(slot) ?? [];
-    columns.set(slot, column);
+    while (layers.length <= slot) layers.push([]);
+    layers[slot].push(path);
     const group = groupOf(path);
-    const last = column[column.length - 1];
-    if (group !== undefined && last?.group === group) last.paths.push(path);
-    else column.push({ group, paths: [path] });
+    const run = (group !== undefined && runs.get(`${slot}\n${group}`)) || [];
+    run.push(path);
+    runs.set(group === undefined ? path : `${slot}\n${group}`, run);
   }
-
-  for (let pass = 0; pass < CENTRE_PASSES; pass++) {
-    let moved = false;
-    for (const [slot, column] of columns) {
-      const walls = [...blocks.values()].filter((b) => b.first <= slot && slot <= b.last);
-      column.forEach(({ group, paths }, i) => {
-        // Where the run's first task would stand for each link to be straight.
-        const wants = paths.flatMap((path, at) =>
-          [...(pred.get(path) ?? []), ...(succ.get(path) ?? [])].map((other) => rowOf(other) - at),
-        );
-        if (wants.length === 0) return;
-        const at = rowOf(paths[0]);
-        let from = 0;
-        let to = Infinity;
-        const block = group === undefined ? undefined : blocks.get(group);
-        if (block) {
-          from = block.top;
-          to = block.top + block.height - paths.length;
-        } else {
-          const above = column[i - 1]?.paths;
-          const below = column[i + 1]?.paths;
-          if (above) from = rowOf(above[above.length - 1]) + 1;
-          if (below) to = rowOf(below[0]) - 1;
-          for (const wall of walls) {
-            if (wall.top > at) to = Math.min(to, wall.top - 1);
-            else from = Math.max(from, wall.top + wall.height);
-          }
-        }
-        if (from > to) return;
-        // The links' length is the same anywhere between the two middle ones.
-        wants.sort((a, b) => a - b);
-        const low = wants[Math.floor((wants.length - 1) / 2)];
-        const high = wants[Math.floor(wants.length / 2)];
-        const mean = Math.round(wants.reduce((sum, want) => sum + want, 0) / wants.length);
-        const best = Math.min(Math.max(mean, low), high);
-        const start = Math.min(Math.max(best, from), to);
-        if (start === at) return;
-        paths.forEach((path, offset) => row.set(path, start + offset));
-        moved = true;
-      });
+  const runOf = new Map([...runs.values()].flatMap((run) => run.map((path) => [path, run])));
+  const room = new Map<string, [number, number]>();
+  for (const [path, { slot, row }] of cells) {
+    const run = runOf.get(path) ?? [path];
+    const block = blocks.get(groupOf(path) ?? "");
+    let [from, to] = [0, Infinity];
+    if (block) {
+      const at = run.indexOf(path);
+      from = block.top + at * ROW_PITCH;
+      to = block.top + block.height - (run.length - at) * ROW_PITCH;
+    } else {
+      for (const wall of blocks.values()) {
+        if (slot < wall.first || slot > wall.last) continue;
+        if (wall.top > row) to = Math.min(to, wall.top - ROW_PITCH);
+        else from = Math.max(from, wall.top + wall.height);
+      }
     }
-    if (!moved) break;
+    room.set(path, [from, to]);
   }
+  const segments = edges
+    .filter(([from, to]) => cells.has(from) && cells.has(to))
+    .map(([from, to]): Segment => ({ from, to, weight: 1 }));
+  balance(rows, layers, segments, {
+    room: (path) => room.get(path) ?? [0, Infinity],
+    together: (path) => runOf.get(path) ?? [path],
+  });
   return new Map([...cells].map(([path, cell]) => [path, { ...cell, row: rowOf(path) }]));
 }
 
 /** Virtual tasks (of long links) have ids no vault path has. */
 function isVirtual(id: string): boolean {
   return id.startsWith("\0");
+}
+
+/**
+ * How far below `a` the one right under it stands at least, in steps: a card and its gap
+ * between two cards. A virtual task's row is that of a card its arrow would run straight
+ * from, and the arrow takes the one step in the middle of that — so it fits the gap
+ * between two cards.
+ */
+function apart(a: string, b: string): number {
+  const half = (id: string): number => (isVirtual(id) ? 0 : ROW_PITCH / 2);
+  return Math.max(1, half(a) + half(b));
+}
+
+/** The steps a task at `row` takes — a card and its gap, or a long link's arrow. */
+function extent(id: string, row: number): [number, number] {
+  if (!isVirtual(id)) return [row, row + ROW_PITCH];
+  const middle = row + ROW_PITCH / 2 - 1;
+  return [middle, middle + 1];
 }
 
 function sprintKey(task: StreamTask | undefined): string | null {
@@ -457,16 +469,22 @@ function layoutGroup(
   const ordered = orderLayers(layers, up, down);
   const rows = assignRows(ordered, up, down);
 
-  const out = new Map<string, { slot: number; row: number }>();
-  const shift = Math.min(0, ...[...rows.values()]);
-  for (const node of all) {
-    out.set(node.id, { slot: node.layer, row: (rows.get(node.id) ?? 0) - shift });
+  // Steps nobody (not even a virtual task) takes are dropped.
+  const taken = [...rows]
+    .map(([id, row]) => ({ id, row, extent: extent(id, row) }))
+    .sort((a, b) => a.extent[0] - b.extent[0]);
+  let end = 0;
+  let shift = 0;
+  for (const { id, row, extent: own } of taken) {
+    shift += Math.max(0, own[0] - end);
+    end = Math.max(end, own[1]);
+    rows.set(id, row - shift);
   }
-  // Rows nobody (not even a virtual task) stands in are dropped.
-  const used = [...new Set([...rows.values()].map((row) => row - shift))].sort((a, b) => a - b);
-  const compact = new Map(used.map((row, i) => [row, i]));
-  for (const cell of out.values()) cell.row = compact.get(cell.row) ?? cell.row;
-  return out;
+  balance(rows, ordered, segments);
+  const top = Math.min(...all.map(({ id }) => extent(id, rows.get(id) ?? 0)[0]));
+  return new Map(
+    all.map((node) => [node.id, { slot: node.layer, row: (rows.get(node.id) ?? 0) - top }]),
+  );
 }
 
 // --- Ordering -----------------------------------------------------------------------
@@ -597,7 +615,16 @@ function assignRows(
   down: ReadonlyMap<string, Segment[]>,
 ): Map<string, number> {
   const row = new Map<string, number>();
-  for (const layer of layers) layer.forEach((id, i) => row.set(id, i));
+  // How far below the layer's first task each one stands at least.
+  const offset = new Map<string, number>();
+  for (const layer of layers) {
+    let at = 0;
+    layer.forEach((id, i) => {
+      if (i > 0) at += apart(layer[i - 1], id);
+      offset.set(id, at);
+      row.set(id, at);
+    });
+  }
   const total = (): number => {
     let sum = 0;
     for (const segments of down.values()) {
@@ -614,8 +641,9 @@ function assignRows(
     let moved = false;
     for (const l of order) {
       const layer = layers[l];
-      const points = layer.map((id, i) => {
-        // In the shifted space s = row − index the order is just "non-decreasing".
+      const points = layer.map((id) => {
+        const i = offset.get(id) ?? 0;
+        // In the shifted space s = row − offset the order is just "non-decreasing".
         const near: Array<[number, number]> = [
           ...(up.get(id) ?? []).map((g): [number, number] => [
             (row.get(g.from) ?? 0) - i,
@@ -630,7 +658,7 @@ function assignRows(
       });
       const shifted = isotonicMedians(points);
       layer.forEach((id, i) => {
-        const next = Math.max(0, shifted[i]) + i;
+        const next = Math.max(0, shifted[i]) + (offset.get(id) ?? 0);
         if (next !== row.get(id)) moved = true;
         row.set(id, next);
       });
@@ -674,4 +702,171 @@ function weightedMedian(points: ReadonlyArray<[number, number]>): number {
     if (acc >= half) return value;
   }
   return sorted.length > 0 ? sorted[sorted.length - 1][0] : 0;
+}
+
+// --- Balance ------------------------------------------------------------------------
+
+/** What holds the tasks in {@link balance} besides the order of their layers. */
+interface Holds {
+  /** The rows a task may stand in, both ends included. */
+  room: (id: string) => [number, number];
+  /** The tasks moving only together with this one, itself included. */
+  together: (id: string) => readonly string[];
+}
+
+/**
+ * Moves the tasks (`rows`, changed in place) to the middle of their links: a task several
+ * others wait for — or that waits for several — stands halfway between the outer two of
+ * them, even when the links get longer for it; a link that is the only one at both its
+ * ends stays straight. The straightening leaves such a task anywhere
+ * between them. A task moves alone or with those it is linked to straight, so a chain
+ * leading to it comes along, and what stands in the way is pushed on when that is worth
+ * it; the order within the layers (`layers`, top to bottom) and the room between the
+ * cards hold.
+ */
+function balance(
+  rows: Map<string, number>,
+  layers: readonly (readonly string[])[],
+  segments: readonly Segment[],
+  { room, together }: Holds = { room: () => [-Infinity, Infinity], together: (id) => [id] },
+): void {
+  const rowOf = (id: string): number => rows.get(id) ?? 0;
+  const after = new Map<string, Segment[]>();
+  const before = new Map<string, Segment[]>();
+  const above = new Map<string, string>();
+  const below = new Map<string, string>();
+  for (const layer of layers) {
+    layer.forEach((id, i) => {
+      after.set(id, []);
+      before.set(id, []);
+      if (i > 0) above.set(id, layer[i - 1]);
+      if (i + 1 < layer.length) below.set(id, layer[i + 1]);
+    });
+  }
+  for (const segment of segments) {
+    after.get(segment.from)?.push(segment);
+    before.get(segment.to)?.push(segment);
+  }
+  const linksOf = (id: string): Segment[] => [...(after.get(id) ?? []), ...(before.get(id) ?? [])];
+  const across = (id: string, { from, to }: Segment): string => (from === id ? to : from);
+
+  /** How much the middles and the bends count beside the links' length. */
+  let firmness = 0;
+  /** How long the links are, how far off the middles the tasks stand, and the bends. */
+  const costOf = (moved: Iterable<string>): number => {
+    const links = new Set<Segment>();
+    const tasks = new Set<string>();
+    for (const id of moved) {
+      tasks.add(id);
+      for (const link of linksOf(id)) links.add(link);
+    }
+    let cost = 0;
+    for (const { from, to, weight } of links) {
+      tasks.add(from).add(to);
+      const run = Math.abs(rowOf(from) - rowOf(to));
+      cost += weight * run;
+      if (run > 0 && after.get(from)?.length === 1 && before.get(to)?.length === 1)
+        cost += firmness * BEND;
+    }
+    for (const id of tasks) {
+      for (const side of [after.get(id) ?? [], before.get(id) ?? []]) {
+        if (side.length < 2) continue;
+        const ends = side.map((link) => rowOf(across(id, link)));
+        const off = Math.abs(2 * rowOf(id) - Math.min(...ends) - Math.max(...ends));
+        cost += firmness * OFF_MIDDLE * off;
+      }
+    }
+    return cost;
+  };
+  /** `id` and the tasks reached from it by straight links, those in `cut` left out. */
+  const straightFrom = (id: string, cut: readonly Segment[]): Set<string> => {
+    const out = new Set([id]);
+    // The set grows while it is walked.
+    for (const each of out) {
+      for (const other of together(each)) out.add(other);
+      for (const link of linksOf(each)) {
+        const other = across(each, link);
+        if (!cut.includes(link) && rowOf(other) === rowOf(each)) out.add(other);
+      }
+    }
+    return out;
+  };
+  /**
+   * `set` and the tasks it pushes on when moved by `step` — `straight`: with those they are
+   * linked to straight; `null` when one of them has no room to go.
+   */
+  const pushed = (
+    set: ReadonlySet<string>,
+    step: number,
+    straight: boolean,
+  ): Set<string> | null => {
+    const out = new Set(set);
+    // The set grows while it is walked.
+    for (const id of out) {
+      const row = rowOf(id) + step;
+      const [from, to] = room(id);
+      if (row < from || row > to) return null;
+      const next = (step < 0 ? above : below).get(id);
+      if (next === undefined || out.has(next)) continue;
+      const between = step < 0 ? row - rowOf(next) : rowOf(next) - row;
+      if (between >= apart(next, id)) continue;
+      for (const each of straight ? straightFrom(next, []) : together(next)) out.add(each);
+    }
+    return out;
+  };
+  /** Moves the tasks of `set` to where the cost is the least; `false` when they stand there. */
+  const settle = (set: ReadonlySet<string>): boolean => {
+    const steps = new Set<number>();
+    for (let step = 1; step <= ROW_PITCH; step++) steps.add(step).add(-step);
+    for (const id of set) {
+      for (const link of linksOf(id)) steps.add(rowOf(across(id, link)) - rowOf(id));
+    }
+    steps.delete(0);
+    let gain = 0;
+    let best: { tasks: Set<string>; step: number } | null = null;
+    for (const step of steps) {
+      for (const straight of [false, true]) {
+        const tasks = pushed(set, step, straight);
+        if (!tasks) continue;
+        const before = costOf(tasks);
+        for (const id of tasks) rows.set(id, rowOf(id) + step);
+        const won = before - costOf(tasks);
+        for (const id of tasks) rows.set(id, rowOf(id) - step);
+        if (won > gain + 1e-6) [gain, best] = [won, { tasks, step }];
+        if (tasks.size === set.size) break;
+      }
+    }
+    if (!best) return false;
+    for (const id of best.tasks) rows.set(id, rowOf(id) + best.step);
+    return true;
+  };
+
+  const index = new Map([...after.keys()].map((id, i) => [id, i]));
+  // First only where the links get no longer: that keeps the drawing compact.
+  for (firmness of [0.01, 1]) {
+    const tried = new Set<string>();
+    for (let pass = 0; pass < BALANCE_PASSES; pass++) {
+      let moved = false;
+      for (const layer of layers) {
+        for (const id of layer) {
+          const cuts = [linksOf(id), [], after.get(id) ?? [], before.get(id) ?? []];
+          if (linksOf(id).length > 2) cuts.push(...linksOf(id).map((link) => [link]));
+          for (const cut of cuts) {
+            const set = straightFrom(id, cut);
+            // The tasks of a chain make the same set each: once until something moves.
+            const key = [...set]
+              .map((each) => index.get(each) ?? 0)
+              .sort((a, b) => a - b)
+              .join();
+            if (tried.has(key)) continue;
+            tried.add(key);
+            if (!settle(set)) continue;
+            moved = true;
+            tried.clear();
+          }
+        }
+      }
+      if (!moved) break;
+    }
+  }
 }

@@ -17,14 +17,18 @@ const bundle = await esbuild.build({
   write: false,
 });
 const code = Buffer.from(bundle.outputFiles[0].contents).toString("base64");
-const { routeLinks } = await import(`data:text/javascript;base64,${code}`);
+const { routeLinks, stepGrid } = await import(`data:text/javascript;base64,${code}`);
 
-/** A card and the gaps beside and below it on each screen, px. */
+/**
+ * A card and the gaps beside and below it on each screen, px; `steps` — how many steps of
+ * the grid a card takes, the gap below it being one more: such cards stand between the
+ * others' rows too.
+ */
 const SIZES = {
-  "tasks screen": { card: [240, 104], gap: [72, 12] },
-  "tasks screen with groups": { card: [240, 104], gap: [72, 30] },
+  "tasks screen": { card: [240, 105], gap: [72, 35], steps: 3 },
   "sprint plan": { card: [190, 76], gap: [28, 8] },
-  "eagle eye": { card: [32, 32], gap: [56, 12] },
+  "sprint plan with groups": { card: [190, 76], gap: [28, 30] },
+  "eagle eye": { card: [36, 36], gap: [56, 12], steps: 3 },
 };
 
 /** `across` and `down` — how many lines the arrows make between the rows and the columns. */
@@ -67,21 +71,39 @@ const PICTURES = [
 ];
 
 /** The router's input for cards (id → its cell) and links between them. */
-function boardOf({ card, gap }, cards, links) {
+function boardOf({ card, gap, steps }, cards, links) {
   const cells = [...cards.values()];
   const spans = (axis, count) =>
     Array.from({ length: count }, (_, i) => {
       const start = 24 + i * (card[axis] + gap[axis]);
       return { start, end: start + card[axis] };
     });
-  const grid = {
-    columns: spans(0, Math.max(...cells.map(({ slot }) => slot)) + 2),
-    rows: spans(1, Math.max(...cells.map(({ row }) => row)) + 2),
+  const columns = spans(0, Math.max(...cells.map(({ slot }) => slot)) + 2);
+  const count = Math.ceil(Math.max(...cells.map(({ row }) => row))) + 2;
+  let grid = {
+    columns,
+    rows: spans(1, count),
     occupied: new Set(cells.map(({ slot, row }) => `${slot}:${row}`)),
   };
+  let port = (row) => row;
+  if (steps) {
+    const size = gap[1];
+    const lines = Array.from({ length: count * (steps + 1) }, (_, i) => ({
+      start: 24 + i * size,
+      end: 24 + (i + 1) * size,
+    }));
+    const stepOf = (row) => Math.round(row * (steps + 1));
+    const on = cells.map(({ slot, row }) => ({ slot, row: stepOf(row) }));
+    const fine = stepGrid(columns, lines, on, steps);
+    grid = fine.grid;
+    port = (row) => fine.port(stepOf(row));
+  }
   const middle = ({ start, end }) => (start + end) / 2;
   const edges = links.map(([from, to]) => {
-    const [fromCell, toCell] = [cards.get(from), cards.get(to)];
+    const [fromCell, toCell] = [cards.get(from), cards.get(to)].map(({ slot, row }) => ({
+      slot,
+      row: port(row),
+    }));
     return {
       id: `${from}>${to}`,
       from,
@@ -97,8 +119,11 @@ function boardOf({ card, gap }, cards, links) {
   return { grid, edges };
 }
 
-/** Cards here and there and links between them, most of them to the next columns. */
-function randomBoard(seed) {
+/**
+ * Cards here and there and links between them, most of them to the next columns; with
+ * `steps`, half of the cards lower than their row by some of its steps.
+ */
+function randomBoard(seed, steps) {
   let state = seed;
   const random = () => {
     state = (state + 0x6d2b79f5) | 0;
@@ -110,8 +135,11 @@ function randomBoard(seed) {
   const [slots, rows, filled] = [3 + random() * 6, 3 + random() * 9, 0.3 + random() * 0.5];
   const cards = new Map();
   for (let slot = 0; slot < slots; slot++) {
+    let shift = 0;
     for (let row = 0; row < rows; row++) {
-      if (random() < filled) cards.set(`${slot}:${row}`, { slot, row });
+      if (random() >= filled) continue;
+      if (steps && random() < 0.5) shift += Math.floor(random() * (steps + 1)) / (steps + 1);
+      cards.set(`${slot}:${row}`, { slot, row: row + shift });
     }
   }
   const links = new Map();
@@ -269,7 +297,7 @@ for (const { name, cards: rows, links, ...expected } of PICTURES) {
 const [boards = 60, firstSeed = 1] = process.argv.slice(2).map(Number);
 for (const [size, sizes] of Object.entries(SIZES)) {
   for (let seed = firstSeed; seed < firstSeed + boards; seed++) {
-    const { cards, links } = randomBoard(seed);
+    const { cards, links } = randomBoard(seed, sizes.steps);
     if (links.length > 0)
       report(`${size}, board ${seed}`, problemsOf(boardOf(sizes, cards, links)));
   }

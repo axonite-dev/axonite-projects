@@ -112,6 +112,7 @@ import {
   PullRequestReview,
   remapTaskSlots,
   sanitizeTaskFilter,
+  ROW_PITCH,
   sanitizeTaskSlots,
   StreamTask,
   serializePullRequests,
@@ -227,6 +228,8 @@ interface PersistedData {
   dutyCache: Record<string, DutyCacheEntry>;
   /** Slots the tasks were dragged to on the tasks screens: stream path → task path → slot. */
   taskSlots?: Record<string, Record<string, TaskPosition>>;
+  /** How many rows a card takes in `taskSlots` (`ROW_PITCH`); absent — one, an earlier grid. */
+  taskRowPitch?: number;
   /** The tasks screens' filter, one for every project and stream. */
   taskFilter?: TaskFilter;
   /** The shared fields of each linked task at its last pull (`trackerTasks.ts`), by `tracker:id`. */
@@ -955,7 +958,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       this.ganttViews = sanitizeStoredGanttViews(data.ganttViews);
       this.openProjectTabs = sanitizeOpenProjectTabs(data.openProjectTabs);
       this.dutyCache = sanitizeDutyCache(data.dutyCache);
-      this.taskSlots = sanitizeTaskSlots(data.taskSlots);
+      this.taskSlots = sanitizeTaskSlots(data.taskSlots, data.taskRowPitch);
       this.taskFilter = sanitizeTaskFilter(data.taskFilter);
       this.trackerBases = sanitizeTrackerBases(data.trackerBases);
       this.outsidePlans = sanitizeOutsidePlans(data.outsidePlans);
@@ -1016,6 +1019,7 @@ export default class AxoniteProjectsPlugin extends Plugin {
       openProjectTabs: this.openProjectTabs,
       dutyCache: this.dutyCache,
       taskSlots: this.taskSlots,
+      taskRowPitch: ROW_PITCH,
       taskFilter: this.taskFilter,
       trackerBases: this.trackerBases,
       outsidePlans: this.outsidePlans,

@@ -680,19 +680,32 @@ export interface TaskLink {
 }
 
 /**
+ * The tasks screen's grid goes down by even **steps**: a card takes {@link CARD_STEPS} of
+ * them and the gap under it one more, so a card may stand between two rows of others — in
+ * the very middle of the two tasks waiting for it. Odd, so that the middle of a card is the
+ * middle of a step too (the arrows run along those) and the middle of two cards one right
+ * under another is a step of the grid. A task's row is the step its card starts at.
+ */
+export const CARD_STEPS = 3;
+
+/** From a card to the one right under it, in steps. */
+export const ROW_PITCH = CARD_STEPS + 1;
+
+/**
  * Where the tasks stand on the board — a grid: columns are abstract time slots, left to
- * right, rows are free lanes, top to bottom; one task per cell.
+ * right, rows go top to bottom — the steps of the tasks screen ({@link ROW_PITCH} from a
+ * card to the next one), or, on a board with one task per row, the rows themselves.
  */
 export interface TaskPlacement {
   /** Each task's slot (column). */
   slotOf: Map<string, number>;
   /** Each task's row. */
   rowOf: Map<string, number>;
-  /** The task in each cell, by {@link cellKey}. */
+  /** The task starting in each cell, by {@link cellKey}. */
   cells: Map<string, string>;
   /** Slots up to the rightmost occupied one. */
   columnCount: number;
-  /** Rows up to the lowest occupied one. */
+  /** Rows down to the lowest card's end, the gap under it included. */
   rowCount: number;
   /** Every link between two tasks of the stream. */
   links: TaskLink[];
@@ -712,7 +725,7 @@ export function cellKey(slot: number, row: number): string {
 
 /**
  * Where a task was put by hand on the tasks screen: its `slot` (column) when it was
- * dragged into one, and its `row`.
+ * dragged into one, and its `row` (a step of the grid, see {@link CARD_STEPS}).
  */
 export interface TaskPosition {
   slot?: number;
@@ -731,14 +744,16 @@ function validIndex(value: number | undefined): number | undefined {
  * links are reported as `conflicts`, drawn, not repaired. A cycle (only a hand edit
  * makes one) does not hang the placement: its unpinned tasks go after everything else.
  *
- * In its slot a task takes its stored `row`; when another task already holds that
- * cell (two tasks drifted into one column) it moves down to the next free one. A task
- * with no row takes the first free cell from the top, the tasks of a column in the
- * order of their predecessors' mean row, then `created`, then the title.
+ * In its slot a task takes its stored `row`; when another task is in its way (two tasks
+ * drifted into one column) it moves down to the next free place. A task with no row takes
+ * the first free place from the top, the tasks of a column in the order of their
+ * predecessors' mean row, then `created`, then the title. `pitch` — how many rows a card
+ * takes with the gap under it: 1 on a board of whole rows.
  */
 export function placeTasks(
   tasks: readonly StreamTask[],
   positions: ReadonlyMap<string, TaskPosition> = new Map(),
+  pitch = ROW_PITCH,
 ): TaskPlacement {
   const byPath = new Map(tasks.map((task) => [task.path, task]));
   const preds = (task: StreamTask): StreamTask[] =>
@@ -792,8 +807,7 @@ export function placeTasks(
   const rowOf = new Map<string, number>();
   const cells = new Map<string, string>();
   const take = (task: StreamTask, slot: number, from: number): void => {
-    let row = from;
-    while (cells.has(cellKey(slot, row))) row++;
+    const row = freeRow(cells, slot, from, pitch);
     cells.set(cellKey(slot, row), task.path);
     rowOf.set(task.path, row);
   };
@@ -830,10 +844,56 @@ export function placeTasks(
     rowOf,
     cells,
     columnCount: columns.length,
-    rowCount: Math.max(0, ...[...rowOf.values()].map((row) => row + 1)),
+    rowCount: rowCountOf(rowOf, pitch),
     links,
     conflicts,
   };
+}
+
+/** Whether a card starting at (`slot`, `row`) would touch none of the cards in `cells`. */
+export function isFree(
+  cells: Pick<ReadonlyMap<string, string>, "has">,
+  slot: number,
+  row: number,
+  pitch = ROW_PITCH,
+): boolean {
+  for (let near = row - pitch + 1; near < row + pitch; near++) {
+    if (cells.has(cellKey(slot, near))) return false;
+  }
+  return true;
+}
+
+/** The first row from `row` down a card may start at in `slot`. */
+export function freeRow(
+  cells: Pick<ReadonlyMap<string, string>, "has">,
+  slot: number,
+  row: number,
+  pitch = ROW_PITCH,
+): number {
+  let free = row;
+  while (!isFree(cells, slot, free, pitch)) free++;
+  return free;
+}
+
+function rowCountOf(rowOf: ReadonlyMap<string, number>, pitch: number): number {
+  return Math.max(0, ...[...rowOf.values()].map((row) => row + pitch));
+}
+
+/**
+ * The stored positions for a board of whole rows (the sprint plan's lanes): the row a
+ * task's step is nearest to. Tasks of one column, a card apart at least, keep apart.
+ */
+export function wholeRowPositions(
+  positions: ReadonlyMap<string, TaskPosition>,
+): Map<string, TaskPosition> {
+  return new Map(
+    [...positions].map(([path, position]) => [
+      path,
+      position.row === undefined
+        ? position
+        : { ...position, row: Math.round(position.row / ROW_PITCH) },
+    ]),
+  );
 }
 
 // --- Groups -----------------------------------------------------------------------------
@@ -844,7 +904,10 @@ export interface TaskCell {
   row: number;
 }
 
-/** The rectangle of cells a visual group takes: the columns `first`…`last`, `height` rows. */
+/**
+ * The rectangle of cells a visual group takes: the columns `first`…`last`, `height` rows —
+ * the gap under its last card included.
+ */
 export interface GroupBlock {
   top: number;
   height: number;
@@ -859,6 +922,7 @@ export interface GroupBlock {
 export function groupBlocks(
   cells: ReadonlyMap<string, TaskCell>,
   groupOf: (path: string) => string | undefined,
+  pitch = ROW_PITCH,
 ): Map<string, GroupBlock> {
   const columns = new Map<string, Map<number, number[]>>();
   for (const [path, { slot, row }] of cells) {
@@ -870,11 +934,11 @@ export function groupBlocks(
   }
   const out = new Map<string, GroupBlock>();
   for (const [group, bySlot] of columns) {
-    const height = Math.max(...[...bySlot.values()].map((rows) => rows.length));
-    const longest = [...bySlot.values()].filter((rows) => rows.length === height);
+    const most = Math.max(...[...bySlot.values()].map((rows) => rows.length));
+    const longest = [...bySlot.values()].filter((rows) => rows.length === most);
     out.set(group, {
       top: Math.min(...longest.map((rows) => Math.min(...rows))),
-      height,
+      height: most * pitch,
       first: Math.min(...bySlot.keys()),
       last: Math.max(...bySlot.keys()),
     });
@@ -891,15 +955,16 @@ export function groupBlocks(
  * group's own included: the tasks in the way — and the groups below — move down as far as
  * they must, those above staying. Columns never change, so neither do the conflicts. The
  * order inside a group's column is the rows' order. Without groups the cells come back as
- * they were.
+ * they were. `pitch` as in {@link placeTasks}.
  */
 export function gatherGroups(
   cells: ReadonlyMap<string, TaskCell>,
   groupOf: (path: string) => string | undefined,
+  pitch = ROW_PITCH,
 ): Map<string, TaskCell> {
   const out = new Map<string, TaskCell>();
   for (const [path, cell] of cells) out.set(path, { ...cell });
-  const blocks = groupBlocks(cells, groupOf);
+  const blocks = groupBlocks(cells, groupOf, pitch);
   if (blocks.size === 0) return out;
 
   const rowOf = (path: string): number => cells.get(path)?.row ?? 0;
@@ -923,8 +988,8 @@ export function gatherGroups(
       const block = blocks.get(group);
       if (!block) continue;
       const mean = run.reduce((sum, path) => sum + rowOf(path), 0) / run.length;
-      const own = Math.round(mean - (run.length - 1) / 2) - block.top;
-      offsets.set(run, Math.min(Math.max(own, 0), block.height - run.length));
+      const own = Math.round(mean - ((run.length - 1) * pitch) / 2) - block.top;
+      offsets.set(run, Math.min(Math.max(own, 0), block.height - run.length * pitch));
     }
   }
 
@@ -948,7 +1013,7 @@ export function gatherGroups(
       let cursor = 0;
       for (const { want, block, group, path } of items) {
         const start = Math.max(cursor, want);
-        cursor = start + (block?.height ?? 1);
+        cursor = start + (block?.height ?? pitch);
         if (path !== undefined) {
           const cell = out.get(path);
           if (cell) cell.row = start;
@@ -961,7 +1026,7 @@ export function gatherGroups(
         const run = runs.get(group ?? "") ?? [];
         run.forEach((member, i) => {
           const cell = out.get(member);
-          if (cell) cell.row = start + (offsets.get(run) ?? 0) + i;
+          if (cell) cell.row = start + (offsets.get(run) ?? 0) + i * pitch;
         });
       }
     }
@@ -973,6 +1038,7 @@ export function gatherGroups(
 export function gatherPlacement(
   placement: TaskPlacement,
   tasks: readonly StreamTask[],
+  pitch = ROW_PITCH,
 ): TaskPlacement {
   const groupOf = new Map(
     tasks.flatMap((task) => (task.group !== undefined ? [[task.path, task.group] as const] : [])),
@@ -982,7 +1048,7 @@ export function gatherPlacement(
   for (const [path, slot] of placement.slotOf) {
     cells.set(path, { slot, row: placement.rowOf.get(path) ?? 0 });
   }
-  const gathered = gatherGroups(cells, (path) => groupOf.get(path));
+  const gathered = gatherGroups(cells, (path) => groupOf.get(path), pitch);
   const rowOf = new Map<string, number>();
   const byCell = new Map<string, string>();
   for (const [path, cell] of gathered) {
@@ -993,7 +1059,7 @@ export function gatherPlacement(
     ...placement,
     rowOf,
     cells: byCell,
-    rowCount: Math.max(0, ...[...rowOf.values()].map((row) => row + 1)),
+    rowCount: rowCountOf(rowOf, pitch),
   };
 }
 
@@ -1101,19 +1167,20 @@ export function projectOnSprints(
   return {
     // The projection moves tasks between columns and rows: a group is gathered anew,
     // and the rows the tasks moved out of leave no hole.
-    placement: closeRowGaps(
+    placement: squeezeRows(
       gatherPlacement(
         {
           slotOf,
           rowOf,
           cells,
           columnCount: cursor,
-          rowCount: Math.max(0, ...[...rowOf.values()].map((row) => row + 1)),
+          rowCount: rowCountOf(rowOf, ROW_PITCH),
           links: placement.links,
           conflicts,
         },
         tasks,
       ),
+      ROW_PITCH,
     ),
     groups,
   };
@@ -1121,19 +1188,23 @@ export function projectOnSprints(
 
 /**
  * `placement` with the empty rows above its first task dropped and every longer run of
- * empty rows between tasks cut to one — the order and the gaps between blocks kept.
- * The projection's rows are the board's, and a task whose column the projection
- * emptied (its neighbours gone to other sprints) would otherwise hang far below the rest.
+ * empty rows between tasks cut to `most` — the order and the places of the cards beside
+ * each other kept. The projection's rows are the board's, and a task whose column the
+ * projection emptied (its neighbours gone to other sprints) would otherwise hang far below
+ * the rest.
  */
-function closeRowGaps(placement: TaskPlacement): TaskPlacement {
+export function squeezeRows(placement: TaskPlacement, most: number): TaskPlacement {
   const used = [...new Set(placement.rowOf.values())].sort((a, b) => a - b);
   const map = new Map<number, number>();
-  let next = 0;
+  /** Where the cards so far end, and how far up the next ones go. */
+  let end = 0;
+  let shift = 0;
   used.forEach((row, index) => {
-    if (index > 0 && row > used[index - 1] + 1) next++;
-    map.set(row, next++);
+    if (row > end) shift += Math.max(0, row - end - (index === 0 ? 0 : most));
+    end = Math.max(end, row + ROW_PITCH);
+    map.set(row, row - shift);
   });
-  if (used.every((row) => map.get(row) === row)) return placement;
+  if (shift === 0) return placement;
   const rowOf = new Map<string, number>();
   const cells = new Map<string, string>();
   for (const [path, slot] of placement.slotOf) {
@@ -1141,7 +1212,7 @@ function closeRowGaps(placement: TaskPlacement): TaskPlacement {
     rowOf.set(path, row);
     cells.set(cellKey(slot, row), path);
   }
-  return { ...placement, rowOf, cells, rowCount: next };
+  return { ...placement, rowOf, cells, rowCount: rowCountOf(rowOf, ROW_PITCH) };
 }
 
 /**
@@ -1168,11 +1239,11 @@ function liftUnlinked(
       if (linked.has(path)) last = i;
     });
     const anchor = last === -1 ? undefined : row(column[last]);
-    let next = anchor === undefined ? 0 : anchor + 2;
+    let next = anchor === undefined ? 0 : anchor + 2 * ROW_PITCH;
     for (const path of column.slice(last + 1)) {
       const at = Math.min(row(path), next);
       rowOf.set(path, at);
-      next = at + 1;
+      next = at + ROW_PITCH;
     }
   }
   return rowOf;
@@ -1183,8 +1254,10 @@ export type TaskMoves = ReadonlyMap<string, { slot: number; row: number }>;
 
 /**
  * The cells after the tasks in `moves` are dropped into their target cells: each takes
- * its cell, and a task left standing in one of them — with every task right below it,
- * down to the first free cell — moves down as far as it must. The cells the moved tasks
+ * its cell, and the tasks left standing in the way make room — one that stands half a card
+ * higher or more goes up, any other one down, each as far as it must and pushing the ones
+ * beyond it. When there is no room left over the board's top, the moved task itself stops
+ * lower: so a move by a step or two never swaps two tasks. The places the moved tasks
  * leave are free; the rest stay. What a drop writes; a drag shows them with the visual
  * groups gathered ({@link gatherGroups}), as the board draws them after it.
  */
@@ -1193,26 +1266,35 @@ export function cellsAfterMove(
   moves: TaskMoves,
 ): Map<string, { slot: number; row: number }> {
   const out = new Map<string, { slot: number; row: number }>();
-  const taken = new Set<string>();
-  for (const [path, cell] of moves) {
-    out.set(path, { ...cell });
-    taken.add(cellKey(cell.slot, cell.row));
+  const columns = new Map<number, { path: string; row: number; moved: boolean }[]>();
+  for (const [path, from] of placement.slotOf) {
+    const target = moves.get(path);
+    const slot = target?.slot ?? from;
+    const row = target?.row ?? placement.rowOf.get(path) ?? 0;
+    const column = columns.get(slot) ?? [];
+    column.push({ path, row, moved: target !== undefined });
+    columns.set(slot, column);
   }
-  // The tasks that stay, top to bottom in each column: one standing in a taken cell
-  // goes down to the next free one, and so pushes the one right below it.
-  const staying = [...placement.slotOf.keys()]
-    .filter((path) => !moves.has(path))
-    .map((path) => ({
-      path,
-      slot: placement.slotOf.get(path) ?? 0,
-      row: placement.rowOf.get(path) ?? 0,
-    }))
-    .sort((a, b) => a.slot - b.slot || a.row - b.row);
-  for (const task of staying) {
-    let row = task.row;
-    while (taken.has(cellKey(task.slot, row))) row++;
-    taken.add(cellKey(task.slot, row));
-    out.set(task.path, { slot: task.slot, row });
+  for (const [slot, column] of columns) {
+    if (column.some(({ moved }) => moved)) {
+      // A task that stays goes before a moved one from half a card above it.
+      const order = ({ row, moved }: (typeof column)[number]): number =>
+        moved ? row : row + ROW_PITCH / 2;
+      column.sort((a, b) => order(a) - order(b) || Number(a.moved) - Number(b.moved));
+      for (let i = column.length - 2; i >= 0; i--) {
+        const [task, below] = [column[i], column[i + 1]];
+        // Only what stands above a moved task goes up.
+        if (!task.moved && column.slice(i + 1).some(({ moved }) => moved)) {
+          task.row = Math.max(0, Math.min(task.row, below.row - ROW_PITCH));
+        }
+      }
+      let free = 0;
+      for (const task of column) {
+        task.row = Math.max(task.row, free);
+        free = task.row + ROW_PITCH;
+      }
+    }
+    for (const { path, row } of column) out.set(path, { slot, row });
   }
   return out;
 }
@@ -1318,7 +1400,9 @@ export function sortPositionsByKey(
       if (b.trackerKey) return 1;
       return rowOf(a) - rowOf(b);
     });
-    column.forEach((task, row) => next.set(task.path, { ...next.get(task.path), row }));
+    column.forEach((task, i) =>
+      next.set(task.path, { ...next.get(task.path), row: i * ROW_PITCH }),
+    );
   }
   return next;
 }
@@ -1357,9 +1441,15 @@ function sanitizePosition(raw: unknown): TaskPosition | null {
 
 /**
  * The stored positions of the tasks screens (`taskSlots` in `data.json`: stream path →
- * task path → {@link TaskPosition}), coerced from the raw blob.
+ * task path → {@link TaskPosition}), coerced from the raw blob. `pitch` — how many rows a
+ * card took when they were stored (`taskRowPitch`; none — whole rows, one card each): the
+ * rows are brought to the grid's present steps.
  */
-export function sanitizeTaskSlots(raw: unknown): Record<string, Record<string, TaskPosition>> {
+export function sanitizeTaskSlots(
+  raw: unknown,
+  pitch: unknown,
+): Record<string, Record<string, TaskPosition>> {
+  const stored = typeof pitch === "number" && pitch > 0 ? pitch : 1;
   const out: Record<string, Record<string, TaskPosition>> = {};
   if (!raw || typeof raw !== "object") return out;
   for (const [stream, value] of Object.entries(raw as Record<string, unknown>)) {
@@ -1367,7 +1457,11 @@ export function sanitizeTaskSlots(raw: unknown): Record<string, Record<string, T
     const positions: Record<string, TaskPosition> = {};
     for (const [task, item] of Object.entries(value as Record<string, unknown>)) {
       const position = sanitizePosition(item);
-      if (position) positions[task] = position;
+      if (!position) continue;
+      if (position.row !== undefined) {
+        position.row = Math.round((position.row * ROW_PITCH) / stored);
+      }
+      positions[task] = position;
     }
     if (Object.keys(positions).length > 0) out[stream] = positions;
   }

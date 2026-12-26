@@ -2,7 +2,8 @@
  * Routing of the task boards' arrows: pure geometry over the measured grid; the view turns
  * the points into a path. An arrow leaves its predecessor's right edge and enters its
  * dependent's left one, and never crosses a card: its lines run along **corridors** — the
- * gaps between the columns and the rows, and rows empty where it passes.
+ * gaps between the columns and the rows, and rows empty where it passes. On a board whose
+ * cards stand on even steps (`stepGrid`) the rows are the steps, and there are no gaps.
  *
  * One rule says which arrows may lie on one line, everywhere: a reader following a line
  * from any card it comes from, to any card it leads to, must find a link there. So the
@@ -24,6 +25,7 @@ import { Arrow, Corridors, corridorsOf, Linked, RouteEdge, RouteGrid, Side } fro
 import { arrangeAcross, arrangeDown, bundle, Run, Stretch } from "@/taskRouteLanes";
 import { chooseShapes, Shape } from "@/taskRouteShapes";
 
+export { stepGrid } from "@/taskRouteGrid";
 export type { RouteEdge, RouteGrid, RouteSpan } from "@/taskRouteGrid";
 
 export type RoutePoint = [number, number];

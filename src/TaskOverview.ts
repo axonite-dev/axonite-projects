@@ -1,8 +1,9 @@
 import { setTooltip } from "obsidian";
 import {
-  cellKey,
+  CARD_STEPS,
   formatEstimate,
   SprintGroup,
+  squeezeRows,
   StreamTask,
   TASK_STATUS_COLORS,
   TASK_STATUS_LABELS,
@@ -10,7 +11,7 @@ import {
   TaskPlacement,
 } from "@/tasks";
 import { drawGroupClouds, type GroupColors, groupClouds } from "@/taskGroups";
-import { roundedPath, RouteEdge, RouteGrid, RouteHops, routeHops, routeLinks } from "@/taskRoutes";
+import { roundedPath, RouteEdge, RouteHops, routeHops, routeLinks, stepGrid } from "@/taskRoutes";
 
 /**
  * The tasks screen's **eagle eye** (Задача 18): the sprints' projection (`projectOnSprints`)
@@ -24,10 +25,11 @@ import { roundedPath, RouteEdge, RouteGrid, RouteHops, routeHops, routeLinks } f
  * the box changes its size.
  */
 
-/** A square's side and the gaps between the grid's cells, in the layout's units. */
-const SQUARE = 32;
-const COLUMN_GAP = 56;
+/** The gaps between the grid's cells, in the layout's units. */
 const ROW_GAP = 12;
+const COLUMN_GAP = 56;
+/** A square's side: as on the board, a card takes a few steps of the grid, the gap below it one. */
+const SQUARE = CARD_STEPS * ROW_GAP;
 /** Room around the grid for the router's side lanes. */
 const PAD_X = 32;
 const PAD_Y = 16;
@@ -67,20 +69,6 @@ export function sprintTense(
   return sprint.end !== undefined && sprint.end < today ? "past" : null;
 }
 
-/** `placement` with the rows no task stands in squeezed out, their order kept. */
-function compactRows(placement: TaskPlacement): TaskPlacement {
-  const used = [...new Set(placement.rowOf.values())].sort((a, b) => a - b);
-  const map = new Map(used.map((row, index) => [row, index]));
-  const rowOf = new Map<string, number>();
-  const cells = new Map<string, string>();
-  for (const [path, slot] of placement.slotOf) {
-    const row = map.get(placement.rowOf.get(path) ?? 0) ?? 0;
-    rowOf.set(path, row);
-    cells.set(cellKey(slot, row), path);
-  }
-  return { ...placement, rowOf, cells, rowCount: used.length };
-}
-
 export interface TaskOverviewOptions {
   /** Today, `YYYY-MM-DD`: the current sprint is accented. */
   today: string;
@@ -105,27 +93,26 @@ export function renderTaskOverview(
     box.createDiv({ cls: "axonite-projects-tasks-empty", text: "Задач нет." });
     return () => undefined;
   }
-  const placement = compactRows(projection.placement);
+  const placement = squeezeRows(projection.placement, 0);
   const columns = Math.max(placement.columnCount, 1);
-  const rows = Math.max(placement.rowCount, 1);
+  // The gap under the last square left out.
+  const rows = Math.max(placement.rowCount - 1, CARD_STEPS);
 
   // The layout, in its own units.
   const x = (slot: number): number => PAD_X + slot * (SQUARE + COLUMN_GAP);
-  const y = (row: number): number => PAD_Y + row * (SQUARE + ROW_GAP);
+  const y = (row: number): number => PAD_Y + row * ROW_GAP;
   const width = x(columns) - COLUMN_GAP + PAD_X;
-  const height = y(rows) - ROW_GAP + PAD_Y;
-  const grid: RouteGrid = {
-    columns: Array.from({ length: columns }, (_, slot) => ({
-      start: x(slot),
-      end: x(slot) + SQUARE,
-    })),
-    rows: Array.from({ length: rows }, (_, row) => ({ start: y(row), end: y(row) + SQUARE })),
-    occupied: new Set(placement.cells.keys()),
-  };
+  const height = y(rows) + PAD_Y;
   const cellOf = (path: string): { slot: number; row: number } => ({
     slot: placement.slotOf.get(path) ?? 0,
     row: placement.rowOf.get(path) ?? 0,
   });
+  const { grid, port } = stepGrid(
+    Array.from({ length: columns }, (_, slot) => ({ start: x(slot), end: x(slot) + SQUARE })),
+    Array.from({ length: rows }, (_, row) => ({ start: y(row), end: y(row + 1) })),
+    [...placement.slotOf.keys()].map(cellOf),
+    CARD_STEPS,
+  );
   const edges: RouteEdge[] = placement.links.map((link) => {
     const fromCell = cellOf(link.from);
     const toCell = cellOf(link.to);
@@ -133,8 +120,8 @@ export function renderTaskOverview(
       id: taskLinkKey(link),
       from: link.from,
       to: link.to,
-      fromCell,
-      toCell,
+      fromCell: { slot: fromCell.slot, row: port(fromCell.row) },
+      toCell: { slot: toCell.slot, row: port(toCell.row) },
       x1: x(fromCell.slot) + SQUARE,
       y1: y(fromCell.row) + SQUARE / 2,
       x2: x(toCell.slot) - 1,

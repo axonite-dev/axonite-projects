@@ -1,0 +1,644 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Сетка задач — мелкий шаг</title>
+<style>
+/* ================= Размеры сетки — крутить здесь ================= */
+:root {
+  --grid-card-w: 240px;        /* ширина колонки (карточки) */
+  --grid-gap-x: 72px;          /* между колонками — здесь идут стрелки */
+  --grid-step: 35px;           /* шаг сетки по высоте, он же промежуток между карточками */
+  --grid-card-steps: 3;        /* высота карточки в шагах; нечётное, иначе середина не попадёт в сетку */
+  --grid-pad-top: 30px;        /* поля доски */
+  --grid-pad-x: 24px;
+  --grid-pad-bottom: 30px;
+}
+
+/* ================= Переменные Obsidian (тема по умолчанию) ================= */
+body {
+  --size-2-1: 2px; --size-4-1: 4px; --size-4-2: 8px; --size-4-3: 12px;
+  --size-4-4: 16px; --size-4-6: 24px; --size-4-8: 32px;
+  --font-ui-smaller: 12px; --font-ui-small: 13px; --font-ui-medium: 15px;
+  --font-semibold: 600; --line-height-tight: 1.3;
+  --radius-s: 4px; --radius-m: 8px; --radius-l: 12px;
+  --font-interface: ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, Inter, sans-serif;
+  --text-on-accent: white;
+  --background-modifier-hover: color-mix(in oklch, var(--mono-100) 6.7%, transparent);
+}
+.theme-light {
+  color-scheme: light; --mono-100: black;
+  --background-primary: #ffffff; --background-secondary: #f6f6f6;
+  --background-modifier-border: #e4e4e4; --background-modifier-border-hover: #dadada;
+  --text-normal: #222222; --text-muted: #5c5c5c; --text-faint: #ababab;
+  --interactive-accent: hsl(257, 88.88%, 70.95%);
+  --color-red: #e93147; --color-orange: #ec7500; --color-yellow: #e0ac00; --color-green: #08b94e;
+  --color-cyan: #00bfbc; --color-blue: #086ddd; --color-purple: #7852ee; --color-pink: #d53984;
+}
+.theme-dark {
+  color-scheme: dark; --mono-100: white;
+  --background-primary: #1c1c1c; --background-secondary: #282828;
+  --background-modifier-border: #333333; --background-modifier-border-hover: #3f3f3f;
+  --text-normal: #dadada; --text-muted: #b3b3b3; --text-faint: #666666;
+  --interactive-accent: hsl(258, 88%, 66%);
+  --color-red: #fb464c; --color-orange: #e9973f; --color-yellow: #e0de71; --color-green: #44cf6e;
+  --color-cyan: #53dfdd; --color-blue: #027aff; --color-purple: #a882ff; --color-pink: #fa99cd;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: flex; flex-direction: column;
+  background: var(--background-primary); color: var(--text-normal);
+  font-family: var(--font-interface); font-size: 15px; line-height: var(--line-height-tight);
+}
+button { justify-content: center; border: 0; font-family: inherit; white-space: nowrap; user-select: none; }
+.clickable-icon { display: flex; align-items: center; justify-content: center; height: auto; border-radius: var(--radius-s); background: transparent; color: var(--text-muted); }
+.svg-icon { width: 16px; height: 16px; }
+
+/* ================= Обвязка макета, в плагине её нет ================= */
+.sketch-bar { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 4px 20px; padding: 8px 16px; border-bottom: 1px solid var(--background-modifier-border); font-size: 13px; }
+.sketch-bar strong { margin-right: auto; font-weight: 600; }
+.sketch-bar label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.sketch-bar input { margin: 0; accent-color: var(--interactive-accent); }
+.sketch-hint { color: var(--text-muted); }
+.sketch-bar button { padding: 3px 10px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); background: var(--background-primary); color: inherit; font-size: 13px; cursor: pointer; }
+.sketch-bar button:hover { background: var(--background-secondary); }
+.shows-sizes { isolation: isolate; }
+.size { white-space: nowrap; }
+.size.cell { z-index: -1; border: 1px dashed color-mix(in srgb, var(--color-pink) 60%, transparent); border-radius: var(--radius-m); }
+.size.step { z-index: -1; border-top: 1px solid color-mix(in srgb, var(--color-purple) 35%, transparent); }
+.sketch-bar select { padding: 3px 6px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); background: var(--background-primary); color: inherit; font: inherit; }
+.is-landing { opacity: 0.45; outline: 2px dashed var(--interactive-accent); }
+.is-dragging-card, .is-dragging-card * { cursor: grabbing !important; user-select: none; }
+.axonite-projects-tasks-board.drag-ghost { position: fixed; z-index: 10; display: block; min-width: 0; min-height: 0; padding: 0; pointer-events: none; rotate: 1.5deg; }
+.drag-ghost > * { height: 100%; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15); }
+.size { position: absolute; z-index: 3; display: flex; align-items: center; justify-content: center; color: var(--color-pink); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; pointer-events: none; }
+.size.chip { border-radius: 4px; background: var(--background-primary); }
+.size.gap { z-index: -1; background: color-mix(in srgb, var(--color-pink) 7%, transparent); }
+.size.pad { z-index: -1; background: color-mix(in srgb, var(--color-cyan) 10%, transparent); color: color-mix(in srgb, var(--color-cyan) 70%, var(--text-normal)); }
+
+/* ================= Стили доски из styles.css плагина ================= */
+.axonite-projects-tasks-scroll {
+  flex: 1 1 auto;
+  overflow: auto;
+  background-color: var(--background-secondary);
+}
+
+/* Доска — сетка: колонки — абстрактные временные слоты слева направо, строки —
+   свободные дорожки сверху вниз, в ячейке одна задача. Число колонок и строк задаёт
+   код (`--axonite-task-columns` / `--axonite-task-rows`). Карточки — постоянной
+   высоты: строка ключа и значков, название в две строки (длиннее — многоточие),
+   строка чипов не переносится. */
+.axonite-projects-tasks-board,
+.axonite-projects-task-card.is-ghost {
+  --axonite-task-top-h: 20px;
+  --axonite-task-head-h: calc(var(--font-ui-small) * var(--line-height-tight) * 2);
+  --axonite-task-meta-h: 20px;
+  --axonite-task-card-h: calc(
+    var(--axonite-task-top-h) + var(--axonite-task-head-h) + var(--axonite-task-meta-h) + 2 *
+      var(--size-4-2) + var(--size-4-1) + var(--size-4-2) + 2px
+  );
+}
+
+.axonite-projects-tasks-board {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--axonite-task-columns, 2), var(--grid-card-w));
+  grid-template-rows: repeat(var(--axonite-task-rows, 2), var(--axonite-task-card-h));
+  column-gap: var(--grid-gap-x);
+  row-gap: var(--grid-gap-y);
+  align-content: start;
+  justify-content: start;
+  width: max-content;
+  min-width: 100%;
+  min-height: 100%;
+  box-sizing: border-box;
+  padding: var(--grid-pad-top) var(--grid-pad-x) var(--grid-pad-bottom);
+}
+
+.axonite-projects-tasks-cell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: var(--radius-m);
+}
+
+.axonite-projects-tasks-cell > * {
+  flex: 1 1 auto;
+}
+
+.axonite-projects-task-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  box-sizing: border-box;
+  padding: var(--size-4-2) var(--size-4-2) var(--size-4-2) calc(16px + var(--size-4-2));
+  /* Рамка — тонкая, тем же полупрозрачным цветом статуса, что граница полосы
+     перетаскивания; слева — полоса статуса. */
+  border: 1px solid color-mix(in srgb, var(--axonite-task-status-color) 40%, transparent);
+  border-left: 3px solid var(--axonite-task-status-color, var(--background-modifier-border));
+  border-radius: var(--radius-m);
+  background-color: var(--background-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  transition:
+    box-shadow 120ms ease-out,
+    border-color 120ms ease-out,
+    background-color 120ms ease-out;
+}
+
+.axonite-projects-task-card:hover {
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+/* Требующая внимания и заблокированная задача — с цветной рамкой. */
+.axonite-projects-task-card.is-attention {
+  border-color: var(--color-orange);
+  border-left-color: var(--axonite-task-status-color);
+}
+
+.axonite-projects-task-card.is-blocked {
+  border-color: var(--color-red);
+  border-left-color: var(--axonite-task-status-color);
+}
+
+.axonite-projects-task-card:is(.is-status-done, .is-status-canceled) {
+  opacity: 0.7;
+}
+
+/* Задача вне стрима (флаг «Вне стрима»): остаётся на доске, но бледная и не считается. */
+.axonite-projects-task-card.is-out_of_scope {
+  opacity: 0.45;
+  border-style: dashed;
+}
+
+.axonite-projects-task-card.is-status-canceled .axonite-projects-task-title {
+  text-decoration: line-through;
+}
+
+.axonite-projects-task-top {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-1);
+  height: var(--axonite-task-top-h);
+}
+
+/* Название — прямо под ключом, без зазора карточки. */
+.axonite-projects-task-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: flex-start;
+  height: var(--axonite-task-head-h);
+  margin-top: calc(var(--size-4-1) - var(--size-4-2));
+}
+
+.axonite-projects-task-key {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+  text-decoration: none;
+}
+
+.axonite-projects-task-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: var(--font-ui-small);
+  line-height: var(--line-height-tight);
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+
+.axonite-projects-task-prs {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.axonite-projects-task-prs-icon {
+  display: inline-flex;
+}
+
+.axonite-projects-task-prs-icon svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* Whose move the review is, after the pull requests' mark: an icon, the threads waiting. */
+.axonite-projects-task-review {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  margin-left: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.axonite-projects-task-review-icon {
+  display: inline-flex;
+}
+
+.axonite-projects-task-review-icon svg {
+  width: 12px;
+  height: 12px;
+}
+
+.axonite-projects-task-open {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 2px;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+.axonite-projects-task-card:hover .axonite-projects-task-open {
+  opacity: 1;
+}
+
+.axonite-projects-task-meta {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--size-4-1);
+  height: var(--axonite-task-meta-h);
+  min-width: 0;
+}
+
+/* Не влезающее место отдаёт имя исполнителя (многоточие), остальное не сжимается. */
+.axonite-projects-task-meta > * {
+  flex: 0 0 auto;
+}
+
+.axonite-projects-task-meta > .axonite-projects-task-chip.is-assignee {
+  flex: 0 1 auto;
+}
+
+.axonite-projects-task-chip,
+.axonite-projects-task-flags {
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  height: auto;
+  padding: 1px var(--size-4-1);
+  border: none;
+  border-radius: var(--radius-s);
+  background: none;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  cursor: pointer;
+}
+
+.axonite-projects-task-chip:hover,
+.axonite-projects-task-flags:hover {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.axonite-projects-task-chip.is-locked {
+  cursor: default;
+}
+
+.axonite-projects-task-chip.is-locked:hover {
+  background: none;
+}
+
+/* A tracker status missing from its project's status map. */
+.axonite-projects-task-chip-warn {
+  display: inline-flex;
+  color: var(--color-orange);
+}
+
+.axonite-projects-task-chip-warn .svg-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.axonite-projects-task-chip.is-unset {
+  color: var(--text-faint);
+}
+
+.axonite-projects-task-chip.is-assignee {
+  max-width: 110px;
+}
+
+.axonite-projects-task-chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.axonite-projects-task-chip-icon,
+.axonite-projects-task-flag {
+  display: inline-flex;
+}
+
+.axonite-projects-task-chip-icon .svg-icon,
+.axonite-projects-task-flag .svg-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.axonite-projects-task-flags {
+  margin-left: auto;
+}
+
+/* Без флагов кнопка флагов видна только при наведении на карточку. */
+.axonite-projects-task-flags.is-empty {
+  opacity: 0;
+}
+
+.axonite-projects-task-card:hover .axonite-projects-task-flags.is-empty {
+  opacity: 1;
+}
+
+/* Слой стрелок поверх карточек, прозрачный для курсора; ловят его только двойники. */
+.axonite-projects-tasks-links {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.axonite-projects-task-link {
+  fill: none;
+  stroke: var(--text-faint);
+  stroke-width: 1.5px;
+  stroke-linecap: round;
+  transition:
+    stroke 120ms ease-out,
+    stroke-width 120ms ease-out;
+}
+
+.axonite-projects-task-link.is-done {
+  stroke-dasharray: 3 3;
+}
+
+/* Связь только локальная (`local_depends_on`), в Jira не уходит: пунктир из точек. */
+.axonite-projects-task-link.is-local {
+  stroke-dasharray: 0.5 4;
+}
+
+.axonite-projects-task-link.is-violated {
+  stroke: var(--color-red);
+}
+
+.axonite-projects-task-link.is-highlighted,
+.axonite-projects-task-link.is-drafting.is-snapped {
+  stroke: var(--interactive-accent);
+  stroke-width: 2px;
+}
+
+/* Нарушенная связь краснеет и под подсветкой — в том числе у задачи, которую тащат. */
+.axonite-projects-task-link.is-violated.is-highlighted {
+  stroke: var(--color-red);
+}
+
+.axonite-projects-task-link-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 10px;
+  stroke-linecap: butt;
+  pointer-events: stroke;
+}
+
+.axonite-projects-tasks-links marker path {
+  fill: context-stroke;
+}
+
+/* Порт связи: исходный у правого края карточки (виден при наведении), входные — у
+   левого края кандидатов на время протяжки. Карточка не создаёт контекст наложения,
+   так что порт поднимается над слоем стрелок. */
+.axonite-projects-task-port {
+  position: absolute;
+  top: 50%;
+  z-index: 2;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--interactive-accent);
+  border-radius: 50%;
+  background-color: var(--background-primary);
+  color: var(--interactive-accent);
+  opacity: 0;
+  translate: 0 -50%;
+  cursor: copy;
+  touch-action: none;
+  pointer-events: none;
+  transition:
+    opacity 120ms ease-out,
+    transform 120ms ease-out,
+    background-color 120ms ease-out,
+    box-shadow 120ms ease-out;
+}
+
+.axonite-projects-task-port::before {
+  content: "";
+  position: absolute;
+  inset: -5px;
+}
+
+.axonite-projects-task-port.is-out {
+  right: -18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.axonite-projects-task-port.is-out .svg-icon {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2.5px;
+}
+
+.axonite-projects-task-card:hover > .axonite-projects-task-port.is-out,
+.axonite-projects-task-port.is-out.is-dragging {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.axonite-projects-task-port.is-out:hover,
+.axonite-projects-task-port.is-out.is-dragging {
+  background-color: var(--interactive-accent);
+  box-shadow: 0 0 0 2.5px var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+/* Наведённая задача и задачи на другом конце её связей — с рамкой акцентного цвета
+   (полоса статуса слева остаётся); связанные ещё и на нежно-акцентном фоне, чтобы
+   зависимости читались на всей схеме. */
+.axonite-projects-task-card:hover,
+.axonite-projects-task-card.is-related {
+  border-color: var(--interactive-accent);
+  border-left-color: var(--axonite-task-status-color, var(--background-modifier-border));
+}
+
+.axonite-projects-task-card.is-related {
+  background-color: color-mix(in srgb, var(--interactive-accent) 8%, var(--background-primary));
+}
+
+/* Ручка перетаскивания — полоса у левого края карточки с точками: за неё задачу
+   переносят из колонки в колонку. Поставленная вручную — с точками акцентного цвета. */
+.axonite-projects-task-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  /* Полупрозрачная заливка в цвет статуса — как «колбаска» стрима на Гантте. */
+  border-right: 1px solid color-mix(in srgb, var(--axonite-task-status-color) 40%, transparent);
+  background-color: color-mix(in srgb, var(--axonite-task-status-color) 15%, transparent);
+  color: color-mix(in srgb, var(--axonite-task-status-color) 70%, var(--text-faint));
+  cursor: grab;
+  touch-action: none;
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out;
+}
+
+.axonite-projects-task-grip .svg-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.axonite-projects-task-grip.is-pinned {
+  color: var(--interactive-accent);
+}
+
+.axonite-projects-task-grip:hover {
+  background-color: color-mix(in srgb, var(--axonite-task-status-color) 28%, transparent);
+  color: var(--text-normal);
+}
+
+.axonite-projects-task-conflict {
+  display: inline-flex;
+  color: var(--color-red);
+}
+
+.axonite-projects-task-conflict .svg-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.axonite-projects-tasks-groups,
+.axonite-projects-tasks-group-labels,
+.axonite-projects-group-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.axonite-projects-tasks-groups {
+  z-index: 0;
+}
+
+.axonite-projects-tasks-group-labels {
+  z-index: 2;
+}
+
+.axonite-projects-tasks-scroll {
+  --axonite-group-bg: var(--background-secondary);
+}
+
+.axonite-projects-group-cloud {
+  fill: color-mix(in srgb, var(--axonite-group-color) 11%, transparent);
+}
+
+.theme-dark .axonite-projects-group-cloud {
+  fill: color-mix(in srgb, var(--axonite-group-color) 16%, transparent);
+}
+
+.axonite-projects-group-label {
+  fill: var(--axonite-group-color);
+  font-family: var(--font-interface);
+  font-weight: var(--font-semibold);
+  dominant-baseline: central;
+  paint-order: stroke;
+  stroke: color-mix(
+    in srgb,
+    var(--axonite-group-color) 11%,
+    var(--axonite-group-bg, var(--background-primary))
+  );
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+
+.theme-dark .axonite-projects-group-label {
+  stroke: color-mix(
+    in srgb,
+    var(--axonite-group-color) 16%,
+    var(--axonite-group-bg, var(--background-primary))
+  );
+}
+
+/* ================= Мелкая сетка: все полосы одинаковы, карточка занимает N подряд ================= */
+.axonite-projects-tasks-board {
+  --axonite-task-card-h: calc(var(--grid-step) * var(--grid-card-steps));
+  grid-template-rows: repeat(var(--grid-steps), var(--grid-step));
+  row-gap: 0;
+}
+
+/* ================= «Как сейчас в плагине» — для сравнения ================= */
+.axonite-projects-tasks-board.as-now {
+  --axonite-task-card-h: calc(var(--axonite-task-top-h) + var(--axonite-task-head-h) + var(--axonite-task-meta-h) + 2 * var(--size-4-2) + var(--size-4-1) + var(--size-4-2) + 2px);
+  grid-template-rows: repeat(var(--axonite-task-rows, 2), var(--axonite-task-card-h));
+  row-gap: 12px; padding-top: 16px; padding-bottom: 32px;
+}
+.axonite-projects-tasks-board.as-now.has-groups { row-gap: 30px; padding-top: 30px; padding-bottom: 30px; }
+</style>
+</head>
+<body class="theme-light">
+<div class="sketch-bar">
+  <strong>Сетка задач — мелкий шаг</strong>
+  <span class="sketch-hint">Карточку можно тащить за ручку слева</span>
+  <label>Карточка <select id="variant">
+    <option value=" ">3 шага по 35 px</option>
+    <option value="5 21px">5 шагов по 21 px</option>
+    <option value="7 15px">7 шагов по 15 px</option>
+  </select></label>
+  <button type="button" id="reset">Вернуть раскладку</button>
+  <label><input type="checkbox" id="now"> Как сейчас в плагине</label>
+  <label><input type="checkbox" id="sizes"> Размеры</label>
+  <label><input type="checkbox" id="groups"> С группами</label>
+</div>
+<div class="axonite-projects-tasks-scroll"></div>
+<script>
+/* Раскладка, карточки и стрелки — код плагина (src/), собран esbuild. */
+"use strict";(()=>{var _={"list-todo":'<path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><rect x="3" y="4" width="6" height="6" rx="1"/>',play:'<path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/>',eye:'<path d="M2.062 12.348a1 1 0 0 1 0-0.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',"circle-check":'<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',"circle-x":'<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',"pencil-line":'<path d="M13 21h8"/><path d="m15 5 4 4"/><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-0.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-0.497z"/>',"circle-alert":'<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',ban:'<circle cx="12" cy="12" r="10"/><path d="M4.929 4.929 19.07 19.071"/>',"circle-slash":'<circle cx="12" cy="12" r="10"/><line x1="9" y1="15" x2="15" y2="9"/>',"grip-vertical":'<circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/>',plus:'<path d="M5 12h14"/><path d="M12 5v14"/>',user:'<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',flag:'<path d="M4 22V4a1 1 0 0 1 .4-0.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-0.8A1 1 0 0 1 20 4v10a1 1 0 0 1-0.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528"/>',"triangle-alert":'<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',"file-text":'<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',"git-pull-request":'<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/>',"git-merge":'<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',"git-pull-request-draft":'<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M18 6V5"/><path d="M18 11v-1"/><line x1="6" y1="9" x2="6" y2="21"/>',"git-pull-request-closed":'<circle cx="6" cy="6" r="3"/><path d="M6 9v12"/><path d="m21 3-6 6"/><path d="m21 9-6-6"/><path d="M18 11.5V15"/><circle cx="18" cy="18" r="3"/>',"circle-help":'<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',users:'<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/>',"cloud-off":'<path d="M10.94 5.274A7 7 0 0 1 15.71 10h1.79a4.5 4.5 0 0 1 4.222 6.057"/><path d="M18.796 18.81A4.5 4.5 0 0 1 17.5 19H9A7 7 0 0 1 5.79 5.78"/><path d="m2 2 20 20"/>',"message-square":'<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/>',clock:'<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',hourglass:'<path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.172a2 2 0 0 0-0.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"/><path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/>'};function I(r,t){r.innerHTML=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="svg-icon lucide-${t}">${_[t]??""}</svg>`}function H(r,t){r.title=t}var pt=class{setUseNativeMenu(){}addItem(){}showAtMouseEvent(){}};var Vt=["draft","open","merged","declined"];function Wt(){return{opsgenie:{secret:"",region:"us"},rootly:{secret:""},jira:{secret:"",site:"",email:""},github:{secret:""},hibob:{secret:""}}}var W={backlog:"list-todo",active:"play",paused:"pause",blocked:"ban",done:"circle-check",canceled:"circle-x"},Y={backlog:"var(--text-muted)",active:"var(--color-blue)",paused:"var(--color-yellow)",blocked:"var(--color-red)",done:"var(--color-green)",canceled:"var(--text-faint)"};var rn=27150;var kr={rootFolder:"Projects",integrations:Wt(),velocityStat:"median",velocityWindow:5,burndownStat:"median",burndownWindow:2,mcp:{enabled:!1,port:rn}};var B={todo:"backlog",in_progress:"active",done:"done",canceled:"canceled"},Qt={todo:"Новая",in_progress:"В работе",review:"На ревью",done:"Завершена",canceled:"Отменена"},Jt={todo:W[B.todo],in_progress:W[B.in_progress],review:"eye",done:W[B.done],canceled:W[B.canceled]},z={todo:Y[B.todo],in_progress:Y[B.in_progress],review:"var(--color-purple)",done:Y[B.done],canceled:Y[B.canceled]};var Xt={draft:"Черновик",attention:"Требует внимания",blocked:"Заблокирована",out_of_scope:"Вне стрима"},Zt={draft:"pencil-line",attention:"circle-alert",blocked:W.blocked,out_of_scope:"circle-slash"},te={draft:"var(--text-muted)",attention:"var(--color-orange)",blocked:Y.blocked,out_of_scope:"var(--text-faint)"};var on={pending:"Ждёт ревью",changes:"Замечания — ход автора",answered:"Автор ответил — ход ревьюера",approved:"Одобрен"},ee={pending:"eye",changes:"message-square-warning",answered:"message-square-reply",approved:"check"},ne={pending:"var(--text-muted)",changes:"var(--color-orange)",answered:"var(--color-blue)",approved:z.done};function Et(r,t=Date.now()){let e=on[r.state];r.open&&(e+=`, тредов без ответа: ${r.open}`);let n=r.since?Date.parse(r.since):NaN;return Number.isFinite(n)&&(e+=` · ${sn(t-n)}`),e}function sn(r){let t=Math.max(0,Math.round(r/6e4));if(t<60)return`${t} мин`;let e=Math.round(t/60);return e<24?`${e} ч`:`${Math.round(e/24)} д`}function re(r){let t=["changes","answered","pending","approved"];return r.filter(e=>e.status!=="merged"&&e.status!=="declined").flatMap(e=>e.review??[]).sort((e,n)=>t.indexOf(e.state)-t.indexOf(n.state))[0]}var oe={draft:"Черновик",open:"Открыт",merged:"Влит",declined:"Закрыт"},se={draft:"git-pull-request-draft",open:"git-pull-request",merged:"git-merge",declined:"git-pull-request-closed"},Pt={draft:z.todo,open:z.review,merged:z.done,declined:z.canceled},an=40;function ae(r){let t=e=>e.status===void 0?Vt.length:["open","draft","merged","declined"].indexOf(e.status);return[...r].sort((e,n)=>t(e)-t(n))[0]}function ie(r,t=an){let e=r.replace(/\s+/g," ").trim();return e.length<=t?e:`${e.slice(0,t-1).trimEnd()}…`}function Ct(r){let t;try{t=new URL(r)}catch{return r}let e=t.pathname.split("/").filter(o=>o.length>0),n=e.indexOf("merge_requests");if(n>=1&&e[n+1]){let o=e[n-1]==="-"?e[n-2]:e[n-1];if(o)return`${o} !${e[n+1]}`}let s=e.findIndex(o=>o==="pull"||o==="pull-requests");return s>=1&&e[s+1]?`${e[s-1]} #${e[s+1]}`:`${t.host}${t.pathname}`.replace(/\/$/,"")}function Lt(r){return r.trackerId!==void 0}function ce(r){return Number.isInteger(r)?String(r):String(Math.round(r*100)/100)}function dt(r){return`${r.from}
+${r.to}`}function ot(r,t){return`${r}:${t}`}function Yt(r){return r!==void 0&&Number.isInteger(r)&&r>=0?r:void 0}function ft(r,t=new Map){let e=new Map(r.map(d=>[d.path,d])),n=d=>d.dependsOnPaths.map(b=>e.get(b)).filter(b=>b!==void 0&&b!==d),s=d=>Yt(t.get(d.path)?.slot),o=new Map,a=new Map(r.map(d=>[d.path,n(d).length])),l=new Map;for(let d of r)for(let b of n(d)){let w=l.get(b.path)??[];w.push(d),l.set(b.path,w)}let c=r.filter(d=>a.get(d.path)===0);for(let d=0;d<c.length;d++){let b=c[d],w=Math.max(-1,...n(b).map(y=>o.get(y.path)??-1));o.set(b.path,s(b)??w+1);for(let y of l.get(b.path)??[]){let M=(a.get(y.path)??0)-1;a.set(y.path,M),M===0&&c.push(y)}}let i=Math.max(-1,...o.values());for(let d of r)o.has(d.path)||o.set(d.path,s(d)??i+1);let u=r.flatMap(d=>n(d).map(b=>({from:b.path,to:d.path}))),p=u.filter(d=>(o.get(d.to)??0)<=(o.get(d.from)??0)),g=[];for(let d of r){let b=o.get(d.path)??0;for(;g.length<=b;)g.push([]);g[b].push(d)}let h=(d,b)=>d.created.localeCompare(b.created)||d.title.localeCompare(b.title),f=new Map,m=new Map,S=(d,b,w)=>{let y=w;for(;m.has(ot(b,y));)y++;m.set(ot(b,y),d.path),f.set(d.path,y)};return g.forEach((d,b)=>{let w=x=>Yt(t.get(x.path)?.row),y=d.filter(x=>w(x)!==void 0).sort((x,v)=>(w(x)??0)-(w(v)??0)||h(x,v));for(let x of y)S(x,b,w(x)??0);let M=x=>{let v=n(x).map(k=>f.get(k.path)).filter(k=>k!==void 0);return v.length===0?1/0:v.reduce((k,T)=>k+T,0)/v.length},A=d.filter(x=>w(x)===void 0).map(x=>({task:x,weight:M(x)})).sort((x,v)=>x.weight!==v.weight?x.weight===1/0?1:v.weight===1/0?-1:x.weight-v.weight:h(x.task,v.task));for(let{task:x}of A)S(x,b,0)}),{slotOf:o,rowOf:f,cells:m,columnCount:g.length,rowCount:Math.max(0,...[...f.values()].map(d=>d+1)),links:u,conflicts:p}}function Ot(r,t){let e=new Map;for(let[s,{slot:o,row:a}]of r){let l=t(s);if(l===void 0)continue;let c=e.get(l)??new Map;e.set(l,c),c.set(o,[...c.get(o)??[],a])}let n=new Map;for(let[s,o]of e){let a=Math.max(...[...o.values()].map(c=>c.length)),l=[...o.values()].filter(c=>c.length===a);n.set(s,{top:Math.min(...l.map(c=>Math.min(...c))),height:a,first:Math.min(...o.keys()),last:Math.max(...o.keys())})}return n}function gt(r,t){let e=new Map;for(let[i,u]of r)e.set(i,{...u});let n=Ot(r,t);if(n.size===0)return e;let s=i=>r.get(i)?.row??0,o=new Map,a=[...r.keys()].sort((i,u)=>s(i)-s(u)||i.localeCompare(u));for(let i of a){let u=r.get(i)?.slot??0,p=o.get(u)??{loose:[],runs:new Map};o.set(u,p);let g=t(i);g===void 0?p.loose.push(i):p.runs.set(g,[...p.runs.get(g)??[],i])}let l=[...n].sort(([i,u],[p,g])=>u.top-g.top||i.localeCompare(p)),c=new Map;for(let{runs:i}of o.values())for(let[u,p]of i){let g=n.get(u);if(!g)continue;let h=p.reduce((m,S)=>m+s(S),0)/p.length,f=Math.round(globalThis.ROW_STEPS*(h-(p.length-1)/2-g.top))/globalThis.ROW_STEPS;c.set(p,Math.min(Math.max(f,0),g.height-p.length))}for(let i=!0;i;){i=!1;for(let[u,{loose:p,runs:g}]of o){let h=[],f=0;for(let[S,d]of l){if(u<d.first||u>d.last)continue;let b=Math.max(f,d.top);h.push({want:b,block:d,group:S}),f=b+d.height}if(h.length===0)continue;for(let S of p)h.push({want:s(S),path:S});h.sort((S,d)=>S.want-d.want);let m=0;for(let{want:S,block:d,group:b,path:w}of h){let y=Math.max(m,S);if(m=y+(d?.height??1),w!==void 0){let A=e.get(w);A&&(A.row=y)}if(!d)continue;y>d.top&&(d.top=y,i=!0);let M=g.get(b??"")??[];M.forEach((A,x)=>{let v=e.get(A);v&&(v.row=y+(c.get(M)??0)+x)})}}}return e}function le(r,t){if(r.start!==t.start)return r.start===void 0?1:t.start===void 0?-1:r.start.localeCompare(t.start);let e=Number(r.id),n=Number(t.id);return Number.isFinite(e)&&Number.isFinite(n)&&e!==n?e-n:r.id.localeCompare(t.id)||r.name.localeCompare(t.name)}function ue(r,t){let e=r.iconEl;e&&(e.style.color=t)}function de(r,t,e){let n=r.createDiv({cls:"axonite-projects-task-card"});n.addClass(`is-status-${t.status}`);for(let l of t.flags)n.addClass(`is-${l}`);n.style.setProperty("--axonite-task-status-color",z[t.status]),e.draft||(n.dataset.path=t.path);let s=n.createDiv({cls:"axonite-projects-task-top"});if(t.trackerKey){let l=s.createEl("a",{cls:"axonite-projects-task-key",text:t.trackerKey,href:t.trackerUrl??"#"});t.trackerUrl||l.addEventListener("click",c=>c.preventDefault())}if(e.marks&&s.createSpan({cls:"axonite-projects-task-marks"}),t.pullRequests.length>0&&dn(s,t),!e.draft&&e.onOpen){let l=e.onOpen,c=s.createEl("button",{cls:"axonite-projects-task-open clickable-icon"});c.type="button",I(c,"file-text"),H(c,"Открыть заметку"),c.addEventListener("click",()=>l())}let o=n.createDiv({cls:"axonite-projects-task-head"});if(!e.renderTitle?.(o)){let l=o.createDiv({cls:"axonite-projects-task-title",text:t.title});H(l,t.title,{delay:600});let c=e.onTitle;c?l.addEventListener("click",()=>c()):l.addClass("is-locked")}let a=n.createDiv({cls:"axonite-projects-task-meta"});if(e.draft&&a.setAttribute("inert",""),cn(a,t,e.onStatus,e.trackerEditable===!0),e.renderEstimate?.(a)||ln(a,t,e.onEstimate),un(a,t,e),e.conflict){let l=a.createSpan({cls:"axonite-projects-task-conflict"});I(l,"triangle-alert"),H(l,e.conflict)}return pn(a,t,e.onFlags),n}function cn(r,t,e,n){let s=r.createEl("button",{cls:"axonite-projects-task-chip is-status"});s.type="button";let o=s.createSpan({cls:"axonite-projects-task-chip-icon"});I(o,Jt[t.status]),o.style.color=z[t.status],s.createSpan({text:Qt[t.status]});let a=Lt(t),l=a&&!n;(l||!e)&&s.addClass("is-locked");let c=a&&t.trackerUnmapped===!0;c&&(s.addClass("is-unmapped"),I(s.createSpan({cls:"axonite-projects-task-chip-warn"}),"circle-help")),H(s,a?(l?`Статусом владеет трекер${t.trackerStatus?`: ${t.trackerStatus}`:""}`:`Статус${t.trackerStatus?` (в трекере: ${t.trackerStatus})`:""}`)+(c?`
+Статус не сопоставлен — Настройки → Интеграции → Jira → Проекты`:""):"Статус"),s.addEventListener("click",i=>{l||e?.(i)})}function ln(r,t,e){let n=r.createEl("button",{cls:"axonite-projects-task-chip is-estimate"});n.type="button",t.estimate===void 0?(n.addClass("is-unset"),n.setText("? SP")):n.setText(`${ce(t.estimate)} SP`),H(n,"Оценка в story points"),e||n.addClass("is-locked"),n.addEventListener("click",s=>{s.stopPropagation(),e?.(n)})}function un(r,t,e){let n=r.createEl("button",{cls:"axonite-projects-task-chip is-assignee"});n.type="button";let s=e.personName(t.assigneePath)??t.assignee??null;I(n.createSpan({cls:"axonite-projects-task-chip-icon"}),"user"),s===null?n.addClass("is-unset"):n.createSpan({cls:"axonite-projects-task-chip-text",text:s});let o=Lt(t)&&e.trackerEditable!==!0;(o||!e.onAssignee)&&n.addClass("is-locked"),H(n,o?"Исполнителем владеет трекер":s===null?"Исполнитель":`Исполнитель: ${s}`),n.addEventListener("click",a=>{o||e.onAssignee?.(a)})}function pn(r,t,e){let n=r.createEl("button",{cls:"axonite-projects-task-flags"});n.type="button";let s=t.flags.length>0?t.flags:[];for(let o of s){let a=n.createSpan({cls:"axonite-projects-task-flag"});I(a,Zt[o]),a.style.color=te[o]}t.localOnly&&I(n.createSpan({cls:"axonite-projects-task-flag"}),"cloud-off"),s.length===0&&!t.localOnly&&(n.addClass("is-empty"),I(n.createSpan({cls:"axonite-projects-task-flag"}),"flag")),H(n,[...s.map(o=>Xt[o]),...t.localOnly?["Не отправлять в трекер"]:[]].join(", ")||"Флаги"),e||n.addClass("is-locked"),n.addEventListener("click",o=>e?.(o))}function pe(r){return r?.status?se[r.status]:"git-pull-request"}function dn(r,t){let e=t.pullRequests,n=r.createEl("button",{cls:"axonite-projects-task-prs clickable-icon"});n.type="button";let s=ae(e),o=n.createSpan({cls:"axonite-projects-task-prs-icon"});I(o,pe(s)),s?.status&&(o.style.color=Pt[s.status]),e.length>1&&n.createSpan({cls:"axonite-projects-task-prs-count",text:`${e.length}`});let a=re(e);if(a){let c=n.createSpan({cls:`axonite-projects-task-review is-${a.state}`});c.style.color=ne[a.state],I(c.createSpan({cls:"axonite-projects-task-review-icon"}),ee[a.state]),a.open&&c.createSpan({text:`${a.open}`})}let l=Date.now();H(n,e.map(c=>{let i=c.status?` — ${oe[c.status]}`:"",u=c.review?`
+    ${Et(c.review,l)}`:"";return`${Ct(c.url)}${i}${u}`}).join(`
+`)),n.addEventListener("click",c=>{let i=new pt;i.setUseNativeMenu(!1);for(let u of e)i.addItem(p=>{let g=Ct(u.url),h=u.review?` · ${Et(u.review,l)}`:"";p.setTitle(`${g}${h}${u.title?` · ${ie(u.title)}`:""}`).setIcon(pe(u)).onClick(()=>window.open(u.url)),u.status&&ue(p,Pt[u.status])});i.showAtMouseEvent(c)})}var fn=24,gn=40,mn=10,fe=1,ge=2,me={done:0,review:1,in_progress:2,todo:3,canceled:4};function ye(r,t,e=null){let n=hn(r,e),s=new Map(t);for(let o of r)s.set(o.path,{row:n.get(o.path)?.row??0});for(let o=0;o<=r.length;o++){let a=ft(r,s),l=!1;for(let c of r){let i=n.get(c.path);!i||a.slotOf.get(c.path)===i.slot||(s.set(c.path,{slot:i.slot,row:i.row}),l=!0)}if(!l)break}return s}function hn(r,t=null){let e=new Map(r.map(k=>[k.path,k])),n=[...r].sort(Se),s=new Map(n.map((k,T)=>[k.path,T])),o=[],a=new Set;for(let k of n)for(let T of k.dependsOnPaths){if(T===k.path||!e.has(T))continue;let E=`${T}
+${k.path}`;a.has(E)||(a.add(E),o.push([T,k.path]))}let l=wn(n,o),c=new Map,i=new Map;for(let k of n)c.set(k.path,[]),i.set(k.path,[]);for(let[k,T]of l)c.get(k)?.push(T),i.get(T)?.push(k);let u=yn(n,i,c),p=new Map;for(let k of u){let T=(i.get(k)??[]).map(E=>p.get(E)??0);p.set(k,T.length===0?0:Math.max(...T)+1)}for(let k of[...u].reverse()){let T=c.get(k)??[];if(T.length===0||T.length<=(i.get(k)??[]).length)continue;let E=Math.min(...T.map(C=>p.get(C)??0))-1;E>(p.get(k)??0)&&p.set(k,E)}let g=Tn(n,o),h=new Map;for(let k of n){let T=g.get(k.path)??0,E=h.get(T)??[];E.push(k.path),h.set(T,E)}let f=[...h.values()].filter(k=>k.length>1),m=[...h.values()].filter(k=>k.length===1).map(k=>k[0]),S=k=>t?.rowOf.get(k)??(s.get(k)??0)*.001;f.sort((k,T)=>T.length-k.length||Math.min(...k.map(S))-Math.min(...T.map(S))||(s.get(k[0])??0)-(s.get(T[0])??0));let d=new Map,b=0,w=new Map;for(let k of f){let T=new Set(k),E=l.filter(([D])=>T.has(D)),C=Math.min(...k.map(D=>p.get(D)??0)),K=k.map(D=>({id:D,task:e.get(D)??null,layer:(p.get(D)??0)-C,seed:S(D)})),F=xn(K,E),nt=0;for(let[D,V]of F){let rt=V.row+b;w.set(V.slot,Math.max(w.get(V.slot)??-1,rt)),nt=Math.max(nt,V.row+1),bn(D)||d.set(D,{slot:V.slot,row:rt})}b+=nt+fe}let y=new Map;for(let[k,T]of d){let E=he(e.get(k));E!==null&&y.set(E,Math.min(y.get(E)??1/0,T.slot))}let M=new Map;for(let[k,T]of d){let E=e.get(k)?.group;E!==void 0&&M.set(E,Math.min(M.get(E)??1/0,T.slot))}let A=m.map(k=>e.get(k)).filter(k=>k!==void 0).sort((k,T)=>kn(k,T)||(k.group??"").localeCompare(T.group??"")||me[k.status]-me[T.status]||Se(k,T)),x=new Map;for(let k of A){let T=he(k),E=k.group===void 0?void 0:M.get(k.group),C=E??(T===null?0:y.get(T)??0);k.group!==void 0&&E===void 0&&M.set(k.group,C);let K=w.get(C),F=x.get(C)??(K===void 0?0:K+1+fe);d.set(k.path,{slot:C,row:F}),x.set(C,F+1)}let v=k=>e.get(k)?.group;return n.some(k=>k.group!==void 0)?Sn(gt(d,v),v,i,c):d}function Sn(r,t,e,n){let s=new Map([...r].map(([c,i])=>[c,i.row])),o=c=>s.get(c)??0,a=Ot(r,t),l=new Map;for(let c of[...r.keys()].sort((i,u)=>o(i)-o(u))){let i=r.get(c)?.slot??0,u=l.get(i)??[];l.set(i,u);let p=t(c),g=u[u.length-1];p!==void 0&&g?.group===p?g.paths.push(c):u.push({group:p,paths:[c]})}for(let c=0;c<mn;c++){let i=!1;for(let[u,p]of l){let g=[...a.values()].filter(h=>h.first<=u&&u<=h.last);p.forEach(({group:h,paths:f},m)=>{let S=f.flatMap((T,E)=>[...e.get(T)??[],...n.get(T)??[]].map(C=>o(C)-E));if(S.length===0)return;let d=o(f[0]),b=0,w=1/0,y=h===void 0?void 0:a.get(h);if(y)b=y.top,w=y.top+y.height-f.length;else{let T=p[m-1]?.paths,E=p[m+1]?.paths;T&&(b=o(T[T.length-1])+1),E&&(w=o(E[0])-1);for(let C of g)C.top>d?w=Math.min(w,C.top-1):b=Math.max(b,C.top+C.height)}if(b>w)return;S.sort((T,E)=>T-E);let M=S[Math.floor((S.length-1)/2)],A=S[Math.floor(S.length/2)],x=Math.round(S.reduce((T,E)=>T+E,0)/S.length),v=Math.min(Math.max(x,M),A),k=Math.min(Math.max(v,b),w);k!==d&&(f.forEach((T,E)=>s.set(T,k+E)),i=!0)})}if(!i)break}return new Map([...r].map(([c,i])=>[c,{...i,row:o(c)}]))}function bn(r){return r.startsWith("\0")}function he(r){let t=r?.trackerSprint;return t?t.id||t.name:null}function kn(r,t){return r.trackerSprint&&t.trackerSprint?le(r.trackerSprint,t.trackerSprint):(r.trackerSprint?0:1)-(t.trackerSprint?0:1)}function Se(r,t){return r.created.localeCompare(t.created)||r.title.localeCompare(t.title)}function wn(r,t){let e=new Map;for(let[o,a]of t){let l=e.get(o)??[];l.push(a),e.set(o,l)}let n=new Map,s=new Set;for(let o of r){if(n.has(o.path))continue;let a=[{path:o.path,next:0}];for(n.set(o.path,1);a.length>0;){let l=a[a.length-1],c=e.get(l.path)??[];if(l.next>=c.length){n.set(l.path,2),a.pop();continue}let i=c[l.next++],u=n.get(i);u===1?s.add(`${l.path}
+${i}`):u===void 0&&(n.set(i,1),a.push({path:i,next:0}))}}return t.filter(([o,a])=>!s.has(`${o}
+${a}`))}function yn(r,t,e){let n=new Map(r.map(o=>[o.path,t.get(o.path)?.length??0])),s=r.filter(o=>n.get(o.path)===0).map(o=>o.path);for(let o=0;o<s.length;o++)for(let a of e.get(s[o])??[]){let l=(n.get(a)??0)-1;n.set(a,l),l===0&&s.push(a)}return s}function Tn(r,t){let e=new Map(r.map(a=>[a.path,a.path])),n=a=>{let l=a;for(;e.get(l)!==l;)l=e.get(l)??l;return e.set(a,l),l};for(let[a,l]of t)e.set(n(a),n(l));let s=new Map,o=new Map;for(let a of r){let l=n(a.path);s.has(l)||s.set(l,s.size),o.set(a.path,s.get(l)??0)}return o}function xn(r,t){let e=new Map(r.map(d=>[d.id,d])),n=[...r],s=[],o=0;for(let[d,b]of t){let w=e.get(d),y=e.get(b);if(!w||!y)continue;let M=w,A=y.layer-w.layer>1;for(let x=w.layer+1;x<y.layer;x++){let v=(x-w.layer)/(y.layer-w.layer),k={id:`\0${o++}`,task:null,layer:x,seed:w.seed+(y.seed-w.seed)*v};n.push(k),s.push({from:M.id,to:k.id,weight:ge}),M=k}s.push({from:M.id,to:y.id,weight:A?ge:1})}let a=Math.max(0,...n.map(d=>d.layer))+1,l=Array.from({length:a},()=>[]);for(let d of n)l[d.layer].push(d.id);let c=new Map(n.map(d=>[d.id,d.seed]));for(let d of l)d.sort((b,w)=>(c.get(b)??0)-(c.get(w)??0));let i=new Map,u=new Map;for(let d of n)i.set(d.id,[]),u.set(d.id,[]);for(let d of s)u.get(d.from)?.push(d),i.get(d.to)?.push(d);let p=vn(l,i,u),g=An(p,i,u),h=new Map,f=Math.min(0,...g.values());for(let d of n)h.set(d.id,{slot:d.layer,row:(g.get(d.id)??0)-f});let m=[...new Set([...g.values()].map(d=>d-f))].sort((d,b)=>d-b),S=new Map(m.map((d,b)=>[d,b]));for(let d of h.values())d.row=S.get(d.row)??d.row;return h}function _t(r,t,e){let n=new Map(t.map((a,l)=>[a,l])),s=[];r.forEach((a,l)=>{for(let c of e.get(a)??[]){let i=n.get(c.to);i!==void 0&&s.push([l,i])}});let o=0;for(let a=0;a<s.length;a++)for(let l=a+1;l<s.length;l++){let[c,i]=s[a],[u,p]=s[l];(c-u)*(i-p)<0&&o++}return o}function be(r,t){let e=0;for(let n=0;n+1<r.length;n++)e+=_t(r[n],r[n+1],t);return e}function Mn(r){let t=[...r].sort((n,s)=>n-s),e=Math.floor(t.length/2);return t.length%2===1?t[e]:(t[e-1]+t[e])/2}function ke(r,t,e){let n=new Map(t.map((l,c)=>[l,c])),s=r.map((l,c)=>{let i=e(l).map(u=>n.get(u)).filter(u=>u!==void 0);return{id:l,i:c,key:i.length===0?null:Mn(i)}}),o=s.filter(l=>l.key!==null);o.sort((l,c)=>(l.key??0)-(c.key??0)||l.i-c.i);let a=0;return s.map(l=>l.key===null?l.id:o[a++].id)}function Rn(r,t){let e=!0;for(let n=0;e&&n<20;n++){e=!1;for(let s=0;s<r.length;s++){let o=r[s];for(let a=0;a+1<o.length;a++){let l=()=>(s>0?_t(r[s-1],o,t):0)+(s+1<r.length?_t(o,r[s+1],t):0),c=l();[o[a],o[a+1]]=[o[a+1],o[a]],l()<c?e=!0:[o[a],o[a+1]]=[o[a+1],o[a]]}}}}function vn(r,t,e){let n=c=>(t.get(c)??[]).map(i=>i.from),s=c=>(e.get(c)??[]).map(i=>i.to),o=r.map(c=>[...c]),a=o.map(c=>[...c]),l=be(a,e);for(let c=0;c<fn&&l>0;c++){if(c%2===0)for(let u=1;u<o.length;u++)o[u]=ke(o[u],o[u-1],n);else for(let u=o.length-2;u>=0;u--)o[u]=ke(o[u],o[u+1],s);Rn(o,e);let i=be(o,e);i<l?(l=i,a=o.map(u=>[...u])):o=a.map(u=>[...u])}return a}function An(r,t,e){let n=new Map;for(let c of r)c.forEach((i,u)=>n.set(i,u));let s=()=>{let c=0;for(let i of e.values())for(let u of i)c+=u.weight*Math.abs((n.get(u.from)??0)-(n.get(u.to)??0));return c},o=new Map(n),a=s(),l=[...r.map((c,i)=>i),...r.map((c,i)=>r.length-1-i)];for(let c=0;c<gn&&a>0;c++){let i=!1;for(let p of l){let g=r[p],h=g.map((m,S)=>{let d=[...(t.get(m)??[]).map(b=>[(n.get(b.from)??0)-S,b.weight]),...(e.get(m)??[]).map(b=>[(n.get(b.to)??0)-S,b.weight])];return d.length>0?d:[[(n.get(m)??0)-S,.001]]}),f=En(h);g.forEach((m,S)=>{let d=Math.max(0,f[S])+S;d!==n.get(m)&&(i=!0),n.set(m,d)})}let u=s();if(u<a&&(a=u,o=new Map(n)),!i)break}return o}function En(r){let t=[];for(let e of r){let n={points:[...e],size:1,value:we(e)};for(;t.length>0&&t[t.length-1].value>n.value;){let s=t.pop();if(!s)break;let o=[...s.points,...n.points];n={points:o,size:s.size+n.size,value:we(o)}}t.push(n)}return t.flatMap(e=>Array(e.size).fill(e.value))}function we(r){let t=[...r].sort((s,o)=>s[0]-o[0]),e=t.reduce((s,[,o])=>s+o,0)/2,n=0;for(let[s,o]of t)if(n+=o,n>=e)return s;return t.length>0?t[t.length-1][0]:0}var Q=["var(--color-blue)","var(--color-purple)","var(--color-cyan)","var(--color-orange)","var(--color-pink)","var(--color-green)","var(--color-yellow)"];function Te(r){let t=2166136261;for(let e of r)t=Math.imul(t^(e.codePointAt(0)??0),16777619)>>>0;return t%Q.length}function xe(r){let t=Q.map(()=>0),e=new Map,n=(o,a)=>{t[a]++,e.set(o,Q[a])},s=Pn(r);for(let o of s){let a=Te(o);t[a]===0&&n(o,a)}for(let o of s){if(e.has(o))continue;let a=Te(o),l=a;for(let c=1;c<Q.length;c++){let i=(a+c)%Q.length;t[i]<t[l]&&(l=i)}n(o,l)}return e}function Pn(r){return[...new Set(r.flatMap(t=>t.group??[]))].sort((t,e)=>t.localeCompare(e))}function Me(r,t){let e=new Map;for(let n of r){if(n.group===void 0)continue;let s=t.slotOf.get(n.path);if(s===void 0)continue;let o=t.rowOf.get(n.path)??0,a=e.get(n.group);if(!a){e.set(n.group,{group:n.group,from:{slot:s,row:o},to:{slot:s,row:o}});continue}a.from={slot:Math.min(a.from.slot,s),row:Math.min(a.from.row,o)},a.to={slot:Math.max(a.to.slot,s),row:Math.max(a.to.row,o)}}return[...e.values()].sort((n,s)=>n.group.localeCompare(s.group))}function Re(r){let t=Math.max(1,(r-2)/2);return{padTop:t,padBottom:t,labelSize:t>=12?Math.min(10,t-4):0}}var Cn=30,ve=(Cn-2)/2,mt="http://www.w3.org/2000/svg";function Ln(r,t){for(let e of[r,t])if(e)for(let n of Array.from(e.querySelectorAll(":scope > .axonite-projects-group-layer")))n.remove()}function Ae(r,t,e,n,s){if(Ln(r,s),t.length===0)return;let o=i=>n.get(i)??Q[0],a=document.createElementNS(mt,"g");a.classList.add("axonite-projects-group-layer"),r.prepend(a);for(let i of t){let u=e.box(i.from),p=e.box(i.to),g=document.createElementNS(mt,"rect");g.classList.add("axonite-projects-group-cloud"),g.setAttribute("x",String(u.left-e.padX)),g.setAttribute("y",String(u.top-e.padTop)),g.setAttribute("width",String(p.right-u.left+2*e.padX)),g.setAttribute("height",String(p.bottom-u.top+e.padTop+e.padBottom)),g.setAttribute("rx",String(e.radius)),g.style.setProperty("--axonite-group-color",o(i.group)),a.appendChild(g)}let l=e.labelSize;if(l<=0)return;let c=a;s&&(c=document.createElementNS(mt,"g"),c.classList.add("axonite-projects-group-layer"),s.appendChild(c));for(let i of t){let u=e.box(i.from),p=document.createElementNS(mt,"text");p.classList.add("axonite-projects-group-label"),p.style.setProperty("--axonite-group-color",o(i.group)),p.style.fontSize=`${l}px`,p.setAttribute("x",String(u.left+2)),p.setAttribute("y",String(u.top-e.padTop/2)),p.textContent=i.group,c.appendChild(p)}}var st=(r,t)=>r.from===t.from||r.to===t.to,at=({most:r},t)=>Math.floor(2*r/t)+1;function Ee({columns:r,rows:t,occupied:e,half:n}){let s=(c,i,u)=>{let p=Math.max(0,(i-c)/2);return{center:(c+i)/2,half:p,most:p+Math.max(0,u)}},o=[];for(let c=0;c<=r.length;c++){let i=c===0?r[0].start-24:r[c-1].end,u=c===r.length?r[c-1].end+24:r[c].start,p=Math.min(14,(u-i)*.22),g=Math.min(14,(u-i)*.36);o.push(s(i+p,u-g,Math.min(p-4,g-8)))}let a=[];for(let c=0;c<=t.length;c++){let i=c===0?t[0].start-12:t[c-1].end,u=c===t.length?t[c-1].end+12:t[c].start;a.push(s(i+3,u-3,1))}for(let{start:c,end:i}of t)a.push(n?s(c+3,i-3,1):s(c+8,i-8,0));let l=(c,i,u)=>{for(let p=i;p<=u;p++)if(e.has(`${p}:${c}`))return!1;return!0};return{columns:o,across:a,firstRow:t.length+1,free:l,half:n}}function J(r,t){let e=new Map;for(let n of r){let s=e.get(t(n));s?s.push(n):e.set(t(n),[n])}return[...e.values()]}var On=1,_n=.5,In=64;function Oe(r,t){let e=[],n=[...r];for(let o of[Dn,$n])for(;;){let a=[],l=On;for(let c of o(n,t).flatMap(i=>ht(i,-.5))){let i=Pe(c,t),u=Un(i);u>l+_n&&(l=u,a=i)}if(a.length===0)break;e.push(a),n=n.filter(c=>!a.includes(c))}e.push(...n.map(o=>[o]));let s=o=>ht(o,.5).length;for(let o=0;o<e.length;o++)for(let a=o+1;a<e.length;a++){let l=[...e[o],...e[a]];s(l)!==s(e[o])+s(e[a])&&(Pe(l,t).length<l.length||(e[o]=l,e.splice(a,1),a=o))}for(let o of e){let a=new Set(o.flatMap(c=>[...c.sources])),l=new Set(o.flatMap(c=>[...c.targets]));for(let c of o)Object.assign(c,{sources:a,targets:l})}return e}function ht(r,t){let e=[],n=-1/0;for(let s of[...r].sort((o,a)=>o.lo-a.lo||o.hi-a.hi))s.lo<n+t?e[e.length-1].push(s):e.push([s]),n=Math.max(n,s.hi);return e}function Pe(r,t){let e=new Set,n=new Set;return r.filter(s=>{let o=[...s.sources].filter(c=>!e.has(c)),a=[...s.targets].filter(c=>!n.has(c));return o.every(c=>[...n,...a].every(i=>t(c,i)))&&a.every(c=>[...e].every(i=>t(i,c)))?(o.forEach(c=>e.add(c)),a.forEach(c=>n.add(c)),!0):!1})}var $n=r=>J(r,({arrow:t})=>t.from);function Dn(r,t){let e=J(r,({arrow:i})=>i.to),n=e.map(([{arrow:i}])=>i.to),s=[...new Set(r.map(({arrow:i})=>i.from))],o=[],a=new Set,l=i=>{let u=i.join();i.length<2||o.length>=In||a.has(u)||(a.add(u),o.push(i))},c=s.map(i=>n.filter(u=>t(i,u)));c.forEach(l);for(let i of o)for(let u of c)l(i.filter(p=>u.includes(p)));for(let i of o){let u=s.filter(p=>i.every(g=>t(p,g)));u.length<2||e.push(r.filter(({arrow:p})=>u.includes(p.from)&&i.includes(p.to)))}return e}var Un=r=>ht(r,0).reduce((t,e)=>{let n=e.reduce((s,{lo:o,hi:a})=>s+a-o,0);return t+n-(Math.max(...e.map(({hi:s})=>s))-e[0].lo)},0),$t=3;function X(r){let t={pieces:[],lo:1/0,hi:-1/0,turns:[],lane:0,at:0},e=(n,s,o)=>{t.turns.some(a=>a.side===s&&Math.abs(a.at-n)<.5)||t.turns.push({at:n,side:s,jog:o!==void 0&&n!==o.lo&&n!==o.hi})};for(let n of r)t.pieces.push({...n,strand:t}),t.lo=Math.min(t.lo,n.lo),t.hi=Math.max(t.hi,n.hi),e(n.lo,n.loSide,n.run),e(n.hi,n.hiSide,n.run);return t}var St=r=>ht(r,.5).map(t=>X(t.map(e=>({run:e,lo:e.lo,hi:e.hi,loSide:e.loSide,hiSide:e.hiSide}))));function _e(r){for(let{pieces:t}of r)for(let e of t)e.run?.pieces.push(e)}var bt=(r,t)=>r.pieces.some(e=>e.lo+.5<t&&t<e.hi-.5),it=(r,t)=>r.turns.filter(e=>e.side>0&&t.turns.some(n=>n.side<0&&Math.abs(e.at-n.at)<$t)),Ie=(r,t)=>Math.min(r.hi,t.hi)-Math.max(r.lo,t.lo)>.5||it(r,t).length>0||it(t,r).length>0,Dt=(r,t)=>r.turns.filter(({at:e,side:n})=>n>0&&bt(t,e)).length+t.turns.filter(({at:e,side:n})=>n<0&&bt(r,e)).length;function qt(r,t){let e=r.map(o=>r.map(a=>o===a?0:t(o,a))),n=r.map((o,a)=>a);for(let o=0;o<20;o++){let a=!1;for(let l=0;l<n.length;l++){let c=n[l],i=l,u=0;for(let p of[1,-1]){let g=0;for(let h=l+p;h>=0&&h<n.length;h+=p){let f=n[h];g+=p*(e[f][c]-e[c][f]),g<u&&(u=g,i=h)}}i!==l&&(n.splice(l,1),n.splice(i,0,c),a=!0)}if(!a)break}let s=0;return n.forEach((o,a)=>n.slice(a+1).forEach(l=>s+=e[o][l])),{strands:n.map(o=>r[o]),cost:s}}var Nn=(r,t)=>r.reduce((e,n,s)=>r.slice(s+1).reduce((o,a)=>o+t(n,a),e),0);function Ut(r){let t=[...r].sort((n,s)=>n.lo-s.lo||n.hi-s.hi),e=[];for(;t.length>0;){let n=t.splice(0,1);for(let s of n)for(let o=t.length-1;o>=0;o--)Ie(s,t[o])&&n.push(...t.splice(o,1));e.push(n.sort((s,o)=>s.lo-o.lo||s.hi-o.hi))}return e}var qn=3;function $e(r,t,e){let n=r.map(a=>r.map(l=>a!==l&&Ie(a,l))),s=r.map((a,l)=>r.map((c,i)=>l<i&&n[l][i]?t(c,a)-t(a,c):0)),o=0;for(let a=0;a<=qn&&(a===0||o>e);a++){let l=r.map(()=>1);for(let i=r.length-1;i>=0;i--)s[i].forEach((u,p)=>{u>a&&(l[i]=Math.max(l[i],1+l[p]))});let c=r.map((i,u)=>u).sort((i,u)=>l[u]-l[i]||i-u);for(o=0;c.length>0;o++){let i=[];for(let u of c)c.some(p=>s[p][u]>a)||i.every(p=>!n[p][u])&&i.push(u);for(let u of i)r[u].lane=o;c=c.filter(u=>!i.includes(u))}}return o}var jn=8,Gn=6;function De({half:r,most:t},e){if(e<2)return 0;let n=Math.min(Gn,2*t/(e-1));return Math.min(jn,Math.max(n,2*r/(e-1)))}function Ue(r,t,e){let{center:n,most:s}=r,o=at(r,4),a=t.flatMap(St),l=e.length>0?X(e):null;for(let c of Ut(l?[...a,l]:a)){let i=$e(qt(c,Dt).strands,Dt,o);if(l&&c.includes(l)){let u=Math.max(1,l.lane,i-1-l.lane),p=Math.min(10,s/u);for(let g of c)g.at=n+(g.lane-l.lane)*p}else{let u=De(r,i);for(let p of c)p.at=n+(p.lane-(i-1)/2)*u}}_e(a)}var Ce=1e3,Kn=.9,Hn=.5,Fn=12,Le=4,Nt=5;function Ne(r,t,e){let{center:n}=r,s=at(r,5),o=[],a=Ut(t.flatMap(St));for(let i=a.pop();i;i=a.pop()){let{strands:u}=Bn(i,e),p=Wn(i,u);p?a.push(...Ut(p)):o.push({strands:u,count:$e(u,kt,s)})}let l=Math.max(...o.map(({count:i})=>i)),c=De(r,l);for(let{strands:i,count:u}of o){let p=Math.floor((l-u)/2);for(let g of i)g.at=n+(g.lane+p-(l-1)/2)*c;_e(i)}}var kt=(r,t)=>it(t,r).some(({jog:e})=>e)?10*Ce:Dt(r,t)+Ce*it(r,t).filter(({jog:e})=>!e).length;function Bn(r,t){let e=qt(r,kt);for(let n=0;n<Fn;n++){let s=zn(e,t);if(!s||s.cost>=e.cost-1e-9)break;e=s}return e}function zn({strands:r,cost:t},e){let n=t-Nn(r,kt),s=null,o=(i,u,p)=>{let g=r.filter(f=>f!==i),h=qt([...g,...u],kt);h.cost+=n+p,(!s||h.cost<s.cost-1e-9)&&(s=h)};for(let i of r)for(let u of new Set(i.pieces.map(({hi:p})=>p))){if(u>i.hi-1||bt(i,u))continue;let p=[X(i.pieces.filter(({hi:g})=>g<=u+.5)),X(i.pieces.filter(({hi:g})=>g>u+.5))];o(i,p,Kn)}let a=qe(r);if(!a)return s;let l=r.flatMap(({turns:i})=>i.map(({at:u})=>u)),c=Vn([...e,...l]);for(let i of[a.first,a.second]){let u=f=>Hn-r.filter(m=>m!==i&&bt(m,f)).length,p=c.filter(f=>i.lo+Nt<f&&f<i.hi-Nt),g=p.filter(f=>f<a.at).slice(-Le),h=p.filter(f=>f>a.at).slice(0,Le);for(let f of[-1,1]){for(let m of[...g,...h])o(i,It(i,m,f),u(m));for(let m of g.slice(-1))for(let S of h.slice(0,1)){let[d,b]=It(i,m,f),w=[d,...It(b,S,-f)];o(i,w,u(m)+u(S))}}}return s}function Vn(r){let t=[...r].sort((e,n)=>e-n);return t.flatMap((e,n)=>{let s=t[n+1]??e;return s-e>2*Nt?[(e+s)/2]:[]})}function qe(r){for(let t=0;t<r.length;t++)for(let e=t+1;e<r.length;e++){let[n,s]=[r[t],r[e]],o=it(n,s).find(({jog:a})=>!a);if(o)return{first:n,second:s,at:o.at}}return null}function It(r,t,e){let n=-e,s=[],o=[];for(let{run:a,lo:l,hi:c,loSide:i,hiSide:u}of r.pieces){let p=l<t&&t<c;l<t&&s.push({run:a,lo:l,hi:Math.min(c,t),loSide:i,hiSide:p?e:u}),c>t&&o.push({run:a,lo:Math.max(l,t),hi:c,loSide:p?n:i,hiSide:u})}return[X(s),X(o)]}function Wn(r,t){let e=qe(t);if(!e)return null;let{first:n,second:s,at:o}=e;for(let[a,l]of[[n,1],[s,-1]]){let c=a.pieces.filter(({lo:h,hi:f,loSide:m,hiSide:S})=>m===l&&Math.abs(h-o)<$t||S===l&&Math.abs(f-o)<$t),i=new Set(c.map(({run:h})=>h)),u=r.find(({pieces:h})=>h.some(({run:f})=>i.has(f))),p=(u?.pieces??[]).flatMap(({run:h})=>h??[]),g=p.filter(h=>!i.has(h));if(g.length!==0)return[...r.filter(h=>h!==u),...St(p.filter(h=>i.has(h))),...St(g)]}return null}var $={way:.25,ink:.75,detour:.75,bend:30,crossing:70,squeezed:10,top:60,crowd:150},jt=.5,Yn=4;function He(r,t){let e=new Kt(r,t),n=new Map(t.map(i=>[i,Jn(r,i)])),s=new Map,o=(i,u)=>{let p=n.get(i),g=u,h=u?e.costOf(u):1/0;for(let f of p){if(f.own>=h)break;if(f===u||e.blocks(f))continue;let m=e.costOf(f,h);m<h-jt&&(g=f,h=m)}return g??p[0]},a=i=>{let u=s.get(i);if(u&&n.get(i)?.length===1)return!1;u&&e.take(u);let p=o(i,u);return e.put(p),s.set(i,p),p!==u},l=i=>{let u=i.map(m=>s.get(m));u.forEach(m=>e.take(m));let p=(m,S)=>{let d=[],b=0;for(let w=0;w<i.length&&b<S;w++){let y=m(w);b+=e.costOf(y,S-b),e.put(y),d.push(y)}return d.forEach(w=>e.take(w)),{laid:d,cost:b}},g=p(m=>u[m],1/0),h=new Set,f=!1;for(let m of u.flatMap(({arrow:S,shape:d})=>[d,...n.get(S).slice(0,2).map(b=>b.shape)])){let S=`${m.kind} ${m.at}`;if(h.has(S))continue;h.add(S);let d=p(b=>{let w=n.get(i[b])?.find(y=>Qn(y.shape,m));return w&&!e.blocks(w)?w:o(i[b])},g.cost-jt);d.cost<g.cost-jt&&(g=d,f=!0)}for(let m of g.laid)e.put(m),s.set(m.arrow,m);return f},c=[...J(t,({to:i})=>i),...J(t,({from:i})=>i)];for(let i=0;i<Yn;i++){let u=t.map(a).some(Boolean);if(!u&&i>0)break;let p=c.filter(g=>g.length>1).map(l);if(!u&&!p.some(Boolean))break}return new Map([...s].map(([i,{shape:u}])=>[i,u]))}var Qn=(r,t)=>r.kind===t.kind&&r.at===t.at;function Jn({columns:r,across:t,firstRow:e,free:n,half:s},o){let{x1:a,y1:l,x2:c,y2:i}=o,{slot:u,row:p}=o.fromCell,{slot:g,row:h}=o.toCell,f=u+1,m=g,S=[],d=(y,M,A,x)=>{let v=M.map(T=>({arrow:o,...T})),k=[...v,...A].reduce((T,{lo:E,hi:C})=>T+C-E,0);S.push({arrow:o,shape:y,across:v,down:A,own:k*$.way+x})},b=(y,M,A,x,v,k)=>({track:t.length+y,y:M,lo:A,hi:x,first:v,last:k}),w=g>u;if(w&&p===h&&n(p,f,m-1))return d({kind:"straight",at:0},[b(p,l,a,c,f,m)],[],0),S;if(w&&p!==h)for(let y=f;y<=m&&n(p,f,y-1);y++){if(!n(h,y,m-1))continue;let M=r[y].center,A=[];y>f&&A.push(b(p,l,a,M,f,y-1)),y<m&&A.push(b(h,i,M,c,y+1,m)),d({kind:"bend",at:y},A,[Gt(o,y,l,i,-1,1)],2*$.bend)}if(f!==m){let[y,M]=w?[f,m]:[m,f];t.forEach(({center:A},x)=>{let v=x-e;if(s&&v<0||v>=0&&(v===p||v===h||!n(v,y,M-1)))return;let k=Math.abs(A-l)+Math.abs(A-i)-Math.abs(l-i),T=s?v===0?$.top:n(v-1,y,M-1)&&n(v+1,y,M-1)?0:$.squeezed:x===0?$.top:v<0?$.squeezed:0,[E,C]=[r[y].center,r[M].center];d({kind:"around",at:x},[{track:x,y:A,lo:E,hi:C,first:y+1,last:M-1}],[Gt(o,f,l,A,-1,w?1:-1),Gt(o,m,A,i,w?-1:1,1)],4*$.bend+k*$.detour+T)})}return S.sort((y,M)=>y.own-M.own)}function Gt(r,t,e,n,s,o){return e<=n?{arrow:r,gap:t,lo:e,hi:n,loSide:s,hiSide:o}:{arrow:r,gap:t,lo:n,hi:e,loSide:o,hiSide:s}}var Kt=class{constructor(t,e){this.corridors=t;let{columns:n,across:s,firstRow:o}=t;this.across=Array.from({length:s.length+o},()=>[]),this.passing=n.map(()=>new Map),this.down=n.map(()=>[]),this.tally=new Ht(e)}put(t){for(let e of t.across){this.across[e.track].push(e);for(let n=e.first;n<=e.last;n++){let s=this.passing[n].get(e.track);s?s.push(e):this.passing[n].set(e.track,[e])}}for(let e of t.down)this.down[e.gap].push(e)}take(t){let e=(n,s)=>{n.splice(n.indexOf(s),1)};for(let n of t.across){e(this.across[n.track],n);for(let s=n.first;s<=n.last;s++)e(this.passing[s].get(n.track),n)}for(let n of t.down)e(this.down[n.gap],n)}blocks(t){return t.across.some(e=>e.track>=this.corridors.across.length&&this.across[e.track].some(n=>n.lo<e.hi-1&&e.lo<n.hi-1&&!st(e.arrow,n.arrow)))}costOf(t,e=1/0){let n=t.own;for(let s of t.across)n<e&&(n+=this.costAcross(s));for(let s of t.down)n<e&&(n+=this.costDown(s));return n}costAcross(t){let{columns:e,across:n}=this.corridors,{tally:s}=this,o=Ge(t,this.across[t.track]),a=je(o)*$.ink;if(o.length>0)for(let u=t.first;u<=t.last;u++){let p=e[u].center;if(o.some(([g,h])=>g<=p&&p<=h)){s.begin(t.arrow);for(let g of this.down[u])g.lo+1<t.y&&t.y<g.hi-1&&s.add(g.arrow);a+=s.lines*$.crossing}}let l=this.across[t.track];if(t.track>=n.length||l.length===0)return a;let c=at(n[t.track],4),i=0;for(let u=t.first;u<=t.last+1;u++){let p=(e[u-1].center+e[u].center)/2;s.begin(t.arrow);for(let g of l)g.lo<p&&p<g.hi&&s.add(g.arrow);i=Math.max(i,s.lines)}return a+$.crowd*Math.max(0,i+1-c)}costDown(t){let{tally:e}=this,n=this.down[t.gap],s=Ge(t,n),o=je(s)*$.ink;for(let a of this.passing[t.gap].values()){if(a.length===0)continue;let{y:l}=a[0];if(s.some(([c,i])=>c+1<l&&l<i-1)){e.begin(t.arrow);for(let c of a)e.add(c.arrow);o+=e.lines*$.crossing}}e.begin(t.arrow);for(let a of n)!st(a.arrow,t.arrow)&&Xn(t,a)&&e.add(a.arrow);return o+e.lines*$.crossing}},Ht=class{constructor(t){this.counts=[0,0,0,0];this.count=0;this.arrow=null;let e=1+Math.max(0,...t.map(({from:n,to:s})=>Math.max(n,s)));this.seen=this.counts.map(()=>new Int32Array(e))}begin(t){this.arrow=t,this.count++,this.counts.fill(0)}add(t){let e=this.arrow&&st(t,this.arrow)?2:0;this.mark(e,t.from),this.mark(e+1,t.to)}get lines(){let[t,e,n,s]=this.counts;return Math.min(t,e)+.5*Math.min(n,s)}mark(t,e){this.seen[t][e]!==this.count&&(this.seen[t][e]=this.count,this.counts[t]++)}},je=r=>r.reduce((t,[e,n])=>t+n-e,0);function Ge(r,t){let e=[[r.lo,r.hi]];for(let n of t)if(!(n.hi<=r.lo||r.hi<=n.lo||!st(n.arrow,r.arrow))&&(e=e.flatMap(([s,o])=>{if(n.hi<=s||o<=n.lo)return[[s,o]];let a=[];return n.lo-s>.5&&a.push([s,n.lo]),o-n.hi>.5&&a.push([n.hi,o]),a}),e.length===0))break;return e}function Xn(r,t){return r.hi<t.lo-1||t.hi<r.lo-1?!1:Ke(r,t)&&Ke(t,r)}function Ke(r,t){let e=(n,s)=>s.lo+1<n&&n<s.hi-1;if(r.loSide>0&&e(r.lo,t)||r.hiSide>0&&e(r.hi,t)||t.loSide<0&&e(t.lo,r)||t.hiSide<0&&e(t.hi,r))return!0;for(let[n,s]of[[r.lo,r.loSide],[r.hi,r.hiSide]])if(!(s<0)&&(t.loSide<0&&Math.abs(n-t.lo)<1||t.hiSide<0&&Math.abs(n-t.hi)<1))return!0;return!1}function Be(r,t){let e=new Map,n=[];if(r.columns.length===0||r.rows.length===0)return{points:e,buses:n};let s=Ee(r),{columns:o,across:a,firstRow:l}=s,c=Zn(t),i=tr(c),u=He(s,c),p=m=>{let S=Oe(m,i);for(let[{sources:d,targets:b}]of S){if(d.size<2||b.size<2)continue;let w=c.filter(({from:y,to:M})=>d.has(y)&&b.has(M));n.push(new Set(w.map(({id:y})=>y)))}return S},g=new Map;a.forEach((m,S)=>{let d=[];for(let w of c){let y=u.get(w);if(y?.kind!=="around"||y.at!==S)continue;let[M,A]=Fe(w),x=k=>k<m.center?-1:1,v=wt(w,[o[M].center,x(w.y1)],[o[A].center,x(w.y2)]);d.push(v),g.set(w,v)}if(d.length===0)return;let b=S<l?[]:er(s,S-l,c,u);Ue(m,p(d),b)});let h=o.map(()=>({runs:[],passing:[]})),f=new Map;for(let m of c){let{y1:S,y2:d}=m,[b,w]=Fe(m),y=[];f.set(m,y);let M=(k,T)=>{h[k].runs.push(T),y.push(T)},A=(k,T,E)=>{for(let C=k;C<=T;C++)h[C].passing.push(E)},x=u.get(m),v=g.get(m);if(v){let k=v.pieces[0].strand.at,T=w>b?1:-1;M(b,wt(m,[S,-1],[k,T],{targets:v.targets})),M(w,wt(m,[k,T>0?-1:1],[d,1],{sources:v.sources})),A(Math.min(b,w)+1,Math.max(b,w)-1,k)}else x?.kind==="bend"?(M(x.at,wt(m,[S,-1],[d,1])),A(b,x.at-1,S),A(x.at+1,w,d)):A(b,w,S)}h.forEach(({runs:m,passing:S},d)=>{m.length>0&&Ne(o[d],p(m),S)});for(let[m,S]of f){let{id:d,x1:b,y1:w,x2:y,y2:M}=m,A=[[b,w]];for(let{back:x,pieces:v}of S){let k=[...v].sort((T,E)=>x?E.lo-T.lo:T.lo-E.lo);for(let{lo:T,hi:E,strand:C}of k)A.push([C.at,x?E:T],[C.at,x?T:E])}A.push([y,M]),e.set(d,nr(A))}return{points:e,buses:n}}function Zn(r){let t=({fromCell:o,toCell:a})=>Math.abs(a.slot-o.slot),e=[...r].sort((o,a)=>t(o)-t(a)||o.fromCell.slot-a.fromCell.slot||o.fromCell.row-a.fromCell.row||o.toCell.slot-a.toCell.slot||o.toCell.row-a.toCell.row),n=new Map,s=o=>{let a=n.get(o)??n.size;return n.set(o,a),a};return e.map(o=>({...o,from:s(o.from),to:s(o.to)}))}function tr(r){let t=new Map;for(let{from:e,to:n}of r)t.set(e,(t.get(e)??new Set).add(n));return(e,n)=>t.get(e)?.has(n)===!0}var Fe=({fromCell:r,toCell:t})=>[r.slot+1,t.slot];function wt(r,[t,e],[n,s],{sources:o,targets:a}={}){let[l,c,i,u]=t<=n?[t,n,e,s]:[n,t,s,e];return{arrow:r,lo:l,hi:c,loSide:i,hiSide:u,back:t>n,sources:o??new Set([r.from]),targets:a??new Set([r.to]),pieces:[]}}function er({columns:r},t,e,n){let s=[];for(let o of e){let{fromCell:a,toCell:l,x1:c,y1:i,x2:u,y2:p}=o,g=n.get(o);if(g?.kind==="straight"){a.row===t&&s.push({lo:c,hi:u,loSide:1,hiSide:1});continue}let h=g?.kind==="bend"?g.at:void 0;if(a.row===t){let f=r[h??a.slot+1].center;s.push({lo:c,hi:f,loSide:1,hiSide:p<i?-1:1})}if(l.row===t){let f=r[h??l.slot].center;s.push({lo:f,hi:u,loSide:i<p?-1:1,hiSide:1})}}return s}function nr(r){let t=[];for(let e of r){let n=t[t.length-1];n&&Math.abs(n[0]-e[0])<.5&&Math.abs(n[1]-e[1])<.5||t.push(e)}return t.filter((e,n)=>{if(n===0||n===t.length-1)return!0;let[s,o]=t[n-1],[a,l]=t[n+1];return!(Math.abs(s-e[0])<.5&&Math.abs(a-e[0])<.5||Math.abs(o-e[1])<.5&&Math.abs(l-e[1])<.5)})}function ze({points:r,buses:t},e,n){let s=[],o=[];for(let[g,h]of r)for(let f=0;f<h.length-1;f++){let[m,S]=h[f],[d,b]=h[f+1],w=f===h.length-2;Math.abs(S-b)<.5&&Math.abs(m-d)>=.5?s.push({id:g,index:f,a:m,b:d,at:S,last:w}):Math.abs(m-d)<.5&&Math.abs(S-b)>=.5&&o.push({id:g,index:f,a:S,b,at:m,last:w})}let a=(g,h,f)=>g>Math.min(h.a,h.b)+f&&g<Math.max(h.a,h.b)-f,l=new Map;for(let g of s)for(let h of o){if(h.id===g.id||!a(h.at,g,.5)||!a(g.at,h,.5))continue;let f=`${Math.round(h.at*2)}:${Math.round(g.at*2)}`,m=l.get(f);m||(m={x:h.at,y:g.at,across:new Set,down:new Set,junction:!0},l.set(f,m)),m.across.add(g),m.down.add(h),m.junction&&=t.some(S=>S.has(g.id)&&S.has(h.id))}let c=new Map,i=(g,h)=>{let f=c.get(g);f?f.push(h):c.set(g,[h])},u=(g,h)=>a(g,h,e+3)&&(!h.last||Math.abs(h.b-g)>e+8);for(let{x:g,y:h,across:f,down:m,junction:S}of l.values()){if(S)continue;let d=[[f,g],[m,h]],b=d.find(([w,y])=>[...w].every(M=>a(y,M,n)))??d.find(([w,y])=>[...w].every(M=>u(y,M)));if(b)for(let w of b[0])i(w,b[1])}let p=new Map;for(let[g,h]of c){h.sort((S,d)=>S-d);let f=[];for(let S of h){let d=f[f.length-1];d&&S-e<=d[1]+1?d[1]=Math.max(d[1],S+e):f.push([S-e,S+e])}g.b<g.a&&f.reverse();let m=p.get(g.id);m||(m=new Map,p.set(g.id,m)),m.set(g.index,f)}return p}function Ve(r,t,e,n=4){let[s,o]=r[0],a=`M${s},${o}`,l=p=>{let g=e?.get(p);if(!g)return;let[h,f]=r[p],[m,S]=r[p+1],d=Math.abs(f-S)<.5,b=d?m>h:S>f;for(let[w,y]of g){let[M,A]=b?[w,y]:[y,w],x=b?1:0;a+=d?` L${M},${f} A${(y-w)/2},${n} 0 0 ${x} ${A},${f}`:` L${h},${M} A${n},${(y-w)/2} 0 0 ${x} ${h},${A}`}},c=(p,g,h)=>{let m=Math.abs(r[p][1]-r[p+1][1])<.5?g:h;return Math.min(1/0,...(e?.get(p)??[]).flat().map(S=>Math.abs(S-m)))};for(let p=1;p<r.length-1;p++){let[g,h]=r[p-1],[f,m]=r[p],[S,d]=r[p+1];l(p-1);let b=Math.hypot(f-g,m-h),w=Math.hypot(S-f,d-m),y=Math.min(t,b/2,w/2,c(p-1,f,m),c(p,f,m));if(y<.5){a+=` L${f},${m}`;continue}let M=(f-g)/b,A=(m-h)/b,x=(S-f)/w,v=(d-m)/w,k=M*v-A*x>0?1:0;a+=` L${f-M*y},${m-A*y} A${y},${y} 0 0 ${k} ${f+x*y},${m+v*y}`}l(r.length-2);let[i,u]=r[r.length-1];return`${a} L${i},${u}`}var Rt=(r,t={})=>{let e=document.createElement(r);return t.cls&&(e.className=t.cls),t.text!==void 0&&(e.textContent=t.text),t.href&&e.setAttribute("href",t.href),e},ct=HTMLElement.prototype;ct.createEl=function(r,t){let e=Rt(r,t);return this.appendChild(e),e};ct.createDiv=function(r){return this.createEl("div",r)};ct.createSpan=function(r){return this.createEl("span",r)};ct.addClass=function(r){this.classList.add(r)};ct.setText=function(r){this.textContent=r};var q=(r,t,e={})=>{let{after:n=[],...s}=e;return{path:r,title:t,status:"todo",assigneePath:null,dependsOn:n,dependsOnPaths:n,danglingDependsOn:[],localDependsOn:[],localDependsOnPaths:[],flags:[],localOnly:!1,created:"2026-12-01",pullRequests:[],planSprintPath:null,substreamPath:null,...s}},We=(r,t)=>[{url:`https://github.com/acme/pay/pull/${r}`,title:"",status:t}],vt=[q("a","Договориться с банком о контракте API",{status:"done",estimate:2,assignee:"Анна Белова",trackerKey:"PAY-101"}),q("b","Схема данных: графики платежей и списания",{status:"done",estimate:3,assignee:"Илья Котов",trackerKey:"PAY-102",pullRequests:We(311,"merged")}),q("c","Макеты экрана выбора тарифа",{status:"review",estimate:2,assignee:"Мария Ланская",trackerKey:"PAY-103"}),q("d","Клиент API банка: заявка, статус, отмена",{after:["a"],status:"in_progress",estimate:5,assignee:"Анна Белова",trackerKey:"PAY-104",pullRequests:We(318,"open")}),q("e","Сервис графиков платежей",{after:["a","b"],status:"in_progress",estimate:5,assignee:"Илья Котов",trackerKey:"PAY-105",group:"Графики"}),q("f","Экран выбора тарифа с расчётом ежемесячного платежа и переплаты по каждому варианту",{after:["c"],estimate:5,assignee:"Мария Ланская",trackerKey:"PAY-106",group:"Экраны"}),q("g","Вебхуки банка о списаниях",{after:["d"],estimate:3,trackerKey:"PAY-107",flags:["blocked"]}),q("h","Ручка расчёта графика",{after:["d","e"],estimate:3,assignee:"Илья Котов",trackerKey:"PAY-108",group:"Графики"}),q("i","Экран подтверждения заявки",{after:["f","h"],estimate:3,assignee:"Мария Ланская",trackerKey:"PAY-109",group:"Экраны"}),q("j","Уведомления о ближайшем платеже",{after:["g"],flags:["draft"]}),q("k","Сквозные тесты оплаты частями",{after:["g","i"],estimate:5,trackerKey:"PAY-110"}),q("l","Лимиты по сумме заказа",{after:["b"],estimate:2,trackerKey:"PAY-111",flags:["attention"]}),q("m","Включить на 5% заказов",{after:["k","l"],estimate:1,trackerKey:"PAY-112"})],Ye="http://www.w3.org/2000/svg",G="axonite-projects-",Qe=10,Je=4,rr=12,Tt=r=>(r.start+r.end)/2,O=r=>parseFloat(r)||0,xt=()=>parseInt(getComputedStyle(document.documentElement).getPropertyValue("--grid-card-steps")),Xe=r=>Math.round(r*(xt()+1))/(xt()+1),yt=r=>document.getElementById(r).checked,tt=new Map,Mt=vt.flatMap(r=>r.dependsOnPaths.map(t=>({from:t,to:r.path})));function or(r,t){let e=vt.map(o=>t?o:{...o,group:void 0}),n=ft(e,new Map(ye(e,new Map))),s=new Map;for(let o of e)s.set(o.path,{slot:n.slotOf.get(o.path),row:n.rowOf.get(o.path)});return Ft(r?sr(Ft(s,t),t):s,t)}var Ze=r=>vt.find(t=>t.path===r)?.group,Ft=(r,t)=>t?new Map(gt(r,Ze)):new Map([...r].map(([e,n])=>[e,{...n}]));function sr(r,t){let e=a=>a.map(l=>r.get(l).row),n=a=>Mt.filter(l=>l.from===a).map(l=>l.to),s=a=>Mt.filter(l=>l.to===a).map(l=>l.from),o=[...r.keys()].sort((a,l)=>r.get(l).slot-r.get(a).slot);for(let a=0;a<6;a++)for(let l of o){if(t&&Ze(l)!==void 0)continue;let c=r.get(l),[i,u]=[n(l),s(l)],p=e(i.length>=2?i:u.length>=2?u:i.length?i:u);if(p.length===0)continue;let g=Xe((Math.min(...p)+Math.max(...p))/2),h=[...r].filter(([S,{slot:d}])=>S!==l&&d===c.slot).map(([,{row:S}])=>S),f=Math.max(0,...h.filter(S=>S<c.row).map(S=>S+1)),m=Math.min(1/0,...h.filter(S=>S>c.row).map(S=>S-1));f<=m&&(c.row=Xe(Math.min(Math.max(g,f),m)))}return r}function ar(r,t,e,n){let s=new Map([...r].map(([i,u])=>[i,{...u}])),o=[...s].filter(([i,u])=>i!==t&&u.slot===e).map(([,i])=>i);o.sort((i,u)=>i.row-u.row);let a=o.filter(i=>i.row+.5<=n),l=Math.max(n,a.length);s.set(t,{slot:e,row:l}),a.forEach((i,u)=>{i.row=Math.min(i.row,l-(a.length-u))});let c=l+1;for(let i of o.slice(a.length))i.row=Math.max(i.row,c),c=i.row+1;return s}var Z=null;function et(){let r=document.querySelector(`.${G}tasks-scroll`),t=[r.scrollLeft,r.scrollTop];r.replaceChildren();let e=yt("groups"),n=!yt("now"),s=xt(),o=s+1;globalThis.ROW_STEPS=n?o:1;let a=`${n?s:0} ${e}`;tt.has(a)||tt.set(a,or(n,e));let l=Z?.cells??tt.get(a),c=n?1/o:1,i=vt.map(R=>e?R:{...R,group:void 0}),u=r.createDiv({cls:`${G}tasks-board`});u.classList.toggle("has-groups",e),u.classList.toggle("as-now",!n);let p=R=>{let P=document.createElementNS(Ye,"svg");return P.classList.add(G+R),u.appendChild(P),P},g=p("tasks-groups"),h=p("tasks-group-labels"),f=[...l.values()],m=Math.max(...f.map(({slot:R})=>R))+2,S=Math.ceil(Math.max(...f.map(({row:R})=>R)))+2;u.style.setProperty("--axonite-task-columns",String(m)),u.style.setProperty("--axonite-task-rows",String(S)),u.style.setProperty("--grid-steps",String(S*o-1));let d=new Map(i.map(R=>[R.path,R])),b=new Map;for(let R of i){let{slot:P,row:L}=l.get(R.path),U=u.createDiv({cls:`${G}tasks-cell`});U.style.gridColumn=String(P+1),U.style.gridRow=n?`${Math.round(L*o)+1} / span ${s}`:String(L+1);let N=()=>{},j=de(U,R,{personName:()=>null,trackerEditable:!0,onTitle:N,onOpen:N,onStatus:N,onEstimate:N,onAssignee:N,onFlags:N});Z?.path===R.path&&j.classList.add("is-landing");let lt=Rt("div",{cls:`${G}task-grip`});j.prepend(lt),I(lt,"grip-vertical"),lt.addEventListener("pointerdown",ut=>cr(ut,j,R.path,a,c));let At=j.createDiv({cls:`${G}task-port is-out`});I(At,"plus"),b.set(R.path,j),j.addEventListener("mouseenter",()=>zt(R.path,!0)),j.addEventListener("mouseleave",()=>zt(R.path,!1))}let w=getComputedStyle(u),M=((R,P,L,U)=>{let N=R.split(/\s+/).map(O),j=U;return Array.from({length:P},(lt,At)=>{let ut={start:j,end:j+N[At]};return j=ut.end+L,ut})})(w.gridTemplateColumns,m,O(w.columnGap),O(w.paddingLeft)),A=O(w.gridTemplateRows),x=O(w.paddingTop),v=n?A:O(w.rowGap),k=n?s*A:A,T=k+v,E=R=>({start:x+R*T,end:x+R*T+k}),C=Array.from({length:S},(R,P)=>E(P));Ae(g,Me(i,{slotOf:new Map([...l].map(([R,{slot:P}])=>[R,P])),rowOf:new Map([...l].map(([R,{row:P}])=>[R,P]))}),{box:({slot:R,row:P})=>({left:M[R].start,right:M[R].end,top:E(P).start,bottom:E(P).end}),padX:ve,...Re(v),radius:rr},xe(i),h);let K=p("tasks-links");K.innerHTML='<defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0.5 L7.5,4 L0,7.5 Z"/></marker></defs>';let F=R=>n?Math.round(R*o)+1+(s-1)/2:R,nt=n?Array.from({length:S*o+1},(R,P)=>({start:x+(P-1)*A,end:x+P*A})):C,D=new Set(f.flatMap(({slot:R,row:P})=>n?Array.from({length:s},(L,U)=>ot(R,F(P)-(s-1)/2+U)):[ot(R,P)])),V=Mt.map(R=>{let P={...l.get(R.from)},L={...l.get(R.to)},[U,N]=[Tt(E(P.row)),Tt(E(L.row))];return P.row=F(P.row),L.row=F(L.row),{id:dt(R),from:R.from,to:R.to,fromCell:P,toCell:L,x1:M[P.slot].end,y1:U,x2:M[L.slot].start-1,y2:N}}),rt=Be({columns:M,rows:nt,occupied:D,half:n},V),en=ze(rt,Je,Qe+Je+1);for(let R of Mt){let P=rt.points.get(dt(R));if(!P)continue;let L=document.createElementNS(Ye,"path");L.classList.add(`${G}task-link`),d.get(R.from).status==="done"&&L.classList.add("is-done"),l.get(R.to).slot<=l.get(R.from).slot&&L.classList.add("is-violated"),L.dataset.from=R.from,L.dataset.to=R.to,L.setAttribute("marker-end","url(#tip)"),L.setAttribute("d",Ve(P,Qe,en.get(dt(R)))),K.appendChild(L)}function zt(R,P){for(let L of Array.from(K.querySelectorAll(`.${G}task-link`))){let{from:U,to:N}=L.dataset;U!==R&&N!==R||(L.classList.toggle("is-highlighted",P),P&&K.appendChild(L),b.get(U===R?N:U)?.classList.toggle("is-related",P))}}yt("sizes")&&ir(u,M,C,w,n),r.scrollTo(t[0],t[1])}function ir(r,t,e,n,s){r.classList.add("shows-sizes");let o=(f,m,S,d,b,w="")=>{let y=Rt("div",{cls:`size ${f}`,text:w});Object.assign(y.style,{left:`${m}px`,top:`${S}px`,width:`${d}px`,height:`${b}px`}),r.appendChild(y)},a=f=>String(Math.round(f*10)/10).replace(".",","),l=t[t.length-1].end,c=e[e.length-1].end;for(let f=1;f<t.length;f++){let m=t[f-1].end,S=t[f].start-m;o("gap",m,e[0].start,S,c-e[0].start),o("tag",m,c-(e[0].end-e[0].start)/2-9,S,18,a(S))}for(let f=1;f<e.length;f++){let m=e[f-1].end,S=e[f].start-m;o("gap",t[0].start,m,l-t[0].start,S),f===e.length-1&&o("tag",t[0].start,m+S/2-9,t[0].end-t[0].start,18,a(S))}let[i,u]=[t[0].end-t[0].start,e[0].end-e[0].start];s||o("tag",t[0].start,Tt(e[e.length-1])-9,i,18,`${a(i)} × ${a(u)}`);for(let f of t)for(let m of e)o("cell",f.start,m.start,f.end-f.start,m.end-m.start);if(s){let f=O(n.gridTemplateRows),m=xt(),S=O(n.paddingLeft);for(let b=e[0].start;b<c+1;b+=f)o("step",S,b,l-S,0);let d=e[e.length-1];o("tag",t[1].start,Tt(d)-9,t[1].end-t[1].start,18,`${m} × ${a(f)} = ${a(m*f)}`),o("tag",t[0].start,d.start+f/2-9,t[0].end-t[0].start,18,`шаг ${a(f)}`)}let p=O(n.paddingTop),g=O(n.paddingLeft),h=O(n.paddingBottom);o("pad",0,0,l+g,p),o("pad",t[0].start,0,i,p,a(p)),o("pad",0,p,g,c-p,a(g)),o("pad",0,c,l+g,h),o("pad",t[0].start,c,i,h,a(h))}function cr(r,t,e,n,s){if(r.button!==0)return;r.preventDefault();let o=t.closest(`.${G}tasks-board`),a=getComputedStyle(o),l=O(a.gridTemplateRows),c=s===1?l+O(a.rowGap):l/s,i=O(a.gridTemplateColumns)+O(a.columnGap),u={x:O(a.paddingLeft),y:O(a.paddingTop)},p=tt.get(n),g=yt("groups"),h=t.getBoundingClientRect(),f={x:r.clientX-h.left,y:r.clientY-h.top},m=Rt("div",{cls:`${G}tasks-board drag-ghost`});m.appendChild(t.cloneNode(!0)),Object.assign(m.style,{left:`${h.left}px`,top:`${h.top}px`,width:`${h.width}px`,height:`${h.height}px`}),document.body.appendChild(m),document.body.classList.add("is-dragging-card");let S="",d=M=>{let[A,x]=[M.clientX-f.x,M.clientY-f.y];m.style.left=`${A}px`,m.style.top=`${x}px`;let v=document.querySelector(`.${G}tasks-board`).getBoundingClientRect(),k=Math.max(0,Math.round((A-v.left-u.x)/i)),T=Math.max(0,Math.round((x-v.top-u.y)/c/s)*s);S!==`${k}:${T}`&&(S=`${k}:${T}`,Z={path:e,cells:Ft(ar(p,e,k,T),g)},et())},b=M=>{removeEventListener("pointermove",d),removeEventListener("pointerup",w),removeEventListener("keydown",y),m.remove(),document.body.classList.remove("is-dragging-card"),M&&Z&&tt.set(n,Z.cells),Z=null,et()},w=()=>b(!0),y=M=>{M.key==="Escape"&&b(!1)};addEventListener("pointermove",d),addEventListener("pointerup",w),addEventListener("keydown",y)}var Bt=matchMedia("(prefers-color-scheme: dark)"),tn=()=>{document.body.classList.toggle("theme-dark",Bt.matches),document.body.classList.toggle("theme-light",!Bt.matches)};Bt.addEventListener("change",tn);tn();for(let r of["groups","sizes","now"])document.getElementById(r).addEventListener("change",et);document.getElementById("variant").addEventListener("change",r=>{let[t,e]=r.target.value.split(" "),n=document.documentElement.style;for(let[s,o]of[["--grid-card-steps",t],["--grid-step",e]])o?n.setProperty(s,o):n.removeProperty(s);et()});document.getElementById("reset").addEventListener("click",()=>{tt.clear(),et()});et();})();
+
+</script>
+</body>
+</html>

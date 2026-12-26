@@ -8,6 +8,7 @@ import {
   taskLinkKey,
   TaskPlacement,
   TaskPosition,
+  wholeRowPositions,
 } from "@/tasks";
 import {
   cloudPads,
@@ -109,7 +110,11 @@ export function renderTaskGraph(
   const scroll = parent.createDiv({ cls: "axonite-projects-graph" });
   if (tasks.length === 0) return scroll;
   const placement = compact(
-    gatherPlacement(placeTasks(tasks, options.positions ?? new Map()), tasks),
+    gatherPlacement(
+      placeTasks(tasks, wholeRowPositions(options.positions ?? new Map()), 1),
+      tasks,
+      1,
+    ),
   );
   const x = (slot: number): number => PAD_X + slot * (CARD_WIDTH + COLUMN_GAP);
   const y = (row: number): number => PAD_Y + row * (CARD_HEIGHT + ROW_GAP);

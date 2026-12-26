@@ -53,7 +53,6 @@ import {
 import {
   clearGroupClouds,
   cloudPads,
-  GROUPED_CLOUD_PAD,
   drawGroupClouds,
   groupClouds,
   groupColors,
@@ -70,21 +69,26 @@ import {
   routeHops,
   routeLinks,
   RouteSpan,
+  stepGrid,
 } from "@/taskRoutes";
 import {
   formatEstimate,
   isTrackerTask,
+  CARD_STEPS,
   cellKey,
   cellsAfterMove,
   conflictsAt,
   filterTasks,
+  freeRow,
   gatherGroups,
   gatherPlacement,
+  isFree,
   newConflictsAt,
   placeTasks,
   dropPositions,
   prunePositions,
   redundantLinks,
+  ROW_PITCH,
   sortPositionsByKey,
   StreamTask,
   TASK_FLAG_ICONS,
@@ -94,6 +98,7 @@ import {
   TASK_STATUS_ICONS,
   TASK_STATUS_LABELS,
   TASK_STATUSES,
+  TaskCell,
   TaskStatus,
   taskDependencyTargets,
   TaskLink,
@@ -358,12 +363,12 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   private groupsEl: SVGSVGElement | null = null;
   /** The groups' names, over the arrows. */
   private groupLabelsEl: SVGSVGElement | null = null;
-  /** While tasks are moved: the placeholders standing in the cells they would take. */
-  private movePlaceholders: Map<string, HTMLElement> | null = null;
   private cardEls = new Map<string, HTMLElement>();
-  /** The grid's cells by `cellKey`. */
+  /** The boxes the cards stand in on the grid, by the task's path. */
   private cellEls = new Map<string, HTMLElement>();
-  /** How many columns and rows of cells the grid has (see {@link growGrid}). */
+  /** Where the cards stand now — while tasks are moved, where the drop would put them. */
+  private standing = new Map<string, TaskCell>();
+  /** How many columns and steps (see `CARD_STEPS`) the grid has (see {@link growGrid}). */
   private gridSize = { columns: 0, rows: 0 };
   private links: TaskLink[] = [];
   /** The arrows as they were last routed, and what for (see {@link routesOf}). */
@@ -839,11 +844,6 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     names.classList.add("axonite-projects-tasks-group-labels");
     board.appendChild(names);
     this.groupLabelsEl = names;
-    // A stream with groups gets wider gaps between its rows: room for the clouds' names.
-    board.toggleClass(
-      "has-groups",
-      this.visible.some((task) => task.group !== undefined),
-    );
     // Ctrl / Cmd + wheel — and a trackpad's pinch, which arrives as one — zooms about
     // the pointer.
     scroll.addEventListener(
@@ -863,6 +863,11 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     scroll.addEventListener("auxclick", (event) => {
       if (event.button === 1) event.preventDefault();
     });
+    // The second press of a double click would select the text nearest to it.
+    scroll.addEventListener("mousedown", (event) => {
+      if (event.detail > 1 && this.isEmptySpace(event.target as Element)) event.preventDefault();
+    });
+    scroll.addEventListener("dblclick", (event) => this.sketchAt(event));
 
     this.positions = new Map(Object.entries(this.slotStore.load(this.streamPath)));
     const shown = new Set(this.visible.map((task) => task.path));
@@ -882,21 +887,20 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     }
     this.placement = placement;
     this.conflictKeys = new Set(placement.conflicts.map(taskLinkKey));
-    // An open draft takes the first free cell from its own down (a task created from it
-    // took the cell it stood in, so the draft moves on to the next one).
+    // An open draft takes the first free place from its own down (a task created from it
+    // took the place it stood in, so the draft moves on to the next one).
     const draft = this.edit?.kind === "draft" ? this.edit : null;
-    if (draft) {
-      while (placement.cells.has(cellKey(draft.slot, draft.row))) draft.row++;
-    }
-    // The occupied columns and rows (at least one, and the draft's), plus one empty of
-    // each right of and below them: a task goes at most one column or row further out.
-    // The projection adds nothing: no empty column or row to put a task in.
+    if (draft) draft.row = freeRow(placement.cells, draft.slot, draft.row);
+    // The occupied columns and rows (at least one, and the draft's), plus an empty one of
+    // each right of and below them; no gap under the last card. The projection adds
+    // nothing: no empty column or row to put a task in.
     const extra = this.sprintsMode ? 0 : 1;
     const columns = Math.max(placement.columnCount, (draft?.slot ?? 0) + 1, 1) + extra;
-    const rows = Math.max(placement.rowCount, (draft?.row ?? 0) + 1, 1) + extra;
-    this.cellEls.clear();
+    const rows =
+      Math.max(placement.rowCount, (draft?.row ?? 0) + ROW_PITCH) + extra * ROW_PITCH - 1;
     this.gridSize = { columns: 0, rows: 0 };
     this.growGrid(columns, rows);
+    this.renderCells(board, placement, draft);
     if (this.sprintGroups) this.renderSprintGroups(board, this.sprintGroups, rows);
 
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -927,35 +931,57 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
-   * Grows the grid to `columns` × `rows` cells (it never shrinks here — a redraw lays it
-   * out anew): the cells it lacks are made, with the task the placement puts in each,
-   * or an empty cell's add button. A drag grows it as the pointer goes past its edge.
+   * Grows the grid to `columns` columns of `rows` steps (it never shrinks here — a redraw
+   * lays it out anew). A drag grows it as the pointer goes past its edge.
    */
   private growGrid(columns: number, rows: number): void {
     const board = this.boardEl;
-    const placement = this.placement;
-    if (!board || !placement) return;
+    if (!board) return;
     const size = this.gridSize;
-    if (columns <= size.columns && rows <= size.rows) return;
     const next = { columns: Math.max(columns, size.columns), rows: Math.max(rows, size.rows) };
     board.style.setProperty("--axonite-task-columns", String(next.columns));
     board.style.setProperty("--axonite-task-rows", String(next.rows));
-    const byPath = new Map(this.tasks.map((task) => [task.path, task]));
-    for (let row = 0; row < next.rows; row++) {
-      for (let slot = 0; slot < next.columns; slot++) {
-        if (slot < size.columns && row < size.rows) continue;
-        const cell = board.createDiv({ cls: "axonite-projects-tasks-cell" });
-        cell.style.gridColumn = String(slot + 1);
-        // The projection's first grid row is the sprints' heads.
-        cell.style.gridRow = String(row + (this.sprintsMode ? 2 : 1));
-        this.cellEls.set(cellKey(slot, row), cell);
-        const path = placement.cells.get(cellKey(slot, row));
-        const task = path === undefined ? undefined : byPath.get(path);
-        if (task) this.renderCard(cell, task);
-        else if (!this.sprintsMode) this.renderEmptyCell(cell, slot, row);
-      }
+    // The columns themselves, ruled by the steps while a task is moved.
+    for (let slot = size.columns; slot < next.columns && !this.sprintsMode; slot++) {
+      board.createDiv({ cls: "axonite-projects-tasks-column" }).style.gridColumn = String(slot + 1);
     }
     this.gridSize = next;
+  }
+
+  /** The cards in their places, and the open draft's. */
+  private renderCells(
+    board: HTMLElement,
+    placement: TaskPlacement,
+    draft: { slot: number; row: number } | null,
+  ): void {
+    this.cellEls.clear();
+    this.standing.clear();
+    const cellAt = (place: TaskCell): HTMLElement => {
+      const cell = board.createDiv({ cls: "axonite-projects-tasks-cell" });
+      this.standAt(cell, place);
+      return cell;
+    };
+    const places = this.visible
+      .map((task) => ({
+        task,
+        slot: placement.slotOf.get(task.path) ?? 0,
+        row: placement.rowOf.get(task.path) ?? 0,
+      }))
+      .sort((a, b) => a.row - b.row || a.slot - b.slot);
+    for (const { task, slot, row } of places) {
+      const cell = cellAt({ slot, row });
+      this.cellEls.set(task.path, cell);
+      this.standing.set(task.path, { slot, row });
+      this.renderCard(cell, task);
+    }
+    if (draft) this.renderCard(cellAt(draft), DRAFT_TASK, true);
+  }
+
+  /** Puts a card's box into its place on the grid. */
+  private standAt(cell: HTMLElement, { slot, row }: TaskCell): void {
+    cell.style.gridColumn = String(slot + 1);
+    // The projection's first grid row is the sprints' heads.
+    cell.style.gridRow = `${row + (this.sprintsMode ? 2 : 1)} / span ${CARD_STEPS}`;
   }
 
   /**
@@ -1237,15 +1263,14 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     const board = this.boardEl;
     const placement = this.placement;
     if (!scroll || !board || !placement) return;
-    const lastCell = this.cellEls.get(
-      cellKey(Math.max(placement.columnCount, 1) - 1, Math.max(placement.rowCount, 1) - 1),
-    );
-    if (!lastCell) return;
+    const { columns, rows } = this.gridSpans();
+    const column = columns[Math.max(placement.columnCount, 1) - 1];
+    // The last row counted is the gap under the lowest card.
+    const line = rows[Math.max(placement.rowCount, ROW_PITCH) - 2];
+    if (!column || !line) return;
     const style = getComputedStyle(board);
-    const origin = board.getBoundingClientRect();
-    const cell = lastCell.getBoundingClientRect();
-    const width = (cell.right - origin.left) / this.zoom + parseFloat(style.paddingRight);
-    const height = (cell.bottom - origin.top) / this.zoom + parseFloat(style.paddingBottom);
+    const width = column.end + parseFloat(style.paddingRight);
+    const height = line.end + parseFloat(style.paddingBottom);
     const zoom = Math.min(1, scroll.clientWidth / width, scroll.clientHeight / height);
     this.setZoom(zoom);
     scroll.scrollLeft = 0;
@@ -1348,31 +1373,57 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     setTooltip(star, changesTooltip(row.changes));
   }
 
+  /** Whether an event's target is the board's empty space: no card, arrow or control. */
+  private isEmptySpace(target: Element): boolean {
+    // No `instanceof Element`: a tab in a window of its own has another `Element`.
+    return !target.closest(
+      ".axonite-projects-task-card, .axonite-projects-tasks-links, input, button, a",
+    );
+  }
+
   /**
-   * An empty cell: the draft card while one is open in it, else the «Добавить задачу»
-   * button, shown only while the pointer is over the cell.
+   * A double click on the board's empty space opens a draft card under the pointer: in
+   * the row of whole cards it is in when that is free, else in the nearest place that is —
+   * in none when the cards beside the pointer leave no room.
    */
-  private renderEmptyCell(cell: HTMLElement, slot: number, row: number): void {
-    if (this.edit?.kind === "draft" && this.edit.slot === slot && this.edit.row === row) {
-      this.renderCard(cell, DRAFT_TASK, true);
+  private sketchAt(event: MouseEvent): void {
+    if (event.button !== 0 || this.sprintsMode || !this.isEmptySpace(event.target as Element))
       return;
-    }
-    // A plain element, not a `<button>`: Obsidian's own button hover (background,
-    // shadow) would flash over it.
-    const ghost = cell.createDiv({
-      cls: "axonite-projects-task-ghost",
-      attr: { role: "button", tabindex: "0" },
-    });
-    ghost.addEventListener("keydown", (event) => {
-      if (event.key !== "Enter" && event.key !== " ") return;
-      event.preventDefault();
-      this.openDraft(slot, row);
-    });
-    setIcon(ghost.createSpan({ cls: "axonite-projects-task-ghost-icon" }), "plus");
-    // A press keeps the focus where it is, so an open draft elsewhere does not blur and
-    // redraw the board from under the click.
-    ghost.addEventListener("mousedown", (event) => event.preventDefault());
-    ghost.addEventListener("click", () => this.openDraft(slot, row));
+    const placement = this.placement;
+    const size = this.cardSize();
+    if (!placement || !size) return;
+    const scale = this.boardScale();
+    const { slot, row } = this.cellAt(
+      event.clientX - (size.width / 2) * scale,
+      event.clientY - (size.height / 2) * scale,
+    );
+    const near = [Math.round(row / ROW_PITCH) * ROW_PITCH, row];
+    for (let off = 1; off < CARD_STEPS; off++) near.push(row - off, row + off);
+    const free = near.find((each) => each >= 0 && isFree(placement.cells, slot, each));
+    if (free !== undefined) this.openDraft(slot, free);
+  }
+
+  /** A card's size in the board's units; `null` while the board is not laid out. */
+  private cardSize(): { width: number; height: number } | null {
+    const { columns, rows } = this.gridSpans();
+    const [column, first, last] = [columns[0], rows[0], rows[CARD_STEPS - 1]];
+    if (!column || !first || !last) return null;
+    return { width: column.end - column.start, height: last.end - first.start };
+  }
+
+  /**
+   * The place of a card whose top left corner is nearest to a point of the screen, by the
+   * grid's pitch, so a point past the edge of the grid names a place there too.
+   */
+  private cellAt(x: number, y: number): TaskCell {
+    const board = this.boardEl;
+    const { columns, rows } = this.gridSpans();
+    if (!board || columns.length < 2 || rows.length < 2) return { slot: 0, row: 0 };
+    const origin = board.getBoundingClientRect();
+    const scale = this.boardScale();
+    const at = (value: number, [first, second]: RouteSpan[]): number =>
+      Math.max(0, Math.round((value / scale - first.start) / (second.start - first.start)));
+    return { slot: at(x - origin.left, columns), row: at(y - origin.top, rows) };
   }
 
   /**
@@ -1994,7 +2045,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
 
   /** Opens the draft card in `slot`; a title typed into a draft open elsewhere is created first. */
   /**
-   * Opens the draft card in the cell (`slot`, `row`) — or the first free one below it;
+   * Opens the draft card in the cell (`slot`, `row`) — or the first free place below it;
    * a title typed into a draft open elsewhere is created first.
    */
   private openDraft(slot: number, row: number): void {
@@ -2126,39 +2177,23 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
   }
 
   /**
-   * The grid as the router sees it: the columns' and rows' spans measured on the first
-   * row's and column's cells, and the cells a card or a placeholder stands in.
+   * The grid as the router sees it: its columns and steps, and those the cards — a moved
+   * one's placeholder, the draft's card — stand in; `port` — the row a card's arrows begin and end in.
    */
-  private routeGrid(): RouteGrid {
+  private routeGrid(): { grid: RouteGrid; port: (row: number) => number } {
     const { columns, rows } = this.gridSpans();
-    const occupied = new Set<string>();
-    for (const [key, el] of this.cellEls) {
-      for (const child of Array.from(el.children)) {
-        const cls = child.classList;
-        if (
-          (cls.contains("axonite-projects-task-card") && !cls.contains("is-moving")) ||
-          cls.contains("axonite-projects-task-placeholder")
-        ) {
-          occupied.add(key);
-          break;
-        }
-      }
-    }
-    return { columns, rows, occupied };
-  }
-
-  /** The columns' and rows' spans in the board's units, measured on the first row's and column's cells. */
-  private gridSpans(): { columns: RouteSpan[]; rows: RouteSpan[] } {
-    return this.styledSpans() ?? this.measuredSpans();
+    const cards = [...this.standing.values()];
+    if (this.edit?.kind === "draft") cards.push(this.edit);
+    return stepGrid(columns, rows, cards, CARD_STEPS);
   }
 
   /**
-   * The grid's spans from its CSS — the tracks, the gaps, the padding — in the board's own
-   * units. Unlike the cells' client boxes these do not change with the zoom, so neither
-   * does a route chosen on them (two corridors near a tie no longer swap as the scale
-   * moves). `null` when the tracks cannot be read.
+   * The spans of the grid's columns and steps from its CSS — the tracks, the gaps, the
+   * padding — in the board's own units. Unlike the cards' client boxes these do not change
+   * with the zoom, so neither does a route chosen on them (two corridors near a tie no
+   * longer swap as the scale moves). Empty while the board is not laid out.
    */
-  private styledSpans(): { columns: RouteSpan[]; rows: RouteSpan[] } | null {
+  private gridSpans(): { columns: RouteSpan[]; rows: RouteSpan[] } {
     const board = this.boardEl as HTMLElement;
     const style = getComputedStyle(board);
     const tracks = (value: string): number[] =>
@@ -2171,7 +2206,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     // The projection's first track is the sprints' heads.
     const heads = this.sprintsMode ? 1 : 0;
     if (widths.length < this.gridSize.columns || heights.length < this.gridSize.rows + heads) {
-      return null;
+      return { columns: [], rows: [] };
     }
     const columnGap = parseFloat(style.columnGap) || 0;
     const rowGap = parseFloat(style.rowGap) || 0;
@@ -2192,32 +2227,6 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     return { columns, rows };
   }
 
-  /** The grid's spans measured on the first row's and column's cells. */
-  private measuredSpans(): { columns: RouteSpan[]; rows: RouteSpan[] } {
-    const board = this.boardEl as HTMLElement;
-    const origin = board.getBoundingClientRect();
-    const scale = this.boardScale();
-    const columns: RouteSpan[] = [];
-    const rows: RouteSpan[] = [];
-    for (let slot = 0; slot < this.gridSize.columns; slot++) {
-      const rect = this.cellEls.get(cellKey(slot, 0))?.getBoundingClientRect();
-      if (!rect) break;
-      columns.push({
-        start: (rect.left - origin.left) / scale,
-        end: (rect.right - origin.left) / scale,
-      });
-    }
-    for (let row = 0; row < this.gridSize.rows; row++) {
-      const rect = this.cellEls.get(cellKey(0, row))?.getBoundingClientRect();
-      if (!rect) break;
-      rows.push({
-        start: (rect.top - origin.top) / scale,
-        end: (rect.bottom - origin.top) / scale,
-      });
-    }
-    return { columns, rows };
-  }
-
   /**
    * (Re)draws the groups' clouds from where the cards stand now — a moved task where its
    * placeholder stands — so during a move they follow the cards.
@@ -2228,41 +2237,37 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     const board = this.boardEl;
     if (!svg || !board) return;
     for (const layer of [svg, labels]) {
-      layer?.setAttribute("width", String(board.scrollWidth));
-      layer?.setAttribute("height", String(board.scrollHeight));
+      layer?.setAttribute("width", String(board.offsetWidth));
+      layer?.setAttribute("height", String(board.offsetHeight));
     }
     const grouped = this.visible.filter((task) => task.group !== undefined);
     if (grouped.length === 0) {
       clearGroupClouds(svg, labels);
       return;
     }
-    const keyOfCell = new Map([...this.cellEls].map(([key, el]) => [el, key]));
     const slotOf = new Map<string, number>();
     const rowOf = new Map<string, number>();
-    for (const [path, card] of this.cardEls) {
-      const stand = this.movePlaceholders?.get(path) ?? card;
-      const key = stand.parentElement ? keyOfCell.get(stand.parentElement) : undefined;
-      if (key === undefined) continue;
-      const [slot, row] = key.split(":").map(Number);
+    for (const [path, { slot, row }] of this.standing) {
       slotOf.set(path, slot);
       rowOf.set(path, row);
     }
     const { columns, rows } = this.gridSpans();
-    const gap = parseFloat(getComputedStyle(board).rowGap) || 12;
+    // Two cards one under another stand a step apart.
+    const pads = cloudPads(rows[0] ? rows[0].end - rows[0].start : 0);
     drawGroupClouds(
       svg,
       groupClouds(grouped, { slotOf, rowOf }),
       {
         box: (cell) => {
           const column = columns[cell.slot];
-          const line = rows[cell.row];
-          return column && line
-            ? { left: column.start, top: line.start, right: column.end, bottom: line.end }
+          const first = rows[cell.row];
+          const last = rows[cell.row + CARD_STEPS - 1];
+          return column && first && last
+            ? { left: column.start, top: first.start, right: column.end, bottom: last.end }
             : { left: 0, top: 0, right: 0, bottom: 0 };
         },
-        padX: GROUPED_CLOUD_PAD,
-        // The computed gap is in the board's own units already (before its zoom).
-        ...cloudPads(gap),
+        padX: pads.padTop,
+        ...pads,
         radius: CLOUD_RADIUS,
       },
       groupColors(this.siblings),
@@ -2300,8 +2305,8 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     const board = this.boardEl;
     if (!svg || !board) return;
     this.layoutGroups();
-    svg.setAttribute("width", String(board.scrollWidth));
-    svg.setAttribute("height", String(board.scrollHeight));
+    svg.setAttribute("width", String(board.offsetWidth));
+    svg.setAttribute("height", String(board.offsetHeight));
     for (const old of Array.from(
       svg.querySelectorAll("path.axonite-projects-task-link, path.axonite-projects-task-link-hit"),
     )) {
@@ -2313,26 +2318,23 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       floating?.get(path) ?? this.cardEls.get(path);
     // The arrows between cards standing in cells go through the corridors between
     // them (`routeLinks`); one to a floating copy follows the pointer the plain way.
-    const keyOfCell = new Map([...this.cellEls].map(([key, el]) => [el, key]));
-    const cellOf = (el: HTMLElement): { slot: number; row: number } | null => {
-      const key = el.parentElement ? keyOfCell.get(el.parentElement) : undefined;
-      if (key === undefined) return null;
-      const [slot, row] = key.split(":").map(Number);
-      return { slot, row };
+    const { grid, port } = this.routeGrid();
+    const cellOf = (path: string): TaskCell | null => {
+      const cell = floating?.has(path) ? undefined : this.standing.get(path);
+      return cell ? { slot: cell.slot, row: port(cell.row) } : null;
     };
     const drawn: { link: TaskLink; from: HTMLElement; to: HTMLElement; d?: string }[] = [];
     const routed: RouteEdge[] = [];
     // The routed arrows' ends from the grid's spans, not the cards' client boxes: those
     // shift by fractions of a pixel with the zoom, which could swap a route.
-    const grid = this.routeGrid();
     for (const link of this.links) {
       const fromEl = elOf(link.from);
       const toEl = elOf(link.to);
       if (!fromEl || !toEl) continue;
       const entry: (typeof drawn)[number] = { link, from: fromEl, to: toEl };
       drawn.push(entry);
-      const fromCell = floating?.has(link.from) ? null : cellOf(fromEl);
-      const toCell = floating?.has(link.to) ? null : cellOf(toEl);
+      const fromCell = cellOf(link.from);
+      const toCell = cellOf(link.to);
       const from = this.cardBox(fromEl);
       const to = this.cardBox(toEl);
       if (!fromCell || !toCell) {
@@ -2600,8 +2602,8 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
    * Selects tasks with a frame: a press on the board's empty space (an empty cell
    * included) drawn out past {@link MARQUEE_SLOP} spans a rectangle, and the cards it
    * touches are selected — added to the selection with ⌘ / Ctrl / Shift held, else in
-   * its place. A press without travel drops the selection (an empty cell's add button
-   * still works); the click after a frame is swallowed. The board scrolls at its edges.
+   * its place. A press without travel drops the selection; the click after a
+   * frame is swallowed. The board scrolls at its edges.
    */
   /**
    * The middle button held down drags the board under the pointer, anywhere on it —
@@ -2739,8 +2741,8 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
    * Moves a task by its grip to another cell of the grid — or, when the task is
    * selected with others, the whole selection, each keeping its offset from it (none
    * going left of the first column or above the first row): the cards follow the pointer
-   * as ghosts, and placeholders stand in the cells they would take. A task holding such
-   * a cell moves down, with every task right below it, to the first free cell
+   * as ghosts, and placeholders stand in the places they would take — the nearest to the
+   * grabbed card's ghost, by the grid's steps. A task in the way makes room, up or down
    * (`cellsAfterMove`), the visual groups keep their rectangles (`gatherGroups`), and the
    * board shows that as it would be. When the dependencies
    * do not allow the tasks in those columns (`newConflictsAt`) the placeholders turn red,
@@ -2781,20 +2783,6 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     // The grabbed task goes no further left or up than the group allows.
     const minSlot = fromSlot - Math.min(...[...origin.values()].map((cell) => cell.slot));
     const minRow = fromRow - Math.min(...[...origin.values()].map((cell) => cell.row));
-    // The cell under the pointer, from the grid's pitch measured on its first cells, so
-    // a point past the edge of the grid names a cell there too: the grid grows to it.
-    const cellAt = (x: number, y: number): { slot: number; row: number } => {
-      const first = this.cellEls.get(cellKey(0, 0))?.getBoundingClientRect();
-      const right = this.cellEls.get(cellKey(1, 0))?.getBoundingClientRect();
-      const below = this.cellEls.get(cellKey(0, 1))?.getBoundingClientRect();
-      if (!first || !right || !below) return { slot: 0, row: 0 };
-      const pitchX = Math.max(1, right.left - first.left);
-      const pitchY = Math.max(1, below.top - first.top);
-      return {
-        slot: Math.max(minSlot, Math.round((x - first.left - first.width / 2) / pitchX)),
-        row: Math.max(minRow, Math.round((y - first.top - first.height / 2) / pitchY)),
-      };
-    };
 
     const rect = card.getBoundingClientRect();
     const offset = { x: event.clientX - rect.left, y: event.clientY - rect.top };
@@ -2809,6 +2797,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       ghost.addClass("is-ghost");
       ghost.removeClass("is-selected");
       ghost.style.width = `${box.width / scale}px`;
+      ghost.style.height = `${box.height / scale}px`;
       ghost.style.scale = String(scale);
       ghost.style.transformOrigin = "top left";
       // The grabbed card's copy goes last, over the others.
@@ -2821,7 +2810,6 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       placeholders.set(path, placeholder);
     }
     this.floating = new Map([...ghosts].map(([path, ghost]) => [path, ghost.el]));
-    this.movePlaceholders = placeholders;
     board.addClass("is-moving");
 
     let last = { x: event.clientX, y: event.clientY };
@@ -2837,8 +2825,12 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         el.style.left = `${last.x - offset.x + dx}px`;
         el.style.top = `${last.y - offset.y + dy}px`;
       }
-      const target = cellAt(last.x, last.y);
-      delta = { slot: target.slot - fromSlot, row: target.row - fromRow };
+      // Past the grid's edge too: the grid grows to the cell.
+      const target = this.cellAt(last.x - offset.x, last.y - offset.y);
+      delta = {
+        slot: Math.max(minSlot, target.slot) - fromSlot,
+        row: Math.max(minRow, target.row) - fromRow,
+      };
       const key = cellKey(delta.slot, delta.row);
       if (key !== shown) {
         shown = key;
@@ -2851,28 +2843,20 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
         // Lay the board out as the drop would leave it: the shifted cards in their new
         // cells, the placeholders in the target ones.
         const next = gatherGroups(cellsAfterMove(placement, moves), groupOf);
-        // Room for the targets and one more cell beyond them, so the pointer can go on;
+        // Room for the targets and one more card beyond them, so the pointer can go on;
         // a shift down may push a card past the grid's last row too.
         const cells = [...next.values()];
         this.growGrid(
           Math.max(...cells.map((cell) => cell.slot)) + 2,
-          Math.max(...cells.map((cell) => cell.row)) + 2,
+          Math.max(...cells.map((cell) => cell.row)) + 2 * ROW_PITCH - 1,
         );
-        const targets = new Set<string>();
+        // A moved card's box holds its placeholder.
         for (const [path, cell] of next) {
-          const home = this.cellEls.get(cellKey(cell.slot, cell.row));
-          if (!home) continue;
-          const placeholder = placeholders.get(path);
-          if (placeholder) {
-            targets.add(cellKey(cell.slot, cell.row));
-            if (placeholder.parentElement !== home) home.appendChild(placeholder);
-            continue;
-          }
-          const el = this.cardEls.get(path);
-          if (el && el.parentElement !== home) home.appendChild(el);
+          const box = this.cellEls.get(path);
+          if (!box) continue;
+          this.standAt(box, cell);
+          this.standing.set(path, cell);
         }
-        for (const [cellId, cell] of this.cellEls)
-          cell.toggleClass("is-drop-target", targets.has(cellId));
       }
       const slots =
         delta.slot === 0
@@ -2924,7 +2908,6 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       if (raf) cancelAnimationFrame(raf);
       for (const { el } of ghosts.values()) el.remove();
       this.floating = null;
-      this.movePlaceholders = null;
       this.dragConflictKeys = null;
       board.removeClass("is-moving");
       this.dragging = false;

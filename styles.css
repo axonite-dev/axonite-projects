@@ -4139,9 +4139,11 @@
   background-color: var(--background-secondary);
 }
 
-/* Доска — сетка: колонки — абстрактные временные слоты слева направо, строки —
-   свободные дорожки сверху вниз, в ячейке одна задача. Число колонок и строк задаёт
-   код (`--axonite-task-columns` / `--axonite-task-rows`). Карточки — постоянной
+/* Доска — сетка: колонки — абстрактные временные слоты слева направо, сверху вниз —
+   ровные шаги: карточка занимает три (`CARD_STEPS` в tasks.ts), промежуток под ней —
+   ещё один, поэтому карточка может стоять и между рядами соседей. Число колонок и
+   шагов задаёт код (`--axonite-task-columns` / `--axonite-task-rows`). Шаг — 35px, с
+   крупным шрифтом больше, чтобы содержимое поместилось. Карточки — постоянной
    высоты: строка ключа и значков, название в две строки (длиннее — многоточие),
    строка чипов не переносится. */
 .axonite-projects-tasks-board,
@@ -4149,9 +4151,15 @@
   --axonite-task-top-h: 20px;
   --axonite-task-head-h: calc(var(--font-ui-small) * var(--line-height-tight) * 2);
   --axonite-task-meta-h: 20px;
-  --axonite-task-card-h: calc(
-    var(--axonite-task-top-h) + var(--axonite-task-head-h) + var(--axonite-task-meta-h) + 2 *
-      var(--size-4-2) + var(--size-4-1) + var(--size-4-2) + 2px
+  --axonite-task-step: max(
+    35px,
+    calc(
+      (
+          var(--axonite-task-top-h) + var(--axonite-task-head-h) + var(--axonite-task-meta-h) + 2 *
+            var(--size-4-2) + var(--size-4-1) + var(--size-4-2) + 2px
+        ) /
+        3
+    )
   );
 }
 
@@ -4159,16 +4167,15 @@
   position: relative;
   display: grid;
   grid-template-columns: repeat(var(--axonite-task-columns, 2), 240px);
-  grid-template-rows: repeat(var(--axonite-task-rows, 2), var(--axonite-task-card-h));
+  grid-template-rows: repeat(var(--axonite-task-rows, 7), var(--axonite-task-step));
   column-gap: 72px;
-  row-gap: var(--size-4-3);
   align-content: start;
   justify-content: start;
   width: max-content;
   min-width: 100%;
   min-height: 100%;
   box-sizing: border-box;
-  padding: var(--size-4-4) var(--size-4-6) var(--size-4-8);
+  padding: 30px var(--size-4-6);
 }
 
 .axonite-projects-tasks-cell {
@@ -4186,14 +4193,14 @@
 /* Проекция на спринты: первая строка сетки — шапки спринтов, за ячейками каждой группы
    колонок — полоса до середины соседних промежутков. Только просмотр. */
 .axonite-projects-tasks-board.is-sprints {
-  grid-template-rows: auto repeat(var(--axonite-task-rows, 2), var(--axonite-task-card-h));
+  grid-template-rows: auto repeat(var(--axonite-task-rows, 3), var(--axonite-task-step));
   isolation: isolate;
   padding-top: 0;
 }
 
 .axonite-projects-tasks-sprint-band {
   z-index: -1;
-  margin: 0 -30px calc(-1 * var(--size-4-4));
+  margin: 0 -30px -30px;
   border-radius: var(--radius-l);
   background: var(--background-secondary);
   pointer-events: none;
@@ -4215,7 +4222,7 @@
   align-items: baseline;
   gap: var(--size-4-2);
   min-width: 0;
-  margin: 0 -30px;
+  margin: 0 -30px 30px;
   padding: var(--size-4-3) calc(30px + var(--size-4-1)) var(--size-4-2);
   border-bottom: 1px solid var(--background-modifier-border);
   background: var(--background-primary);
@@ -4747,9 +4754,18 @@
   text-align: center;
 }
 
-/* Пока задачу тащат, ячейки сетки обозначены пунктиром. */
-.axonite-projects-tasks-board.is-moving .axonite-projects-tasks-cell {
-  outline: 1px dashed var(--background-modifier-border);
+/* Колонки сетки: пока задачу тащат, разлинованы её шагами. */
+.axonite-projects-tasks-column {
+  grid-row: 1 / -1;
+  pointer-events: none;
+}
+
+.axonite-projects-tasks-board.is-moving .axonite-projects-tasks-column {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    var(--background-modifier-border) 0 1px,
+    transparent 1px var(--axonite-task-step)
+  );
 }
 
 .axonite-projects-task-card {
@@ -5057,43 +5073,6 @@
   opacity: 1;
 }
 
-.axonite-projects-task-ghost {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  border: 1px dashed var(--background-modifier-border-hover);
-  border-radius: var(--radius-m);
-  color: var(--text-faint);
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 120ms ease-out;
-}
-
-/* Кнопка добавления задачи — серая рамка с плюсом во всю ячейку, без фона; есть в каждой пустой
-   ячейке, но видна только под курсором (и пока
-   на ней фокус с клавиатуры); во время перетаскивания задач — нигде. */
-.axonite-projects-tasks-cell:hover .axonite-projects-task-ghost,
-.axonite-projects-task-ghost:focus-visible {
-  outline: none;
-  opacity: 1;
-}
-
-/* Во время перетаскивания кнопка убрана из раскладки, а не просто прозрачна: иначе
-   она делила бы ячейку с призраком места или со сдвинутой в неё карточкой. */
-.axonite-projects-tasks-board.is-moving .axonite-projects-task-ghost {
-  display: none;
-}
-
-.axonite-projects-task-ghost-icon {
-  display: inline-flex;
-}
-
-.axonite-projects-task-ghost-icon .svg-icon {
-  width: 18px;
-  height: 18px;
-}
-
 /* Слой стрелок поверх карточек, прозрачный для курсора; ловят его только двойники. */
 .axonite-projects-tasks-links {
   position: absolute;
@@ -5280,10 +5259,6 @@
 
 .axonite-projects-tasks-board.is-selecting {
   user-select: none;
-}
-
-.axonite-projects-tasks-board.is-selecting .axonite-projects-task-ghost {
-  opacity: 0;
 }
 
 /* Ручка перетаскивания — полоса у левого края карточки с точками: за неё задачу
@@ -7090,18 +7065,7 @@
 /* Визуальные группы задач (поле `group`): облачко под карточками — скруглённый
    прямоугольник вокруг их ячеек (taskGroups.ts), мягкая заливка цвета группы без
    обводки; название — в верхнем поле облачка у левого угла, в слое поверх стрелок, с
-   ореолом цвета облачка. Пока у стрима есть группы, строки доски стоят
-   шире (`GROUPED_ROW_GAP`): место под названия. */
-.axonite-projects-tasks-board.has-groups {
-  row-gap: 30px;
-  padding-top: 30px;
-  padding-bottom: 30px;
-}
-
-.axonite-projects-tasks-board.has-groups.is-sprints {
-  padding-top: 0;
-}
-
+   ореолом цвета облачка. */
 .axonite-projects-tasks-groups,
 .axonite-projects-tasks-group-labels,
 .axonite-projects-group-svg {
