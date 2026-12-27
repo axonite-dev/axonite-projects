@@ -69,6 +69,23 @@ const PICTURES = [
     cards: ["a .", "b x", ". y"],
     links: "a>x a>y b>y",
   },
+  {
+    name: "tasks of one step in several columns are passed by, not entered",
+    cards: [". a d g .", "p b e h x", ". c f i ."],
+    links: [..."abcdefghi"].map((id) => `p>${id} ${id}>x`).join(" "),
+  },
+  {
+    name: "arrows from several columns join before a long way to one card",
+    cards: ["a d . .", "b e . x", "c f . ."],
+    links: "a>x b>x c>x d>x e>x f>x",
+    down: 2,
+  },
+  {
+    name: "arrows to several columns part after a long way from one card",
+    cards: [". . a d", "x . b e", ". . c f"],
+    links: "x>a x>b x>c x>d x>e x>f",
+    down: 2,
+  },
 ];
 
 /** The router's input for cards (id → its cell) and links between them. */

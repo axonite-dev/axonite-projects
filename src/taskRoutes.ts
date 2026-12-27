@@ -64,7 +64,7 @@ export function routeLinks(grid: RouteGrid, edges: readonly RouteEdge[]): LinkRo
     for (const arrow of arrows) {
       const shape = shapes.get(arrow);
       if (shape?.kind !== "around" || shape.at !== track) continue;
-      const [out, into] = gapsOf(arrow);
+      const [out, into] = turnsOf(arrow, shape);
       const side = (y: number): Side => (y < corridor.center ? -1 : 1);
       const run = runOf(
         arrow,
@@ -99,9 +99,12 @@ export function routeLinks(grid: RouteGrid, edges: readonly RouteEdge[]): LinkRo
     if (line) {
       const y = line.pieces[0].strand.at;
       const ahead = into > out ? 1 : -1;
-      put(out, runOf(arrow, [y1, -1], [y, ahead], { targets: line.targets }));
-      put(into, runOf(arrow, [y, ahead > 0 ? -1 : 1], [y2, 1], { sources: line.sources }));
-      pass(Math.min(out, into) + 1, Math.max(out, into) - 1, y);
+      const [leave, come] = turnsOf(arrow, shape);
+      put(leave, runOf(arrow, [y1, -1], [y, ahead], { targets: line.targets }));
+      put(come, runOf(arrow, [y, ahead > 0 ? -1 : 1], [y2, 1], { sources: line.sources }));
+      pass(Math.min(leave, come) + 1, Math.max(leave, come) - 1, y);
+      pass(out, leave - 1, y1);
+      pass(come + 1, into, y2);
     } else if (shape?.kind === "bend") {
       put(shape.at, runOf(arrow, [y1, -1], [y2, 1]));
       pass(out, shape.at - 1, y1);
@@ -159,6 +162,13 @@ function linksOf(arrows: readonly Arrow[]): Linked {
 /** The column gaps after an arrow's source and before its target. */
 const gapsOf = ({ fromCell, toCell }: Arrow): [number, number] => [fromCell.slot + 1, toCell.slot];
 
+/** The gaps an arrow turns down in: the first one after its source's row, the last one. */
+function turnsOf(arrow: Arrow, shape?: Shape): [number, number] {
+  if (shape?.kind === "bend") return [shape.at, shape.at];
+  const [out, into] = gapsOf(arrow);
+  return [shape?.out ?? out, shape?.into ?? into];
+}
+
 /** An arrow's stretch along a corridor, from one place to another. */
 function runOf(
   arrow: Arrow,
@@ -195,13 +205,13 @@ function middleOf(
       if (fromCell.row === row) out.push({ lo: x1, hi: x2, loSide: 1, hiSide: 1 });
       continue;
     }
-    const bend = shape?.kind === "bend" ? shape.at : undefined;
+    const [leave, come] = turnsOf(arrow, shape);
     if (fromCell.row === row) {
-      const x = columns[bend ?? fromCell.slot + 1].center;
+      const x = columns[leave].center;
       out.push({ lo: x1, hi: x, loSide: 1, hiSide: y2 < y1 ? -1 : 1 });
     }
     if (toCell.row === row) {
-      const x = columns[bend ?? toCell.slot].center;
+      const x = columns[come].center;
       out.push({ lo: x, hi: x2, loSide: y1 < y2 ? -1 : 1, hiSide: 1 });
     }
   }

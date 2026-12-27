@@ -11,12 +11,16 @@ import { Arrow, Corridors, groupBy, kin, roomIn, Side } from "@/taskRouteGrid";
 /**
  * Straight along a row; with one bend — along the source's row to a gap, down it and along
  * the target's row; or around — down the gap after the source, along a corridor across, and
- * down the gap before the target.
+ * down the gap before the target. Going around, it may also stay on the source's row up to
+ * a farther gap, or come onto the target's row in a nearer one: where its kin do.
  */
 export interface Shape {
   kind: "straight" | "bend" | "around";
   /** The gap it bends in; the corridor across it goes by. */
   at: number;
+  /** Going around: the gaps it leaves and comes by, when not those next to its cards. */
+  out?: number;
+  into?: number;
 }
 
 /** A line across the grid. */
@@ -77,7 +81,8 @@ const ROUNDS = 4;
 /** The shapes of the arrows, given in the order they are to choose in. */
 export function chooseShapes(corridors: Corridors, arrows: readonly Arrow[]): Map<Arrow, Shape> {
   const board = new Board(corridors, arrows);
-  const drafts = new Map(arrows.map((arrow) => [arrow, draftsOf(corridors, arrow)]));
+  const joints = jointsOf(arrows);
+  const drafts = new Map(arrows.map((arrow) => [arrow, draftsOf(corridors, arrow, joints(arrow))]));
   const chosen = new Map<Arrow, Draft>();
   /** The cheapest shape of an arrow that is off the board; `current` wins a tie. */
   const cheapest = (arrow: Arrow, current?: Draft): Draft => {
@@ -128,7 +133,7 @@ export function chooseShapes(corridors: Corridors, arrows: readonly Arrow[]): Ma
       own,
       ...(drafts.get(arrow) as Draft[]).slice(0, 2).map((draft) => draft.shape),
     ])) {
-      const key = `${shape.kind} ${shape.at}`;
+      const key = `${shape.kind} ${shape.at} ${shape.out} ${shape.into}`;
       if (tried.has(key)) continue;
       tried.add(key);
       const trial = lay((i) => {
@@ -157,10 +162,33 @@ export function chooseShapes(corridors: Corridors, arrows: readonly Arrow[]): Ma
   return new Map([...chosen].map(([arrow, { shape }]) => [arrow, shape]));
 }
 
-const sameShape = (a: Shape, b: Shape): boolean => a.kind === b.kind && a.at === b.at;
+const sameShape = (a: Shape, b: Shape): boolean =>
+  a.kind === b.kind && a.at === b.at && a.out === b.out && a.into === b.into;
+
+/** The gaps an arrow's kin turn by: they lead on from there, or up to there, as one line. */
+interface Joints {
+  /** Those before the other targets of its source; those after the other sources of its target. */
+  out: number[];
+  into: number[];
+}
+
+function jointsOf(arrows: readonly Arrow[]): (arrow: Arrow) => Joints {
+  const [before, after] = [new Map<number, Set<number>>(), new Map<number, Set<number>>()];
+  const add = (gaps: Map<number, Set<number>>, card: number, gap: number): void => {
+    gaps.set(card, (gaps.get(card) ?? new Set()).add(gap));
+  };
+  for (const { from, to, fromCell, toCell } of arrows) {
+    add(before, from, toCell.slot);
+    add(after, to, fromCell.slot + 1);
+  }
+  return ({ from, to }) => ({
+    out: [...(before.get(from) ?? [])],
+    into: [...(after.get(to) ?? [])],
+  });
+}
 
 /** The shapes an arrow could take, by their own cost. */
-function draftsOf(corridors: Corridors, arrow: Arrow): Draft[] {
+function draftsOf(corridors: Corridors, arrow: Arrow, joints: Joints): Draft[] {
   const { columns, across, firstRow, free, room } = corridors;
   const { x1, y1, x2, y2 } = arrow;
   const { slot: fromSlot, row: fromRow } = arrow.fromCell;
@@ -198,8 +226,18 @@ function draftsOf(corridors: Corridors, arrow: Arrow): Draft[] {
       add({ kind: "bend", at: gap }, ways, [downLine(arrow, gap, y1, y2, -1, 1)], 2 * COST.bend);
     }
   }
-  if (out !== into) {
-    const [first, last] = forward ? [out, into] : [into, out];
+  /** The arrow going around, down the gaps `leave` and `come`. */
+  const around = (leave: number, come: number): void => {
+    const [first, last] = forward ? [leave, come] : [come, leave];
+    const ways: Omit<Across, "arrow">[] = [];
+    if (leave !== out) {
+      ways.push(middle(fromRow, y1, x1, columns[leave].center, out, leave - 1));
+    }
+    if (come !== into) ways.push(middle(toRow, y2, columns[come].center, x2, come + 1, into));
+    const shape = {
+      out: leave === out ? undefined : leave,
+      into: come === into ? undefined : come,
+    };
     across.forEach(({ center: y }, track) => {
       const row = track - firstRow;
       if (row >= 0 && (row === fromRow || row === toRow || !free(row, first, last - 1))) return;
@@ -207,15 +245,26 @@ function draftsOf(corridors: Corridors, arrow: Arrow): Draft[] {
       const place = COST[room(track, first, last - 1)];
       const [lo, hi] = [columns[first].center, columns[last].center];
       add(
-        { kind: "around", at: track },
-        [{ track, y, lo, hi, first: first + 1, last: last - 1 }],
+        { kind: "around", at: track, ...shape },
+        [{ track, y, lo, hi, first: first + 1, last: last - 1 }, ...ways],
         [
-          downLine(arrow, out, y1, y, -1, forward ? 1 : -1),
-          downLine(arrow, into, y, y2, forward ? -1 : 1, 1),
+          downLine(arrow, leave, y1, y, -1, forward ? 1 : -1),
+          downLine(arrow, come, y, y2, forward ? -1 : 1, 1),
         ],
         4 * COST.bend + detour * COST.detour + place,
       );
     });
+  };
+  if (out !== into) around(out, into);
+  if (forward) {
+    const inside = (gap: number): boolean => out < gap && gap < into;
+    const leaves = joints.out.filter((gap) => inside(gap) && free(fromRow, out, gap - 1));
+    const comes = joints.into.filter((gap) => inside(gap) && free(toRow, gap, into - 1));
+    for (const leave of [out, ...leaves]) {
+      for (const come of [into, ...comes]) {
+        if (leave < come && (leave !== out || come !== into)) around(leave, come);
+      }
+    }
   }
   return drafts.sort((a, b) => a.own - b.own);
 }

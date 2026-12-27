@@ -6,10 +6,12 @@
  *    out of the layout and stay conflicts, as the board draws them.
  * 2. Columns: each task stands right after its farthest predecessor (as the board puts
  *    it anyway), then a task with more successors than predecessors is pulled right up
- *    to its earliest successor, so its arrows get short.
+ *    to its earliest successor, so its arrows get short. Many tasks waiting for the same
+ *    ones and awaited by the same ones (`twinColumns`) take several columns side by side
+ *    instead of a long one, what waits for them going after the last of these.
  * 3. A link spanning several columns gets a virtual task in each column it crosses: a
  *    step of the grid is kept empty there, so the arrow runs straight — the gap between
- *    two cards will do.
+ *    two cards will do. The links past such twins' own columns share one step.
  * 4. The order within the columns: median sweeps down and up with adjacent swaps,
  *    seeded by the board's current rows, the order with the fewest crossings kept.
  * 5. Rows: every link as straight as it can be (long links weigh double), the order
@@ -152,15 +154,18 @@ export function layoutCells(
 
   // Columns: the longest path from the sources, then pulled right towards successors.
   const topo = topologicalOrder(order, pred, succ);
+  const twins = twinColumns(order, pred, succ, current);
   const layer = new Map<string, number>();
   for (const path of topo) {
     const before = (pred.get(path) ?? []).map((p) => layer.get(p) ?? 0);
-    layer.set(path, before.length === 0 ? 0 : Math.max(...before) + 1);
+    const first = before.length === 0 ? 0 : Math.max(...before) + 1;
+    layer.set(path, first + (twins.get(path)?.column ?? 0));
   }
   for (const path of [...topo].reverse()) {
     const after = succ.get(path) ?? [];
     if (after.length === 0 || after.length <= (pred.get(path) ?? []).length) continue;
-    const limit = Math.min(...after.map((s) => layer.get(s) ?? 0)) - 1;
+    const { column, columns } = twins.get(path) ?? { column: 0, columns: 1 };
+    const limit = Math.min(...after.map((s) => layer.get(s) ?? 0)) - (columns - column);
     if (limit > (layer.get(path) ?? 0)) layer.set(path, limit);
   }
 
@@ -198,7 +203,7 @@ export function layoutCells(
       layer: (layer.get(path) ?? 0) - base,
       seed: seedOf(path),
     }));
-    const cells = layoutGroup(nodes, groupEdges);
+    const cells = layoutGroup(nodes, groupEdges, twins);
     let bottom = 0;
     for (const [id, cell] of cells) {
       const row = cell.row + top;
@@ -428,6 +433,66 @@ function balanceGathered(
   return new Map([...cells].map(([path, cell]) => [path, { ...cell, row: rowOf(path) }]));
 }
 
+/** A task's place among its twins: tasks with the very same links (see {@link twinColumns}). */
+interface TwinPlace {
+  /** Which twins, any key. */
+  block: string;
+  /** Its column among those the twins take, from 0, and how many they take. */
+  column: number;
+  columns: number;
+  /** Its place from the first column's top to the last one's bottom. */
+  index: number;
+}
+
+/** This many twins still stand in one column. */
+const TWINS_IN_COLUMN = 5;
+
+/**
+ * Tasks of one visual group (or of none) that wait for the same tasks and are awaited by
+ * the same ones are one step of the work, whichever goes first; more than
+ * {@link TWINS_IN_COLUMN} of them are cut into columns, at most two cards higher than there
+ * are columns: 6–8 tasks — two, 9–15 — three, 16–24 — four. Time goes to the right, so the
+ * columns are filled by sprint, then by status (done first), and by the places the tasks
+ * have now, column by column. Tasks linked to nothing are not twins.
+ */
+function twinColumns(
+  order: readonly StreamTask[],
+  pred: ReadonlyMap<string, string[]>,
+  succ: ReadonlyMap<string, string[]>,
+  current: TaskPlacement | null,
+): Map<string, TwinPlace> {
+  const blocks = new Map<string, StreamTask[]>();
+  for (const task of order) {
+    const before = [...(pred.get(task.path) ?? [])].sort();
+    const after = [...(succ.get(task.path) ?? [])].sort();
+    if (before.length + after.length === 0) continue;
+    const key = JSON.stringify([task.group ?? null, before, after]);
+    blocks.set(key, [...(blocks.get(key) ?? []), task]);
+  }
+  const slotOf = (task: StreamTask): number => current?.slotOf.get(task.path) ?? 0;
+  const rowOf = (task: StreamTask): number => current?.rowOf.get(task.path) ?? 0;
+  const out = new Map<string, TwinPlace>();
+  for (const [block, tasks] of blocks) {
+    if (tasks.length <= TWINS_IN_COLUMN) continue;
+    let columns = 2;
+    while (tasks.length > columns * (columns + 2)) columns++;
+    tasks.sort(
+      (a, b) =>
+        compareLooseSprints(a, b) ||
+        STATUS_ORDER[a.status] - STATUS_ORDER[b.status] ||
+        slotOf(a) - slotOf(b) ||
+        rowOf(a) - rowOf(b) ||
+        byCreated(a, b),
+    );
+    // Only the last column may be shorter: the others' gaps are level, for the arrows past.
+    const height = Math.ceil(tasks.length / columns);
+    tasks.forEach((task, i) => {
+      out.set(task.path, { block, column: Math.floor(i / height), columns, index: i });
+    });
+  }
+  return out;
+}
+
 /** Virtual tasks (of long links) have ids no vault path has. */
 function isVirtual(id: string): boolean {
   return id.startsWith("\0");
@@ -546,12 +611,32 @@ function connectedGroups(
 function layoutGroup(
   nodes: LayoutNode[],
   edges: ReadonlyArray<[string, string]>,
+  twins: ReadonlyMap<string, TwinPlace>,
 ): Map<string, { slot: number; row: number }> {
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const all = [...nodes];
   const segments: Segment[] = [];
-  // Long links get a virtual task per column crossed.
+  // Long links get a virtual task per column crossed; those past the columns of the twins
+  // at one of their ends — one for all of them: they are drawn as one line there.
   let virtual = 0;
+  const shared = new Map<string, LayoutNode>();
+  const joined = new Set<string>();
+  const join = (from: string, to: string, weight: number): void => {
+    const key = `${from}\n${to}`;
+    if (joined.has(key)) return;
+    joined.add(key);
+    segments.push({ from, to, weight });
+  };
+  /** The twins whose columns a link passes in column `l`, if any. */
+  const passed = (a: LayoutNode, b: LayoutNode, l: number): string | null => {
+    for (const { id, layer } of [a, b]) {
+      const place = twins.get(id);
+      if (!place) continue;
+      const first = layer - place.column;
+      if (l >= first && l < first + place.columns) return place.block;
+    }
+    return null;
+  };
   for (const [from, to] of edges) {
     const a = byId.get(from);
     const b = byId.get(to);
@@ -560,17 +645,23 @@ function layoutGroup(
     const long = b.layer - a.layer > 1;
     for (let l = a.layer + 1; l < b.layer; l++) {
       const t = (l - a.layer) / (b.layer - a.layer);
-      const node: LayoutNode = {
-        id: `\0${virtual++}`,
-        task: null,
-        layer: l,
-        seed: a.seed + (b.seed - a.seed) * t,
-      };
-      all.push(node);
-      segments.push({ from: prev.id, to: node.id, weight: LONG_LINK_WEIGHT });
+      const block = passed(a, b, l);
+      const key = block === null ? null : `${l}\n${block}`;
+      let node = key === null ? undefined : shared.get(key);
+      if (!node) {
+        node = {
+          id: `\0${virtual++}`,
+          task: null,
+          layer: l,
+          seed: a.seed + (b.seed - a.seed) * t,
+        };
+        all.push(node);
+        if (key !== null) shared.set(key, node);
+      }
+      join(prev.id, node.id, LONG_LINK_WEIGHT);
       prev = node;
     }
-    segments.push({ from: prev.id, to: b.id, weight: long ? LONG_LINK_WEIGHT : 1 });
+    join(prev.id, b.id, long ? LONG_LINK_WEIGHT : 1);
   }
 
   const layerCount = Math.max(0, ...all.map((node) => node.layer)) + 1;
@@ -591,6 +682,28 @@ function layoutGroup(
   }
 
   const ordered = orderLayers(layers, up, down);
+  // Twins stand in their own order, in the places the ordering has given them.
+  for (const layer of ordered) {
+    const own = new Map<string, string[]>();
+    for (const id of layer) {
+      const block = twins.get(id)?.block;
+      if (block !== undefined) own.set(block, [...(own.get(block) ?? []), id]);
+    }
+    for (const ids of own.values()) {
+      const places = ids.map((id) => layer.indexOf(id));
+      ids.sort((a, b) => (twins.get(a)?.index ?? 0) - (twins.get(b)?.index ?? 0));
+      ids.forEach((id, i) => (layer[places[i]] = id));
+    }
+  }
+  // The arrows past the twins' columns go through the middle of each: the columns stand level.
+  for (const [key, { id, layer }] of shared) {
+    const block = key.slice(key.indexOf("\n") + 1);
+    const rest = ordered[layer].filter((other) => other !== id);
+    const own = rest.filter((other) => twins.get(other)?.block === block);
+    if (own.length === 0) continue;
+    rest.splice(rest.indexOf(own[Math.floor(own.length / 2)]), 0, id);
+    ordered[layer] = rest;
+  }
   const rows = assignRows(ordered, up, down);
 
   // Steps nobody (not even a virtual task) takes are dropped.
