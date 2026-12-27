@@ -16,8 +16,9 @@
  *    seeded by the board's current rows, the order with the fewest crossings kept.
  * 5. Rows: every link as straight as it can be (long links weigh double), the order
  *    holding; rows are spent freely — space is cheaper than a bend. Then every
- *    task goes to the middle of the tasks waiting for it, or of those it waits for, what
- *    is in the way pushed on (`balance`): the grid's steps are finer than a card.
+ *    task goes to the middle of the tasks waiting for it, or of those it waits for — the
+ *    ones in the nearest column (`centredOn`) —, what is in the way pushed on (`balance`):
+ *    the grid's steps are finer than a card.
  *
  * Connected groups of tasks are stacked top to bottom, the largest first, an empty row
  * apart. Tasks linked to nothing are stacked vertically — the horizontal is time —
@@ -54,8 +55,8 @@ const ROW_PASSES = 40;
 const BALANCE_PASSES = 30;
 /**
  * What the balancing step weighs against a step of a plain link's vertical run: half a step
- * off the middle of the outer tasks a task is linked to on one side — enough to outweigh
- * one of them being at the end of a long link — and a bend in a link that could run
+ * off the middle of the nearest tasks a task is linked to on one side — enough to outweigh
+ * the pull of a long link — and a bend in a link that could run
  * straight.
  */
 const OFF_MIDDLE = 2;
@@ -275,6 +276,7 @@ function spreadGroups(
 ): Map<string, { slot: number; row: number }> {
   let rows = new Map([...cells].map(([path, cell]) => [path, cell.row]));
   const segments = linksAmong(cells, edges);
+  const reach = reachAmong(cells);
   const blocks = [...groupBlocks(cells, groupOf)].sort(([, a], [, b]) => a.top - b.top);
   for (const [group, block] of blocks) {
     const bySlot = new Map<number, string[]>();
@@ -293,6 +295,7 @@ function spreadGroups(
         room: () => [0, Infinity],
         together: (path) => [path],
         groupOf,
+        reach,
         allowed: () => {
           if (!layers.every((layer) => isGroupColumn(layer.map(rowOf)))) return false;
           // Over the rectangle it had: growing is meant, not sliding over what stands beside.
@@ -308,11 +311,11 @@ function spreadGroups(
     };
     const least = Math.max(0, block.height - tight);
     let best = spread(least);
-    let score = flaws(best, segments, groupOf);
+    let score = flaws(best, segments, groupOf, reach);
     const ungrown = score.offMiddle;
     for (let growth = least + 1; growth <= GROUP_SLACK; growth++) {
       const next = spread(growth);
-      const { offMiddle, bends } = flaws(next, segments, groupOf);
+      const { offMiddle, bends } = flaws(next, segments, groupOf, reach);
       if (offMiddle >= ungrown) continue;
       const better =
         offMiddle < score.offMiddle || (offMiddle === score.offMiddle && bends < score.bends);
@@ -323,24 +326,55 @@ function spreadGroups(
   return new Map([...cells].map(([path, cell]) => [path, { ...cell, row: rows.get(path) ?? 0 }]));
 }
 
+/** How many columns the link between two tasks spans. */
+type Reach = (a: string, b: string) => number;
+
 /**
- * Which of the tasks `others`, linked to `id` on one side, it stands at the middle of: a
- * task of a visual group — of those in its group, when there are any, so a link leading out
- * does not pull it off them; else of them all.
+ * Which of the tasks `others`, linked to `id` on one side, it stands at the middle of: those
+ * in the nearest column — the eye takes a card for centred by the cards beside it, a link
+ * leading farther only goes off somewhere. A task of a visual group — of those in its group,
+ * when there are any, so a link leading out does not pull it off them.
  */
 function centredOn(
   id: string,
   others: readonly string[],
   groupOf: (path: string) => string | undefined,
+  reach: Reach,
 ): readonly string[] {
   const group = groupOf(id);
-  if (group === undefined) return others;
-  const own = others.filter((other) => groupOf(other) === group);
-  return own.length > 0 ? own : others;
+  const own = group === undefined ? [] : others.filter((other) => groupOf(other) === group);
+  const among = own.length > 0 ? own : others;
+  const nearest = Math.min(...among.map((other) => reach(id, other)));
+  return among.filter((other) => reach(id, other) === nearest);
+}
+
+/** The {@link Reach} between the tasks of `cells`. */
+function reachAmong(cells: ReadonlyMap<string, { slot: number }>): Reach {
+  const slotOf = (path: string): number => cells.get(path)?.slot ?? 0;
+  return (a, b) => Math.abs(slotOf(a) - slotOf(b));
 }
 
 /**
- * How many times a task stands off the middle of the outer tasks it is linked to on one
+ * The {@link Reach} of the segments of a connected group: of the whole link a segment is a
+ * part of — the shortest one where several share it —, so a virtual task beside a card
+ * counts as far as the task the link leads to.
+ */
+function reachOfSegments(
+  segments: readonly Segment[],
+  up: ReadonlyMap<string, Segment[]>,
+  down: ReadonlyMap<string, Segment[]>,
+): Reach {
+  const left = (id: string): number =>
+    isVirtual(id) ? 1 + Math.min(...(up.get(id) ?? []).map(({ from }) => left(from))) : 0;
+  const right = (id: string): number =>
+    isVirtual(id) ? 1 + Math.min(...(down.get(id) ?? []).map(({ to }) => right(to))) : 0;
+  const spans = new Map<string, number>();
+  for (const { from, to } of segments) spans.set(`${from}\n${to}`, left(from) + 1 + right(to));
+  return (a, b) => spans.get(`${a}\n${b}`) ?? spans.get(`${b}\n${a}`) ?? 1;
+}
+
+/**
+ * How many times a task stands off the middle of the nearest tasks it is linked to on one
  * side ({@link centredOn}), and how many links that are the only ones at both their ends
  * are bent.
  */
@@ -348,6 +382,7 @@ function flaws(
   rows: ReadonlyMap<string, number>,
   segments: readonly Segment[],
   groupOf: (path: string) => string | undefined,
+  reach: Reach,
 ): { offMiddle: number; bends: number } {
   const after = new Map<string, string[]>();
   const before = new Map<string, string[]>();
@@ -359,7 +394,7 @@ function flaws(
   for (const side of [after, before]) {
     for (const [id, others] of side) {
       if (others.length < 2) continue;
-      const ends = centredOn(id, others, groupOf).map((other) => rows.get(other) ?? 0);
+      const ends = centredOn(id, others, groupOf, reach).map((other) => rows.get(other) ?? 0);
       if (2 * (rows.get(id) ?? 0) !== Math.min(...ends) + Math.max(...ends)) offMiddle++;
     }
   }
@@ -429,6 +464,7 @@ function balanceGathered(
     room: (path) => room.get(path) ?? [0, Infinity],
     together: (path) => runOf.get(path) ?? [path],
     groupOf,
+    reach: reachAmong(cells),
   });
   return new Map([...cells].map(([path, cell]) => [path, { ...cell, row: rowOf(path) }]));
 }
@@ -717,7 +753,11 @@ function layoutGroup(
     end = Math.max(end, own[1]);
     rows.set(id, row - shift);
   }
-  balance(rows, ordered, segments);
+  balance(rows, ordered, segments, {
+    room: () => [-Infinity, Infinity],
+    together: (id) => [id],
+    reach: reachOfSegments(segments, up, down),
+  });
   const top = Math.min(...all.map(({ id }) => extent(id, rows.get(id) ?? 0)[0]));
   return new Map(
     all.map((node) => [node.id, { slot: node.layer, row: (rows.get(node.id) ?? 0) - top }]),
@@ -951,6 +991,8 @@ interface Holds {
   together: (id: string) => readonly string[];
   /** A task's visual group: whose tasks it is put at the middle of ({@link centredOn}). */
   groupOf?: (id: string) => string | undefined;
+  /** How far the tasks linked to each other stand. */
+  reach: Reach;
   /** Whether the rows, as they are now, may stand so. */
   allowed?: () => boolean;
 }
@@ -958,7 +1000,7 @@ interface Holds {
 /**
  * Moves the tasks (`rows`, changed in place) to the middle of their links: a task several
  * others wait for — or that waits for several — stands halfway between the outer two of
- * them, even when the links get longer for it; a link that is the only one at both its
+ * those in the nearest column, even when the links get longer for it; a link that is the only one at both its
  * ends stays straight. The straightening leaves such a task anywhere
  * between them. A task moves alone or with those it is linked to straight, so a chain
  * leading to it comes along, and what stands in the way is pushed on when that is worth
@@ -969,10 +1011,7 @@ function balance(
   rows: Map<string, number>,
   layers: readonly (readonly string[])[],
   segments: readonly Segment[],
-  { room, together, groupOf = () => undefined, allowed = () => true }: Holds = {
-    room: () => [-Infinity, Infinity],
-    together: (id) => [id],
-  },
+  { room, together, groupOf = () => undefined, reach, allowed = () => true }: Holds,
 ): void {
   const rowOf = (id: string): number => rows.get(id) ?? 0;
   const after = new Map<string, Segment[]>();
@@ -1019,7 +1058,7 @@ function balance(
       for (const side of [after.get(id) ?? [], before.get(id) ?? []]) {
         if (side.length < 2) continue;
         const others = side.map((link) => across(id, link));
-        const ends = centredOn(id, others, groupOf).map(rowOf);
+        const ends = centredOn(id, others, groupOf, reach).map(rowOf);
         const off = Math.abs(2 * rowOf(id) - Math.min(...ends) - Math.max(...ends));
         cost += firmness * OFF_MIDDLE * off;
       }
