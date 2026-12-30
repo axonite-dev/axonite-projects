@@ -5,9 +5,10 @@
   "main": "main.js",
   "scripts": {
     "dev": "node esbuild.config.mjs",
-    "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production && node scripts/check-load.mjs && node scripts/check-routes.mjs",
+    "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production && node scripts/check-load.mjs && node scripts/check-routes.mjs && node scripts/check-layout.mjs",
     "check:load": "node scripts/check-load.mjs",
     "check:routes": "node scripts/check-routes.mjs",
+    "check:layout": "node scripts/check-layout.mjs",
     "typecheck": "tsc -noEmit -skipLibCheck",
     "lint": "eslint \"src/**/*.ts\"",
     "lint:fix": "eslint \"src/**/*.ts\" --fix",

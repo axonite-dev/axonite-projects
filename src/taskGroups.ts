@@ -195,6 +195,22 @@ export function clearGroupClouds(svg: SVGSVGElement, labels?: SVGSVGElement): vo
   }
 }
 
+/** The clouds' rectangles: the cells' boxes grown by the padding. */
+export function cloudFrames(
+  clouds: readonly GroupCloud[],
+  { box, padX, padTop, padBottom }: Omit<CloudGeometry, "radius" | "labelSize">,
+): CloudBox[] {
+  return clouds.map(({ from, to }) => {
+    const [first, last] = [box(from), box(to)];
+    return {
+      left: first.left - padX,
+      top: first.top - padTop,
+      right: last.right + padX,
+      bottom: last.bottom + padBottom,
+    };
+  });
+}
+
 /**
  * Draws `clouds` into `svg` (a layer under the cards): per group, its rectangle grown by
  * the padding, with rounded corners, filled faintly in the group's colour (`colors`, see
@@ -216,22 +232,19 @@ export function drawGroupClouds(
   layer.classList.add("axonite-projects-group-layer");
   svg.prepend(layer);
 
-  for (const cloud of clouds) {
-    const from = geometry.box(cloud.from);
-    const to = geometry.box(cloud.to);
+  const frames = cloudFrames(clouds, geometry);
+  clouds.forEach((cloud, i) => {
+    const { left, top, right, bottom } = frames[i];
     const rect = document.createElementNS(SVG_NS, "rect");
     rect.classList.add("axonite-projects-group-cloud");
-    rect.setAttribute("x", String(from.left - geometry.padX));
-    rect.setAttribute("y", String(from.top - geometry.padTop));
-    rect.setAttribute("width", String(to.right - from.left + 2 * geometry.padX));
-    rect.setAttribute(
-      "height",
-      String(to.bottom - from.top + geometry.padTop + geometry.padBottom),
-    );
+    rect.setAttribute("x", String(left));
+    rect.setAttribute("y", String(top));
+    rect.setAttribute("width", String(right - left));
+    rect.setAttribute("height", String(bottom - top));
     rect.setAttribute("rx", String(geometry.radius));
     rect.style.setProperty("--axonite-group-color", colorOf(cloud.group));
     layer.appendChild(rect);
-  }
+  });
   const size = geometry.labelSize;
   if (size <= 0) return;
   let names = layer;

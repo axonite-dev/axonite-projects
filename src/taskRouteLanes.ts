@@ -6,7 +6,7 @@
  * lines run into one.
  */
 
-import { Arrow, Corridor, groupBy, Linked, roomIn, Side } from "@/taskRouteGrid";
+import { Arrow, Border, Corridor, Corridors, groupBy, Linked, roomIn, Side } from "@/taskRouteGrid";
 
 /** A stretch of a line along a corridor, and the sides the lines at its ends lie on. */
 export interface Stretch {
@@ -298,10 +298,16 @@ const SLACK_MAX = 3;
  * Numbers the lanes of ordered strands from 0, as few as it can: a strand goes past those
  * it is cheaper to stand after, and off the lanes of those it may not share one with. When
  * the corridor has no `room` for so many, an order worth a crossing or two is given up.
+ * `separate` — whether two strands may not share a lane.
  * Returns how many lanes there are.
  */
-function pack(strands: readonly Strand[], weigh: Weigh, room: number): number {
-  const apart = strands.map((a) => strands.map((b) => a !== b && interact(a, b)));
+function pack(
+  strands: readonly Strand[],
+  weigh: Weigh,
+  room: number,
+  separate: (a: Strand, b: Strand) => boolean = interact,
+): number {
+  const apart = strands.map((a) => strands.map((b) => a !== b && separate(a, b)));
   /** What it saves that a strand stands before a later one. */
   const gain = strands.map((a, i) =>
     strands.map((b, j) => (i < j && apart[i][j] ? weigh(b, a) - weigh(a, b) : 0)),
@@ -340,6 +346,83 @@ function laneStep({ half, most }: Corridor, count: number): number {
   return Math.min(LANE_STEP, Math.max(near, (2 * half) / (count - 1)));
 }
 
+/** A line keeps this off a border it runs beside, px, while the corridor has room for it. */
+const BORDER_CLEAR = 8;
+/** Where it has not, it is content with a part of that; and with lanes nearer each other. */
+const CLEARS = [1, 0.6, 0.4];
+const STEPS = [1, 0.85, 0.75, 0.6];
+const STEP_MIN = 3;
+/** The places tried for the first lane stand this far apart, px. */
+const PLACE_STEP = 0.5;
+
+/** Whether a strand runs beside a border for some of its way. */
+const passes = (strand: Strand, { lo, hi }: Border): boolean =>
+  Math.min(strand.hi, hi) - Math.max(strand.lo, lo) > 1;
+
+/**
+ * Sets the places of the lanes, `step` apart round the corridor's middle — or, where a lane
+ * would run along a border, the nearest places off it. `axis` — the lane that is on the
+ * middle and stays there.
+ */
+function placeLanes(
+  { center, most }: Corridor,
+  lanes: readonly (readonly Strand[])[],
+  step: number,
+  borders: readonly Border[],
+  axis?: number,
+): void {
+  const wanted = lanes.map((_, i) => center + (i - (axis ?? (lanes.length - 1) / 2)) * step);
+  /** The borders the lines of each lane pass by. */
+  const beside = lanes.map((strands, i) =>
+    borders
+      .filter((border) => strands.some((strand) => passes(strand, border)))
+      .flatMap(({ at }) => (i === axis ? [] : [at])),
+  );
+  const full = Math.min(BORDER_CLEAR, most * 0.75);
+  /** The place nearest to `at` in a direction that is `clear` of the lane's borders. */
+  const past = (lane: number, at: number, ahead: Side, clear: number): number => {
+    for (;;) {
+      const border = beside[lane].find((each) => Math.abs(each - at) < clear - 0.01);
+      if (border === undefined) return at;
+      at = border + ahead * clear;
+    }
+  };
+  const lay = (first: number, apart: number, clear: number): number[] => {
+    const places: number[] = [];
+    const from = axis ?? 0;
+    places[from] = past(from, first, 1, clear);
+    for (let i = from + 1; i < lanes.length; i++) {
+      places[i] = past(i, places[i - 1] + apart, 1, clear);
+    }
+    for (let i = from - 1; i >= 0; i--) places[i] = past(i, places[i + 1] - apart, -1, clear);
+    return places;
+  };
+  let best = wanted;
+  if (wanted.some((at, i) => past(i, at, 1, full) !== at)) {
+    const firsts = axis === undefined ? [] : [center];
+    for (let at = center - most; axis === undefined && at <= center + most; at += PLACE_STEP) {
+      firsts.push(at);
+    }
+    let least = Infinity;
+    for (const clear of CLEARS.map((part) => part * full)) {
+      for (const apart of STEPS.map((part) => part * step)) {
+        if (apart < Math.min(step, STEP_MIN)) continue;
+        for (const first of firsts) {
+          const places = lay(first, apart, clear);
+          if (places[0] < center - most - 0.01) continue;
+          if (places[places.length - 1] > center + most + 0.01) continue;
+          const given = full - clear + step - apart;
+          const cost = places.reduce((sum, at, i) => sum + Math.abs(at - wanted[i]) + given, 0);
+          if (cost >= least - 1e-6) continue;
+          least = cost;
+          best = places;
+        }
+      }
+    }
+  }
+  lanes.forEach((strands, i) => strands.forEach((strand) => (strand.at = best[i])));
+}
+
 // ---------- The lines across ----------
 
 /**
@@ -350,21 +433,26 @@ export function arrangeAcross(
   corridor: Corridor,
   lines: readonly Run[][],
   middle: readonly Stretch[],
+  borders: readonly Border[],
 ): void {
-  const { center, most } = corridor;
+  const { center } = corridor;
   const room = roomIn(corridor, 4);
   const strands = lines.flatMap(strandsOf);
   const axis = middle.length > 0 ? strandOf(middle) : null;
+  // The middle's lane stays where it is, so a line that must give way to a border there
+  // takes another one.
+  const givesWay = (strand: Strand): boolean =>
+    borders.some((border) => Math.abs(border.at - center) < BORDER_CLEAR && passes(strand, border));
+  const separate = (a: Strand, b: Strand): boolean =>
+    interact(a, b) || (a === axis && givesWay(b)) || (b === axis && givesWay(a));
   for (const group of components(axis ? [...strands, axis] : strands)) {
-    const count = pack(bestOrder(group, crossings).strands, crossings, room);
+    const count = pack(bestOrder(group, crossings).strands, crossings, room, separate);
+    const lanes: Strand[][] = Array.from({ length: count }, () => []);
+    for (const strand of group) lanes[strand.lane].push(strand);
     if (axis && group.includes(axis)) {
       const reach = Math.max(1, axis.lane, count - 1 - axis.lane);
-      const step = Math.min(10, most / reach);
-      for (const strand of group) strand.at = center + (strand.lane - axis.lane) * step;
-    } else {
-      const step = laneStep(corridor, count);
-      for (const strand of group) strand.at = center + (strand.lane - (count - 1) / 2) * step;
-    }
+      placeLanes(corridor, lanes, Math.min(10, corridor.most / reach), borders, axis.lane);
+    } else placeLanes(corridor, lanes, laneStep(corridor, count), borders);
   }
   settle(strands);
 }
@@ -388,32 +476,35 @@ const JOG_CLEAR = 5;
  * height another turns left at must stand right of it — else their ends lie on one line and
  * read as a link between the cards at its two sides. Where the ends ask for opposite
  * orders, a strand makes a jog: it changes its lane at a free height between them.
- * `passing` — the heights other lines go over the gap at.
+ * `passing` — the heights other lines go over the gap at. A jog keeps off the borders across
+ * as it does off them.
  */
 export function arrangeDown(
   corridor: Corridor,
   lines: readonly Run[][],
   passing: readonly number[],
+  borders: Corridors["borders"],
 ): void {
   const { center } = corridor;
+  const over = borders.across.filter(({ lo, hi }) => lo < center && center < hi);
+  const taken = [...passing, ...over.map(({ at }) => at)];
   const room = roomIn(corridor, 5);
   const arranged: { strands: Strand[]; count: number }[] = [];
   const knots = components(lines.flatMap(strandsOf));
   for (let knot = knots.pop(); knot; knot = knots.pop()) {
-    const { strands } = untangle(knot, passing);
+    const { strands } = untangle(knot, taken);
     const looser = loosen(knot, strands);
     if (looser) knots.push(...components(looser));
     else arranged.push({ strands, count: pack(strands, tangles, room) });
   }
-  const lanes = Math.max(...arranged.map(({ count }) => count));
-  const step = laneStep(corridor, lanes);
+  const most = Math.max(...arranged.map(({ count }) => count));
+  const lanes: Strand[][] = Array.from({ length: most }, () => []);
   for (const { strands, count } of arranged) {
-    const shift = Math.floor((lanes - count) / 2);
-    for (const strand of strands) {
-      strand.at = center + (strand.lane + shift - (lanes - 1) / 2) * step;
-    }
+    const shift = Math.floor((most - count) / 2);
+    for (const strand of strands) lanes[strand.lane + shift].push(strand);
     settle(strands);
   }
+  placeLanes(corridor, lanes, laneStep(corridor, most), borders.down);
 }
 
 const tangles: Weigh = (a, b) => {

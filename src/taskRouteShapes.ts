@@ -189,7 +189,7 @@ function jointsOf(arrows: readonly Arrow[]): (arrow: Arrow) => Joints {
 
 /** The shapes an arrow could take, by their own cost. */
 function draftsOf(corridors: Corridors, arrow: Arrow, joints: Joints): Draft[] {
-  const { columns, across, firstRow, free, room } = corridors;
+  const { columns, across, firstRow, free, level, room } = corridors;
   const { x1, y1, x2, y2 } = arrow;
   const { slot: fromSlot, row: fromRow } = arrow.fromCell;
   const { slot: toSlot, row: toRow } = arrow.toCell;
@@ -212,13 +212,13 @@ function draftsOf(corridors: Corridors, arrow: Arrow, joints: Joints): Draft[] {
     last,
   });
   const forward = toSlot > fromSlot;
-  if (forward && fromRow === toRow && free(fromRow, out, into - 1)) {
+  if (forward && fromRow === toRow && level(fromRow, out, into - 1)) {
     add({ kind: "straight", at: 0 }, [middle(fromRow, y1, x1, x2, out, into)], [], 0);
     return drafts;
   }
   if (forward && fromRow !== toRow) {
-    for (let gap = out; gap <= into && free(fromRow, out, gap - 1); gap++) {
-      if (!free(toRow, gap, into - 1)) continue;
+    for (let gap = out; gap <= into && level(fromRow, out, gap - 1); gap++) {
+      if (!level(toRow, gap, into - 1)) continue;
       const x = columns[gap].center;
       const ways = [];
       if (gap > out) ways.push(middle(fromRow, y1, x1, x, out, gap - 1));
@@ -258,8 +258,8 @@ function draftsOf(corridors: Corridors, arrow: Arrow, joints: Joints): Draft[] {
   if (out !== into) around(out, into);
   if (forward) {
     const inside = (gap: number): boolean => out < gap && gap < into;
-    const leaves = joints.out.filter((gap) => inside(gap) && free(fromRow, out, gap - 1));
-    const comes = joints.into.filter((gap) => inside(gap) && free(toRow, gap, into - 1));
+    const leaves = joints.out.filter((gap) => inside(gap) && level(fromRow, out, gap - 1));
+    const comes = joints.into.filter((gap) => inside(gap) && level(toRow, gap, into - 1));
     for (const leave of [out, ...leaves]) {
       for (const come of [into, ...comes]) {
         if (leave < come && (leave !== out || come !== into)) around(leave, come);

@@ -11,6 +11,8 @@ import {
   wholeRowPositions,
 } from "@/tasks";
 import {
+  type CloudGeometry,
+  cloudFrames,
   cloudPads,
   drawGroupClouds,
   GROUPED_CLOUD_PAD,
@@ -182,6 +184,18 @@ export function drawTaskGraph(
 
   // The groups' clouds under the arrows and the cards, their names over the arrows.
   const clouds = groupClouds(tasks, placement);
+  const gapX = x(1) - x(0) - cardWidth;
+  const cloudGeometry: CloudGeometry = {
+    box: (cell) => ({
+      left: x(cell.slot),
+      top: y(cell.row),
+      right: x(cell.slot) + cardWidth,
+      bottom: y(cell.row) + cardHeight,
+    }),
+    padX: Math.min(GROUPED_CLOUD_PAD, gapX / 2 - 2),
+    ...cloudPads(rowGap),
+    radius: 10,
+  };
   let names: SVGSVGElement | undefined;
   if (clouds.length > 0) {
     const layer = document.createElementNS(svgNs, "svg");
@@ -192,24 +206,7 @@ export function drawTaskGraph(
       el.setAttribute("height", String(height));
     }
     board.appendChild(layer);
-    const gapX = x(1) - x(0) - cardWidth;
-    drawGroupClouds(
-      layer,
-      clouds,
-      {
-        box: (cell) => ({
-          left: x(cell.slot),
-          top: y(cell.row),
-          right: x(cell.slot) + cardWidth,
-          bottom: y(cell.row) + cardHeight,
-        }),
-        padX: Math.min(GROUPED_CLOUD_PAD, gapX / 2 - 2),
-        ...cloudPads(rowGap),
-        radius: 10,
-      },
-      options.groupColors ?? groupColors(tasks),
-      names,
-    );
+    drawGroupClouds(layer, clouds, cloudGeometry, options.groupColors ?? groupColors(tasks), names);
   }
   board.appendChild(svg);
   if (names) board.appendChild(names);
@@ -224,6 +221,7 @@ export function drawTaskGraph(
       end: y(row) + cardHeight,
     })),
     occupied: new Set(placement.cells.keys()),
+    frames: cloudFrames(clouds, cloudGeometry),
   };
   const edges: RouteEdge[] = placement.links.map((link) => {
     const fromCell = {

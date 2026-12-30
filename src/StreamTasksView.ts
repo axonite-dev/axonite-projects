@@ -52,8 +52,11 @@ import {
 } from "@/foreignTasks";
 import {
   clearGroupClouds,
+  type CloudGeometry,
+  cloudFrames,
   cloudPads,
   drawGroupClouds,
+  type GroupCloud,
   groupClouds,
   groupColors,
   groupNames,
@@ -2178,13 +2181,45 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
 
   /**
    * The grid as the router sees it: its columns and steps, and those the cards — a moved
-   * one's placeholder, the draft's card — stand in; `port` — the row a card's arrows begin and end in.
+   * one's placeholder, the draft's card — stand in, with the groups' clouds; `port` — the row a card's arrows begin and end in.
    */
   private routeGrid(): { grid: RouteGrid; port: (row: number) => number } {
     const { columns, rows } = this.gridSpans();
     const cards = [...this.standing.values()];
     if (this.edit?.kind === "draft") cards.push(this.edit);
-    return stepGrid(columns, rows, cards, CARD_STEPS);
+    const { grid, port } = stepGrid(columns, rows, cards, CARD_STEPS);
+    const { clouds, geometry } = this.groupLayout();
+    return { grid: { ...grid, frames: cloudFrames(clouds, geometry) }, port };
+  }
+
+  /** The groups' clouds where the cards stand now, and their geometry on the board. */
+  private groupLayout(): { clouds: GroupCloud[]; geometry: CloudGeometry } {
+    const grouped = this.visible.filter((task) => task.group !== undefined);
+    const slotOf = new Map<string, number>();
+    const rowOf = new Map<string, number>();
+    for (const [path, { slot, row }] of this.standing) {
+      slotOf.set(path, slot);
+      rowOf.set(path, row);
+    }
+    const { columns, rows } = this.gridSpans();
+    // Two cards one under another stand a step apart.
+    const pads = cloudPads(rows[0] ? rows[0].end - rows[0].start : 0);
+    return {
+      clouds: groupClouds(grouped, { slotOf, rowOf }),
+      geometry: {
+        box: (cell) => {
+          const column = columns[cell.slot];
+          const first = rows[cell.row];
+          const last = rows[cell.row + CARD_STEPS - 1];
+          return column && first && last
+            ? { left: column.start, top: first.start, right: column.end, bottom: last.end }
+            : { left: 0, top: 0, right: 0, bottom: 0 };
+        },
+        padX: pads.padTop,
+        ...pads,
+        radius: CLOUD_RADIUS,
+      },
+    };
   }
 
   /**
@@ -2240,39 +2275,12 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
       layer?.setAttribute("width", String(board.offsetWidth));
       layer?.setAttribute("height", String(board.offsetHeight));
     }
-    const grouped = this.visible.filter((task) => task.group !== undefined);
-    if (grouped.length === 0) {
+    if (!this.visible.some((task) => task.group !== undefined)) {
       clearGroupClouds(svg, labels);
       return;
     }
-    const slotOf = new Map<string, number>();
-    const rowOf = new Map<string, number>();
-    for (const [path, { slot, row }] of this.standing) {
-      slotOf.set(path, slot);
-      rowOf.set(path, row);
-    }
-    const { columns, rows } = this.gridSpans();
-    // Two cards one under another stand a step apart.
-    const pads = cloudPads(rows[0] ? rows[0].end - rows[0].start : 0);
-    drawGroupClouds(
-      svg,
-      groupClouds(grouped, { slotOf, rowOf }),
-      {
-        box: (cell) => {
-          const column = columns[cell.slot];
-          const first = rows[cell.row];
-          const last = rows[cell.row + CARD_STEPS - 1];
-          return column && first && last
-            ? { left: column.start, top: first.start, right: column.end, bottom: last.end }
-            : { left: 0, top: 0, right: 0, bottom: 0 };
-        },
-        padX: pads.padTop,
-        ...pads,
-        radius: CLOUD_RADIUS,
-      },
-      groupColors(this.siblings),
-      labels,
-    );
+    const { clouds, geometry } = this.groupLayout();
+    drawGroupClouds(svg, clouds, geometry, groupColors(this.siblings), labels);
   }
 
   private createArrow(): SVGPathElement {
@@ -2289,7 +2297,7 @@ export class StreamTasksView extends ItemView implements StreamsRefreshTarget {
     grid: RouteGrid,
     edges: readonly RouteEdge[],
   ): { routes: LinkRoutes; hops: Map<string, RouteHops> } {
-    const key = JSON.stringify([grid.columns, grid.rows, [...grid.occupied], edges]);
+    const key = JSON.stringify([grid.columns, grid.rows, [...grid.occupied], grid.frames, edges]);
     if (this.routed?.key !== key) {
       const routes = routeLinks(grid, edges);
       // Clear of the corners, so a hop never runs into a bend.

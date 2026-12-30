@@ -22,6 +22,16 @@ export interface RouteGrid {
    * {@link stepGrid}): the arrows run along the steps alone, there being no gaps between.
    */
   steps?: boolean;
+  /** The frames drawn behind the cards — the groups' clouds: no line runs along their borders. */
+  frames?: readonly RouteFrame[];
+}
+
+/** A rectangle drawn on the board, in its units. */
+export interface RouteFrame {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
 }
 
 /**
@@ -82,6 +92,13 @@ export type Linked = (from: number, to: number) => boolean;
 /** A side of a line: left of it or right — above or below, when it runs across. */
 export type Side = -1 | 1;
 
+/** A side of a frame: its place across the lines beside it, and its stretch along them. */
+export interface Border {
+  at: number;
+  lo: number;
+  hi: number;
+}
+
 /** Room for lines side by side: between two columns or rows, or along an empty row. */
 export interface Corridor {
   /** The middle of the room. */
@@ -108,6 +125,13 @@ export interface Corridors {
   /** Whether the cells of a row from one column to another hold no card. */
   free: (row: number, fromSlot: number, toSlot: number) => boolean;
   /**
+   * Whether an arrow may go through them at its card's height too: that line has no room
+   * to give way, so no border of a frame may lie by it.
+   */
+  level: (row: number, fromSlot: number, toSlot: number) => boolean;
+  /** The frames' borders: those across — their tops and bottoms — and those down. */
+  borders: { across: Border[]; down: Border[] };
+  /**
    * How a line stands along a corridor across from one column to another: `top` — above the
    * first row, where the sprints' heads may stand; `tight` — right between two cards;
    * `open` — with an empty row's room.
@@ -119,8 +143,10 @@ export interface Corridors {
 const SIDE_MARGIN = 24;
 /** Room above the first row and below the last. */
 const END_MARGIN = 12;
+/** A line at a card's height this near a border runs along it, px. */
+const BORDER_NEAR = 4;
 
-export function corridorsOf({ columns, rows, occupied, steps }: RouteGrid): Corridors {
+export function corridorsOf({ columns, rows, occupied, steps, frames = [] }: RouteGrid): Corridors {
   const corridor = (lo: number, hi: number, more: number): Corridor => {
     const half = Math.max(0, (hi - lo) / 2);
     return { center: (lo + hi) / 2, half, most: half + Math.max(0, more) };
@@ -150,6 +176,22 @@ export function corridorsOf({ columns, rows, occupied, steps }: RouteGrid): Corr
     }
     return true;
   };
+  const borders: Corridors["borders"] = { across: [], down: [] };
+  for (const { left, top, right, bottom } of frames) {
+    for (const at of [top, bottom]) borders.across.push({ at, lo: left, hi: right });
+    for (const at of [left, right]) borders.down.push({ at, lo: top, hi: bottom });
+  }
+  const level: Corridors["level"] = (row, fromSlot, toSlot) => {
+    if (fromSlot > toSlot) return true;
+    const { center } = across[firstRow + row];
+    const [lo, hi] = [columns[fromSlot].start, columns[toSlot].end];
+    return (
+      free(row, fromSlot, toSlot) &&
+      !borders.across.some(
+        (border) => Math.abs(border.at - center) < BORDER_NEAR && border.lo < hi && lo < border.hi,
+      )
+    );
+  };
   const room: Corridors["room"] = (track, fromSlot, toSlot) => {
     if (track === 0) return "top";
     if (!steps) return track < firstRow ? "tight" : "open";
@@ -157,7 +199,7 @@ export function corridorsOf({ columns, rows, occupied, steps }: RouteGrid): Corr
       ? "open"
       : "tight";
   };
-  return { columns: gaps, across, firstRow, free, room };
+  return { columns: gaps, across, firstRow, free, level, borders, room };
 }
 
 export function groupBy<T, K>(items: readonly T[], key: (item: T) => K): T[][] {

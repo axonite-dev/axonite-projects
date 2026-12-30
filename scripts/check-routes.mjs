@@ -23,16 +23,19 @@ const { routeLinks, stepGrid } = await import(`data:text/javascript;base64,${cod
  * A card and the gaps beside and below it on each screen, px; `steps` — how many steps of
  * the grid a card takes, the gap below it being one more: such cards stand between the
  * others' rows too; `apart` — how much more is left above every third row, as round the
- * visual groups.
+ * visual groups; `cloud` — how far a group's cloud reaches past its cards.
  */
 const SIZES = {
-  "tasks screen": { card: [240, 105], gap: [72, 35], steps: 3 },
+  "tasks screen": { card: [240, 105], gap: [72, 35], steps: 3, cloud: 16.5 },
   "sprint plan": { card: [190, 76], gap: [28, 8] },
-  "sprint plan with groups": { card: [190, 76], gap: [44, 30], apart: 14 },
-  "eagle eye": { card: [36, 36], gap: [56, 12], steps: 3 },
+  "sprint plan with groups": { card: [190, 76], gap: [44, 30], apart: 14, cloud: 14 },
+  "eagle eye": { card: [36, 36], gap: [56, 12], steps: 3, cloud: 5 },
 };
 
-/** `across` and `down` — how many lines the arrows make between the rows and the columns. */
+/**
+ * `across` and `down` — how many lines the arrows make between the rows and the columns;
+ * `groups` — the cards of each visual group.
+ */
 const PICTURES = [
   {
     name: "arrows into one card run between the rows as one line",
@@ -86,10 +89,28 @@ const PICTURES = [
     links: "x>a x>b x>c x>d x>e x>f",
     down: 2,
   },
+  {
+    name: "a line over a group keeps off its border",
+    cards: ["b c d x", "a g h i"],
+    links: "a>x",
+    groups: ["g h i"],
+  },
+  {
+    name: "a line between two groups keeps off the borders of both",
+    cards: ["g h i .", "a . . x", "k l m ."],
+    links: "a>x g>x k>x a>i a>m",
+    groups: ["g h i", "k l m"],
+  },
+  {
+    name: "lines down beside groups keep off their borders",
+    cards: ["a x", "b y", "c z", "d w", "e v"],
+    links: "a>w b>v c>x d>y e>z",
+    groups: ["a b c d e", "x y z w v"],
+  },
 ];
 
 /** The router's input for cards (id → its cell) and links between them. */
-function boardOf({ card, gap, steps, apart = 0 }, cards, links) {
+function boardOf({ card, gap, steps, apart = 0, cloud }, cards, links, groups = []) {
   const cells = [...cards.values()];
   const spans = (axis, count) =>
     Array.from({ length: count }, (_, i) => {
@@ -135,6 +156,21 @@ function boardOf({ card, gap, steps, apart = 0 }, cards, links) {
       y2: middle(grid.rows[toCell.row]),
     };
   });
+  if (cloud) {
+    grid.frames = groups.map((ids) => {
+      const boxes = ids.map((id) => {
+        const { slot, row } = cards.get(id);
+        const top = steps ? 24 + Math.round(row * (steps + 1)) * gap[1] : grid.rows[row].start;
+        return { ...columns[slot], top, bottom: top + card[1] };
+      });
+      return {
+        left: Math.min(...boxes.map(({ start }) => start)) - cloud,
+        top: Math.min(...boxes.map(({ top }) => top)) - cloud,
+        right: Math.max(...boxes.map(({ end }) => end)) + cloud,
+        bottom: Math.max(...boxes.map(({ bottom }) => bottom)) + cloud,
+      };
+    });
+  }
   return { grid, edges };
 }
 
@@ -166,6 +202,22 @@ function randomBoard(seed, steps) {
     if (from === to || links.has(`${to}>${from}`)) return;
     links.set(`${from}>${to}`, [from, to]);
   };
+  // On every other board some rectangles of cards are groups: nothing else stands in one,
+  // nor right by it.
+  const groups = [];
+  for (let left = seed % 2 === 0 ? 4 : 0; left > 0 && cards.size > 0; left--) {
+    const first = cards.get(pick([...cards.keys()]));
+    const [wide, high] = [Math.floor(random() * 3), Math.floor(random() * 3)];
+    const within = ({ slot, row }, more) =>
+      first.slot <= slot &&
+      slot <= first.slot + wide &&
+      first.row - more <= row &&
+      row <= first.row + high + more;
+    const inside = [...cards.keys()].filter((id) => within(cards.get(id), 0));
+    if (groups.some((ids) => ids.some((id) => within(cards.get(id), 1.5)))) continue;
+    for (const [id, cell] of cards) if (within(cell, 1.5) && !within(cell, 0)) cards.delete(id);
+    groups.push(inside);
+  }
   const ids = [...cards.keys()];
   const backwards = random() < 0.25 ? 0.1 : 0;
   for (let left = ids.length * (0.5 + random() * 1.3); left > 0; left--) {
@@ -181,7 +233,7 @@ function randomBoard(seed, steps) {
     const beside = ids.filter((id) => cards.get(id).slot === slot).slice(0, 3);
     for (const other of [from, ...beside]) for (const id of near.slice(0, 3)) add(other, id);
   }
-  return { cards, links: [...links.values()] };
+  return { cards, links: [...links.values()], groups };
 }
 
 /** The straight lines of the arrows, each with the one its arrow goes on by. */
@@ -248,6 +300,10 @@ function readingsOf(lines) {
   return readings;
 }
 
+/** Nearer than this a line runs along a group's border; a line shorter than that does not, px. */
+const OFF_BORDER = 1.5;
+const JOG = 20;
+
 /** What is wrong with a drawing. */
 function problemsOf({ grid, edges }) {
   const { points } = routeLinks(grid, edges);
@@ -271,6 +327,18 @@ function problemsOf({ grid, edges }) {
       }
     }
   }
+  for (const { left, top, right, bottom } of grid.frames ?? []) {
+    // A jog is too short to be taken for a border.
+    for (const { edge, across, at, lo, hi } of lines) {
+      const [from, to, sides] = across
+        ? [left, right, [top, bottom]]
+        : [top, bottom, [left, right]];
+      if (Math.min(hi, to) - Math.max(lo, from) < JOG) continue;
+      if (sides.some((side) => Math.abs(side - at) < OFF_BORDER)) {
+        problems.push(`${edge.id} runs along the border of a group`);
+      }
+    }
+  }
   const links = new Set(edges.map(({ id }) => id));
   for (const [from, reached] of readingsOf(lines)) {
     for (const to of reached) {
@@ -289,7 +357,7 @@ const report = (board, problems) => {
   if (problems.length > 0) failures.push(`${board}: ${problems.slice(0, 3).join("; ")}`);
 };
 
-for (const { name, cards: rows, links, ...expected } of PICTURES) {
+for (const { name, cards: rows, links, groups = [], ...expected } of PICTURES) {
   const pairs = links.split(" ").map((link) => link.split(">"));
   const cards = new Map();
   rows.forEach((ids, row) =>
@@ -298,7 +366,8 @@ for (const { name, cards: rows, links, ...expected } of PICTURES) {
     }),
   );
   for (const [size, sizes] of Object.entries(SIZES)) {
-    const board = boardOf(sizes, cards, pairs);
+    const parts = groups.map((ids) => ids.split(" "));
+    const board = boardOf(sizes, cards, pairs, parts);
     const problems = problemsOf(board);
     const lines = linesOf(board.edges, routeLinks(board.grid, board.edges).points);
     // At a card's height an arrow only leaves or enters it.
@@ -316,9 +385,9 @@ for (const { name, cards: rows, links, ...expected } of PICTURES) {
 const [boards = 60, firstSeed = 1] = process.argv.slice(2).map(Number);
 for (const [size, sizes] of Object.entries(SIZES)) {
   for (let seed = firstSeed; seed < firstSeed + boards; seed++) {
-    const { cards, links } = randomBoard(seed, sizes.steps);
+    const { cards, links, groups } = randomBoard(seed, sizes.steps);
     if (links.length > 0)
-      report(`${size}, board ${seed}`, problemsOf(boardOf(sizes, cards, links)));
+      report(`${size}, board ${seed}`, problemsOf(boardOf(sizes, cards, links, groups)));
   }
 }
 

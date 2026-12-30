@@ -15,7 +15,8 @@
  * 1. `chooseShapes` (`taskRouteShapes.ts`) — which way each arrow goes over the grid;
  * 2. `bundle` (`taskRouteLanes.ts`) — which arrows of a corridor lie on one line;
  * 3. `arrangeAcross`, `arrangeDown` (`taskRouteLanes.ts`) — the lines' order and places in
- *    the corridor: first the lines across, then those down the gaps, which end at them;
+ *    the corridor, off the borders of the groups' frames: first the lines across, then
+ *    those down the gaps, which end at them;
  * 4. `routeHops` — where a line hops over another it crosses.
  *
  * `scripts/check-routes.mjs` holds the result to the rule over random boards.
@@ -26,7 +27,7 @@ import { arrangeAcross, arrangeDown, bundle, Run, Stretch } from "@/taskRouteLan
 import { chooseShapes, Shape } from "@/taskRouteShapes";
 
 export { stepGrid } from "@/taskRouteGrid";
-export type { RouteEdge, RouteGrid, RouteSpan } from "@/taskRouteGrid";
+export type { RouteEdge, RouteFrame, RouteGrid, RouteSpan } from "@/taskRouteGrid";
 
 export type RoutePoint = [number, number];
 
@@ -41,7 +42,7 @@ export function routeLinks(grid: RouteGrid, edges: readonly RouteEdge[]): LinkRo
   const buses: Set<string>[] = [];
   if (grid.columns.length === 0 || grid.rows.length === 0) return { points, buses };
   const corridors = corridorsOf(grid);
-  const { columns, across, firstRow } = corridors;
+  const { columns, across, firstRow, borders } = corridors;
   const arrows = arrowsOf(edges);
   const linked = linksOf(arrows);
   const shapes = chooseShapes(corridors, arrows);
@@ -76,7 +77,7 @@ export function routeLinks(grid: RouteGrid, edges: readonly RouteEdge[]): LinkRo
     }
     if (runs.length === 0) return;
     const middle = track < firstRow ? [] : middleOf(corridors, track - firstRow, arrows, shapes);
-    arrangeAcross(corridor, bundled(runs), middle);
+    arrangeAcross(corridor, bundled(runs), middle, borders.across);
   });
 
   /** What each gap holds: the lines down it, and the heights of those going over it. */
@@ -112,7 +113,7 @@ export function routeLinks(grid: RouteGrid, edges: readonly RouteEdge[]): LinkRo
     } else pass(out, into, y1);
   }
   gaps.forEach(({ runs, passing }, gap) => {
-    if (runs.length > 0) arrangeDown(columns[gap], bundled(runs), passing);
+    if (runs.length > 0) arrangeDown(columns[gap], bundled(runs), passing, borders);
   });
 
   for (const [arrow, runs] of down) {

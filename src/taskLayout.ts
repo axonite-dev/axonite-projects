@@ -12,24 +12,27 @@
  * 3. A link spanning several columns gets a virtual task in each column it crosses: a
  *    step of the grid is kept empty there, so the arrow runs straight — the gap between
  *    two cards will do. The links past such twins' own columns share one step.
- * 4. The order within the columns: median sweeps down and up with adjacent swaps,
- *    seeded by the board's current rows, the order with the fewest crossings kept.
+ * 4. The order within the columns: median sweeps down and up with adjacent swaps, the
+ *    order with the fewest crossings kept (`src/taskOrder.ts`).
  * 5. Rows: every link as straight as it can be (long links weigh double), the order
- *    holding; rows are spent freely — space is cheaper than a bend. Then every
- *    task goes to the middle of the tasks waiting for it, or of those it waits for — the
- *    ones in the nearest column (`centredOn`) —, what is in the way pushed on (`balance`):
- *    the grid's steps are finer than a card.
+ *    holding. Then every task goes to the middle of the tasks waiting for it, or of those
+ *    it waits for — the ones in the nearest column (`centredOn`) —, what is in the way
+ *    pushed on (`balance` in `src/taskBalance.ts`): the grid's steps are finer than a card.
+ *    A part with visual groups gets its rows from `src/taskBlocks.ts` instead, which lays
+ *    every group out as the one rectangle it is.
  *
- * Connected groups of tasks are stacked top to bottom, the largest first, an empty row
- * apart. Tasks linked to nothing are stacked vertically — the horizontal is time —
- * right under what their column holds (from the top in an empty one), each in the
- * leftmost column of a linked task of its tracker sprint (else the first), by sprint,
- * status (done first), then `created` — a task of a visual group in the leftmost column
- * of its group's linked tasks instead. At the end every group's tasks are gathered into
- * one rectangle (`gatherGroups`), which grows a little when that puts a task at the middle
- * of its links (`spreadGroups`), and what that moved away from its links is balanced on
- * them again (`balanceGathered`). Pure logic — the view stores what {@link autoLayoutPositions}
- * returns.
+ * The layout is the same wherever the cards stand now, so doing it again changes nothing.
+ * One thing is taken over from the present board: the order of tasks that are alike — the
+ * same links, the same group —, which is anyone's to choose (`arrangeTwins`).
+ *
+ * Tasks connected by links or by a visual group are a part; the parts are stacked top to
+ * bottom, the largest first, an empty row apart, and no other row is left empty over the
+ * whole width (`emptyRows`). Tasks linked to nothing are stacked vertically — the horizontal
+ * is time — right under what their column holds (from the top in an empty one), each in the
+ * leftmost column of a linked task of its tracker sprint (else the first), by sprint, status
+ * (done first), then `created` — a task of a visual group in the leftmost column of its
+ * group's linked tasks instead. Pure logic — the view stores what {@link autoLayoutPositions}
+ * returns. `scripts/check-layout.mjs`, a part of `yarn build`, holds it to all this.
  */
 
 import {
@@ -39,28 +42,17 @@ import {
   type TaskStatus,
   compareSprints,
   gatherGroups,
-  GROUP_SLACK,
   GROUP_SPACE,
   groupBlocks,
-  isGroupColumn,
   placeTasks,
   ROW_PITCH,
 } from "./tasks";
+import { balance, centredOn, emptyRows, type Order, type Reach, type Segment } from "./taskBalance";
+import { layoutBlocks } from "./taskBlocks";
+import { orderLayers } from "./taskOrder";
 
-/** Down + up median sweeps tried in the ordering step. */
-const ORDER_SWEEPS = 24;
 /** Sweeps of the row straightening step (it stops earlier once nothing moves). */
 const ROW_PASSES = 40;
-/** Sweeps of the balancing step (it stops earlier once nothing moves). */
-const BALANCE_PASSES = 30;
-/**
- * What the balancing step weighs against a step of a plain link's vertical run: half a step
- * off the middle of the nearest tasks a task is linked to on one side — enough to outweigh
- * the pull of a long link — and a bend in a link that could run
- * straight.
- */
-const OFF_MIDDLE = 2;
-const BEND = 2;
 /** Between two connected groups of tasks, in the grid's steps: an empty row. */
 const GROUP_GAP = ROW_PITCH;
 /** The weight of a segment of a long link (through virtual tasks) against a plain one. */
@@ -77,17 +69,9 @@ const STATUS_ORDER: Record<TaskStatus, number> = {
 
 interface LayoutNode {
   id: string;
-  /** `null` for a virtual task of a long link. */
-  task: StreamTask | null;
   layer: number;
-  /** Seed for the order: the row it stands in now. */
+  /** Seed for the order: never where the task stands now, or every run would find another one. */
   seed: number;
-}
-
-interface Segment {
-  from: string;
-  to: string;
-  weight: number;
 }
 
 /**
@@ -170,188 +154,112 @@ export function layoutCells(
     if (limit > (layer.get(path) ?? 0)) layer.set(path, limit);
   }
 
-  // Connected groups (by every link, the ones left out of the layout included).
-  const groupOf = connectedGroups(order, edges);
-  const groups = new Map<number, string[]>();
-  for (const task of order) {
-    const group = groupOf.get(task.path) ?? 0;
-    const list = groups.get(group) ?? [];
-    list.push(task.path);
-    groups.set(group, list);
+  const groupOf = (path: string): string | undefined => byPath.get(path)?.group;
+  placeUnlinked(order, pred, succ, layer);
+
+  // What is laid out together: tasks connected by links (the ones left out of the layout
+  // included) or by a visual group.
+  const together = [...edges];
+  const firstOf = new Map<string, string>();
+  for (const { path, group } of order) {
+    if (group === undefined) continue;
+    const first = firstOf.get(group);
+    if (first === undefined) firstOf.set(group, path);
+    else together.push([first, path]);
   }
-  const linked = [...groups.values()].filter((group) => group.length > 1);
-  const single = [...groups.values()].filter((group) => group.length === 1).map((g) => g[0]);
-  const seedOf = (path: string): number =>
-    current?.rowOf.get(path) ?? (index.get(path) ?? 0) * 0.001;
-  linked.sort(
-    (a, b) =>
-      b.length - a.length ||
-      Math.min(...a.map(seedOf)) - Math.min(...b.map(seedOf)) ||
-      (index.get(a[0]) ?? 0) - (index.get(b[0]) ?? 0),
-  );
+  const parts = connectedParts(order, together);
+  parts.sort((a, b) => b.length - a.length || (index.get(a[0]) ?? 0) - (index.get(b[0]) ?? 0));
 
   const out = new Map<string, { slot: number; row: number }>();
   let top = 0;
-  /** The first step free in each column (below its tasks and the long links' arrows). */
-  const columnBottom = new Map<number, number>();
-  for (const group of linked) {
-    const members = new Set(group);
-    const groupEdges = acyclic.filter(([from]) => members.has(from));
-    const base = Math.min(...group.map((path) => layer.get(path) ?? 0));
-    const nodes = group.map<LayoutNode>((path) => ({
+  /** The first step free in each column. */
+  const columnEnd = new Map<number, number>();
+  const take = (slot: number, end: number): void => {
+    columnEnd.set(slot, Math.max(columnEnd.get(slot) ?? 0, end));
+  };
+  for (const part of parts) {
+    if (part.length === 1) continue;
+    const members = new Set(part);
+    const links = acyclic.filter(([from]) => members.has(from));
+    const nodes = part.map<LayoutNode>((path) => ({
       id: path,
-      task: byPath.get(path) ?? null,
-      layer: (layer.get(path) ?? 0) - base,
-      seed: seedOf(path),
+      layer: layer.get(path) ?? 0,
+      seed: index.get(path) ?? 0,
     }));
-    const cells = layoutGroup(nodes, groupEdges, twins);
+    const grouped = part.some((path) => groupOf(path) !== undefined);
+    const cells = layoutPart(nodes, links, twins, !grouped);
+    if (grouped) {
+      const rows = layoutBlocks(cells, links, groupOf);
+      for (const [path, cell] of cells) cell.row = rows.get(path) ?? 0;
+    }
     let bottom = 0;
-    for (const [id, cell] of cells) {
-      const row = cell.row + top;
-      // A virtual task's step is kept empty for its arrow, but the column is taken there.
-      const [, end] = extent(id, row);
-      columnBottom.set(cell.slot, Math.max(columnBottom.get(cell.slot) ?? 0, end));
-      bottom = Math.max(bottom, end - top);
-      if (!isVirtual(id)) out.set(id, { slot: cell.slot, row });
+    for (const [path, { slot, row }] of cells) {
+      out.set(path, { slot, row: top + row });
+      take(slot, top + row + ROW_PITCH);
+      bottom = Math.max(bottom, row + ROW_PITCH);
+    }
+    // A visual group takes the columns it only spans too.
+    for (const { first, last, top: from, height } of groupBlocks(cells, groupOf).values()) {
+      for (let slot = first; slot <= last; slot++) take(slot, top + from + height);
     }
     top += bottom + GROUP_GAP;
   }
 
-  // Unlinked tasks: each in the column of its sprint — the leftmost column holding a
-  // linked task of the same sprint (the horizontal is time) — stacked right under what
-  // that column holds (an empty row apart), from the top in an empty column.
-  const sprintColumn = new Map<string, number>();
-  for (const [path, cell] of out) {
-    const key = sprintKey(byPath.get(path));
-    if (key === null) continue;
-    sprintColumn.set(key, Math.min(sprintColumn.get(key) ?? Infinity, cell.slot));
-  }
-  // A visual group's unlinked tasks join its linked ones: the leftmost column of those,
-  // else the column the group's first unlinked task takes.
-  const groupColumn = new Map<string, number>();
-  for (const [path, cell] of out) {
-    const group = byPath.get(path)?.group;
-    if (group === undefined) continue;
-    groupColumn.set(group, Math.min(groupColumn.get(group) ?? Infinity, cell.slot));
-  }
-  const loose = single
-    .map((path) => byPath.get(path))
+  arrangeTwins(out, twins);
+
+  // The tasks by themselves: right under what their column holds, an empty row apart.
+  const alone = parts
+    .filter((part) => part.length === 1)
+    .map(([path]) => byPath.get(path))
     .filter((task): task is StreamTask => task !== undefined)
-    .sort(
-      (a, b) =>
-        compareLooseSprints(a, b) ||
-        (a.group ?? "").localeCompare(b.group ?? "") ||
-        STATUS_ORDER[a.status] - STATUS_ORDER[b.status] ||
-        byCreated(a, b),
-    );
+    .sort(byLooseness);
   const nextRow = new Map<number, number>();
-  for (const task of loose) {
+  for (const { path, group } of alone) {
+    const slot = layer.get(path) ?? 0;
+    const taken = columnEnd.get(slot);
+    const row = nextRow.get(slot) ?? (taken === undefined ? 0 : taken + GROUP_GAP);
+    const space = group === undefined ? 0 : GROUP_SPACE;
+    out.set(path, { slot, row: row + (row > 0 ? space : 0) });
+    nextRow.set(slot, row + ROW_PITCH + 2 * space);
+  }
+  // Every group stands in its rectangle by now: this holds the layout to it.
+  return gatherGroups(out, groupOf);
+}
+
+/**
+ * The columns of the tasks linked to nothing (into `layer`): the horizontal is time, so each
+ * goes to the leftmost column holding a linked task of its tracker sprint, else the first
+ * one; a task of a visual group — to the leftmost column of the group's linked tasks, else
+ * the one the group's first task takes.
+ */
+function placeUnlinked(
+  order: readonly StreamTask[],
+  pred: ReadonlyMap<string, string[]>,
+  succ: ReadonlyMap<string, string[]>,
+  layer: Map<string, number>,
+): void {
+  const sprintColumn = new Map<string, number>();
+  const groupColumn = new Map<string, number>();
+  const unlinked: StreamTask[] = [];
+  const least = (columns: Map<string, number>, key: string | null, column: number): void => {
+    if (key !== null) columns.set(key, Math.min(columns.get(key) ?? Infinity, column));
+  };
+  for (const task of order) {
+    if ((pred.get(task.path) ?? []).length + (succ.get(task.path) ?? []).length === 0) {
+      unlinked.push(task);
+      continue;
+    }
+    const column = layer.get(task.path) ?? 0;
+    least(sprintColumn, sprintKey(task), column);
+    least(groupColumn, task.group ?? null, column);
+  }
+  for (const task of unlinked.sort(byLooseness)) {
     const key = sprintKey(task);
     const own = task.group === undefined ? undefined : groupColumn.get(task.group);
-    const slot = own ?? (key === null ? 0 : (sprintColumn.get(key) ?? 0));
-    if (task.group !== undefined && own === undefined) groupColumn.set(task.group, slot);
-    const taken = columnBottom.get(slot);
-    const row = nextRow.get(slot) ?? (taken === undefined ? 0 : taken + GROUP_GAP);
-    out.set(task.path, { slot, row });
-    nextRow.set(slot, row + ROW_PITCH);
+    const column = own ?? (key === null ? 0 : (sprintColumn.get(key) ?? 0));
+    if (task.group !== undefined && own === undefined) groupColumn.set(task.group, column);
+    layer.set(task.path, column);
   }
-  const groupName = (path: string): string | undefined => byPath.get(path)?.group;
-  if (!order.some((task) => task.group !== undefined)) return out;
-  const gathered = spreadGroups(gatherGroups(out, groupName), groupName, acyclic);
-  return balanceGathered(gatherGroups(gathered, groupName), groupName, acyclic);
-}
-
-/**
- * The gathered cells with the tasks inside each group balanced on their links one by one.
- * In a rectangle as high as its longest column that column has no room to move, so the
- * rectangle may grow, by `GROUP_SLACK` at most — only when more tasks then stand at the
- * middle of their links, and by as little as gives the most of them and, those being
- * equal, the fewest bends. Everything outside the group stands still meanwhile; what the
- * grown rectangle covers is moved out of it by the next `gatherGroups`.
- */
-function spreadGroups(
-  cells: ReadonlyMap<string, { slot: number; row: number }>,
-  groupOf: (path: string) => string | undefined,
-  edges: ReadonlyArray<[string, string]>,
-): Map<string, { slot: number; row: number }> {
-  let rows = new Map([...cells].map(([path, cell]) => [path, cell.row]));
-  const segments = linksAmong(cells, edges);
-  const reach = reachAmong(cells);
-  const blocks = [...groupBlocks(cells, groupOf)].sort(([, a], [, b]) => a.top - b.top);
-  for (const [group, block] of blocks) {
-    const bySlot = new Map<number, string[]>();
-    for (const [path, { slot }] of cells) {
-      if (groupOf(path) === group) bySlot.set(slot, [...(bySlot.get(slot) ?? []), path]);
-    }
-    const layers = [...bySlot]
-      .sort(([a], [b]) => a - b)
-      .map(([, layer]) => layer.sort((a, b) => (rows.get(a) ?? 0) - (rows.get(b) ?? 0)));
-    const tight = Math.max(...layers.map((layer) => layer.length)) * ROW_PITCH;
-    /** The rows with the rectangle at most `growth` higher than its longest column. */
-    const spread = (growth: number): Map<string, number> => {
-      const out = new Map(rows);
-      const rowOf = (path: string): number => out.get(path) ?? 0;
-      balance(out, layers, segments, {
-        room: () => [0, Infinity],
-        together: (path) => [path],
-        groupOf,
-        reach,
-        allowed: () => {
-          if (!layers.every((layer) => isGroupColumn(layer.map(rowOf)))) return false;
-          // Over the rectangle it had: growing is meant, not sliding over what stands beside.
-          const top = Math.min(block.top, ...layers.map((layer) => rowOf(layer[0])));
-          const end = Math.max(
-            block.top + block.height,
-            ...layers.map((layer) => rowOf(layer[layer.length - 1]) + ROW_PITCH),
-          );
-          return end - top <= tight + growth;
-        },
-      });
-      return out;
-    };
-    const least = Math.max(0, block.height - tight);
-    let best = spread(least);
-    let score = flaws(best, segments, groupOf, reach);
-    const ungrown = score.offMiddle;
-    for (let growth = least + 1; growth <= GROUP_SLACK; growth++) {
-      const next = spread(growth);
-      const { offMiddle, bends } = flaws(next, segments, groupOf, reach);
-      if (offMiddle >= ungrown) continue;
-      const better =
-        offMiddle < score.offMiddle || (offMiddle === score.offMiddle && bends < score.bends);
-      if (better) [best, score] = [next, { offMiddle, bends }];
-    }
-    rows = best;
-  }
-  return new Map([...cells].map(([path, cell]) => [path, { ...cell, row: rows.get(path) ?? 0 }]));
-}
-
-/** How many columns the link between two tasks spans. */
-type Reach = (a: string, b: string) => number;
-
-/**
- * Which of the tasks `others`, linked to `id` on one side, it stands at the middle of: those
- * in the nearest column — the eye takes a card for centred by the cards beside it, a link
- * leading farther only goes off somewhere. A task of a visual group — of those in its group,
- * when there are any, so a link leading out does not pull it off them.
- */
-function centredOn(
-  id: string,
-  others: readonly string[],
-  groupOf: (path: string) => string | undefined,
-  reach: Reach,
-): readonly string[] {
-  const group = groupOf(id);
-  const own = group === undefined ? [] : others.filter((other) => groupOf(other) === group);
-  const among = own.length > 0 ? own : others;
-  const nearest = Math.min(...among.map((other) => reach(id, other)));
-  return among.filter((other) => reach(id, other) === nearest);
-}
-
-/** The {@link Reach} between the tasks of `cells`. */
-function reachAmong(cells: ReadonlyMap<string, { slot: number }>): Reach {
-  const slotOf = (path: string): number => cells.get(path)?.slot ?? 0;
-  return (a, b) => Math.abs(slotOf(a) - slotOf(b));
 }
 
 /**
@@ -371,102 +279,6 @@ function reachOfSegments(
   const spans = new Map<string, number>();
   for (const { from, to } of segments) spans.set(`${from}\n${to}`, left(from) + 1 + right(to));
   return (a, b) => spans.get(`${a}\n${b}`) ?? spans.get(`${b}\n${a}`) ?? 1;
-}
-
-/**
- * How many times a task stands off the middle of the nearest tasks it is linked to on one
- * side ({@link centredOn}), and how many links that are the only ones at both their ends
- * are bent.
- */
-function flaws(
-  rows: ReadonlyMap<string, number>,
-  segments: readonly Segment[],
-  groupOf: (path: string) => string | undefined,
-  reach: Reach,
-): { offMiddle: number; bends: number } {
-  const after = new Map<string, string[]>();
-  const before = new Map<string, string[]>();
-  for (const { from, to } of segments) {
-    after.set(from, [...(after.get(from) ?? []), to]);
-    before.set(to, [...(before.get(to) ?? []), from]);
-  }
-  let offMiddle = 0;
-  for (const side of [after, before]) {
-    for (const [id, others] of side) {
-      if (others.length < 2) continue;
-      const ends = centredOn(id, others, groupOf, reach).map((other) => rows.get(other) ?? 0);
-      if (2 * (rows.get(id) ?? 0) !== Math.min(...ends) + Math.max(...ends)) offMiddle++;
-    }
-  }
-  const bends = segments.filter(
-    ({ from, to }) =>
-      after.get(from)?.length === 1 &&
-      before.get(to)?.length === 1 &&
-      rows.get(from) !== rows.get(to),
-  ).length;
-  return { offMiddle, bends };
-}
-
-/** The links between the tasks of `cells`. */
-function linksAmong(
-  cells: ReadonlyMap<string, unknown>,
-  edges: ReadonlyArray<[string, string]>,
-): Segment[] {
-  return edges
-    .filter(([from, to]) => cells.has(from) && cells.has(to))
-    .map(([from, to]) => ({ from, to, weight: 1 }));
-}
-
-/**
- * The gathered cells with every task — a visual group's tasks of one column move as one
- * run — balanced on its links again: gathering moves tasks after the rows were laid out.
- * Nothing changes its column or its order there; the groups' rectangles stay put, a run
- * staying within its own one and a task of no group out of them all, `GROUP_SPACE` off.
- */
-function balanceGathered(
-  cells: ReadonlyMap<string, { slot: number; row: number }>,
-  groupOf: (path: string) => string | undefined,
-  edges: ReadonlyArray<[string, string]>,
-): Map<string, { slot: number; row: number }> {
-  const rows = new Map([...cells].map(([path, cell]) => [path, cell.row]));
-  const rowOf = (path: string): number => rows.get(path) ?? 0;
-  const blocks = groupBlocks(cells, groupOf);
-  const layers: string[][] = [];
-  const runs = new Map<string, string[]>();
-  for (const path of [...cells.keys()].sort((a, b) => rowOf(a) - rowOf(b))) {
-    const slot = cells.get(path)?.slot ?? 0;
-    while (layers.length <= slot) layers.push([]);
-    layers[slot].push(path);
-    const group = groupOf(path);
-    const run = (group !== undefined && runs.get(`${slot}\n${group}`)) || [];
-    run.push(path);
-    runs.set(group === undefined ? path : `${slot}\n${group}`, run);
-  }
-  const runOf = new Map([...runs.values()].flatMap((run) => run.map((path) => [path, run])));
-  const room = new Map<string, [number, number]>();
-  for (const [path, { slot, row }] of cells) {
-    const run = runOf.get(path) ?? [path];
-    const block = blocks.get(groupOf(path) ?? "");
-    let [from, to] = [0, Infinity];
-    if (block) {
-      from = block.top + row - rowOf(run[0]);
-      to = block.top + block.height - ROW_PITCH - (rowOf(run[run.length - 1]) - row);
-    } else {
-      for (const wall of blocks.values()) {
-        if (slot < wall.first || slot > wall.last) continue;
-        if (wall.top > row) to = Math.min(to, wall.top - ROW_PITCH - GROUP_SPACE);
-        else from = Math.max(from, wall.top + wall.height + GROUP_SPACE);
-      }
-    }
-    room.set(path, [from, to]);
-  }
-  balance(rows, layers, linksAmong(cells, edges), {
-    room: (path) => room.get(path) ?? [0, Infinity],
-    together: (path) => runOf.get(path) ?? [path],
-    groupOf,
-    reach: reachAmong(cells),
-  });
-  return new Map([...cells].map(([path, cell]) => [path, { ...cell, row: rowOf(path) }]));
 }
 
 /** A task's place among its twins: tasks with the very same links (see {@link twinColumns}). */
@@ -489,7 +301,8 @@ const TWINS_IN_COLUMN = 5;
  * {@link TWINS_IN_COLUMN} of them are cut into columns, at most two cards higher than there
  * are columns: 6–8 tasks — two, 9–15 — three, 16–24 — four. Time goes to the right, so the
  * columns are filled by sprint, then by status (done first), and by the places the tasks
- * have now, column by column. Tasks linked to nothing are not twins.
+ * have now, column by column. Fewer of them keep the order they have now: it is all of a
+ * present layout that a new one takes over. Tasks linked to nothing are not twins.
  */
 function twinColumns(
   order: readonly StreamTask[],
@@ -508,18 +321,19 @@ function twinColumns(
   const slotOf = (task: StreamTask): number => current?.slotOf.get(task.path) ?? 0;
   const rowOf = (task: StreamTask): number => current?.rowOf.get(task.path) ?? 0;
   const out = new Map<string, TwinPlace>();
+  const byPlace = (a: StreamTask, b: StreamTask): number =>
+    slotOf(a) - slotOf(b) || rowOf(a) - rowOf(b) || byCreated(a, b);
   for (const [block, tasks] of blocks) {
-    if (tasks.length <= TWINS_IN_COLUMN) continue;
-    let columns = 2;
-    while (tasks.length > columns * (columns + 2)) columns++;
-    tasks.sort(
-      (a, b) =>
-        compareLooseSprints(a, b) ||
-        STATUS_ORDER[a.status] - STATUS_ORDER[b.status] ||
-        slotOf(a) - slotOf(b) ||
-        rowOf(a) - rowOf(b) ||
-        byCreated(a, b),
-    );
+    let columns = 1;
+    if (tasks.length > TWINS_IN_COLUMN) {
+      while (tasks.length > columns * (columns + 2)) columns++;
+      tasks.sort(
+        (a, b) =>
+          compareLooseSprints(a, b) ||
+          STATUS_ORDER[a.status] - STATUS_ORDER[b.status] ||
+          byPlace(a, b),
+      );
+    } else tasks.sort(byPlace);
     // Only the last column may be shorter: the others' gaps are level, for the arrows past.
     const height = Math.ceil(tasks.length / columns);
     tasks.forEach((task, i) => {
@@ -527,6 +341,42 @@ function twinColumns(
     });
   }
   return out;
+}
+
+/**
+ * Puts the twins of each column in their own order, in the places found for them: they have
+ * the very same links, so that changes nothing else — and a layout done again stays as it is.
+ */
+function arrangeTwins(
+  cells: Map<string, { slot: number; row: number }>,
+  twins: ReadonlyMap<string, TwinPlace>,
+): void {
+  const columns = new Map<string, { path: string; index: number }[]>();
+  for (const path of cells.keys()) {
+    const twin = twins.get(path);
+    if (!twin) continue;
+    const key = `${twin.column}\n${twin.block}`;
+    columns.set(key, [...(columns.get(key) ?? []), { path, index: twin.index }]);
+  }
+  for (const tasks of columns.values()) {
+    const places = tasks.map(({ path }) => cells.get(path) ?? { slot: 0, row: 0 });
+    places.sort((a, b) => a.row - b.row);
+    tasks.sort((a, b) => a.index - b.index);
+    tasks.forEach(({ path }, i) => cells.set(path, places[i]));
+  }
+}
+
+/** The order of the layers for {@link balance}, whose bodies are the layers' tasks one by one. */
+function ordersOf(layers: readonly (readonly string[])[]): Order[] {
+  const orders: Order[] = [];
+  let first = 0;
+  for (const layer of layers) {
+    for (let i = 1; i < layer.length; i++) {
+      orders.push({ above: first + i - 1, below: first + i, apart: apart(layer[i - 1], layer[i]) });
+    }
+    first += layer.length;
+  }
+  return orders;
 }
 
 /** Virtual tasks (of long links) have ids no vault path has. */
@@ -563,8 +413,22 @@ function compareLooseSprints(a: StreamTask, b: StreamTask): number {
   return (a.trackerSprint ? 0 : 1) - (b.trackerSprint ? 0 : 1);
 }
 
+/** The order the unlinked tasks are packed in. */
+function byLooseness(a: StreamTask, b: StreamTask): number {
+  return (
+    compareLooseSprints(a, b) ||
+    (a.group ?? "").localeCompare(b.group ?? "") ||
+    STATUS_ORDER[a.status] - STATUS_ORDER[b.status] ||
+    byCreated(a, b)
+  );
+}
+
 function byCreated(a: StreamTask, b: StreamTask): number {
-  return a.created.localeCompare(b.created) || a.title.localeCompare(b.title);
+  return (
+    a.created.localeCompare(b.created) ||
+    a.title.localeCompare(b.title) ||
+    a.path.localeCompare(b.path)
+  );
 }
 
 /** The links without those closing a cycle (back edges of a depth-first walk). */
@@ -621,10 +485,11 @@ function topologicalOrder(
   return queue;
 }
 
-function connectedGroups(
+/** The tasks connected by the `edges`, each part in the order given. */
+function connectedParts(
   order: readonly StreamTask[],
   edges: ReadonlyArray<[string, string]>,
-): Map<string, number> {
+): string[][] {
   const parent = new Map(order.map((task) => [task.path, task.path]));
   const find = (path: string): string => {
     let root = path;
@@ -633,21 +498,26 @@ function connectedGroups(
     return root;
   };
   for (const [from, to] of edges) parent.set(find(from), find(to));
-  const ids = new Map<string, number>();
-  const out = new Map<string, number>();
-  for (const task of order) {
-    const root = find(task.path);
-    if (!ids.has(root)) ids.set(root, ids.size);
-    out.set(task.path, ids.get(root) ?? 0);
+  const parts = new Map<string, string[]>();
+  for (const { path } of order) {
+    const root = find(path);
+    const part = parts.get(root);
+    if (part) part.push(path);
+    else parts.set(root, [path]);
   }
-  return out;
+  return [...parts.values()];
 }
 
-/** Lays one connected group out: cells relative to its top-left corner. */
-function layoutGroup(
+/**
+ * Lays one connected part out: its cells, the rows from its top. `balanced` — with every task
+ * put to the middle of its links; not worth it where the rows are only an order
+ * (`layoutBlocks`).
+ */
+function layoutPart(
   nodes: LayoutNode[],
   edges: ReadonlyArray<[string, string]>,
   twins: ReadonlyMap<string, TwinPlace>,
+  balanced: boolean,
 ): Map<string, { slot: number; row: number }> {
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const all = [...nodes];
@@ -687,7 +557,6 @@ function layoutGroup(
       if (!node) {
         node = {
           id: `\0${virtual++}`,
-          task: null,
           layer: l,
           seed: a.seed + (b.seed - a.seed) * t,
         };
@@ -718,19 +587,6 @@ function layoutGroup(
   }
 
   const ordered = orderLayers(layers, up, down);
-  // Twins stand in their own order, in the places the ordering has given them.
-  for (const layer of ordered) {
-    const own = new Map<string, string[]>();
-    for (const id of layer) {
-      const block = twins.get(id)?.block;
-      if (block !== undefined) own.set(block, [...(own.get(block) ?? []), id]);
-    }
-    for (const ids of own.values()) {
-      const places = ids.map((id) => layer.indexOf(id));
-      ids.sort((a, b) => (twins.get(a)?.index ?? 0) - (twins.get(b)?.index ?? 0));
-      ids.forEach((id, i) => (layer[places[i]] = id));
-    }
-  }
   // The arrows past the twins' columns go through the middle of each: the columns stand level.
   for (const [key, { id, layer }] of shared) {
     const block = key.slice(key.indexOf("\n") + 1);
@@ -753,127 +609,24 @@ function layoutGroup(
     end = Math.max(end, own[1]);
     rows.set(id, row - shift);
   }
-  balance(rows, ordered, segments, {
-    room: () => [-Infinity, Infinity],
-    together: (id) => [id],
-    reach: reachOfSegments(segments, up, down),
-  });
-  const top = Math.min(...all.map(({ id }) => extent(id, rows.get(id) ?? 0)[0]));
+  if (balanced) {
+    const reach = reachOfSegments(segments, up, down);
+    const skipped = (rowOf: (id: string) => number): number =>
+      emptyRows(nodes.map(({ id }) => [rowOf(id), rowOf(id) + ROW_PITCH]));
+    const most = skipped((id) => rows.get(id) ?? 0);
+    balance(rows, segments, {
+      bodies: ordered.flat().map((id) => ({ ids: [id] })),
+      orders: ordersOf(ordered),
+      middle: (id, others) => centredOn(id, others, () => undefined, reach),
+      // Not at the price of a row left empty all over.
+      allowed: (rowOf) => skipped(rowOf) <= most,
+    });
+  }
+  // From the first card on: an arrow running above it takes no room of its own.
+  const top = Math.min(...nodes.map(({ id }) => rows.get(id) ?? 0));
   return new Map(
-    all.map((node) => [node.id, { slot: node.layer, row: (rows.get(node.id) ?? 0) - top }]),
+    nodes.map(({ id, layer }) => [id, { slot: layer, row: (rows.get(id) ?? 0) - top }]),
   );
-}
-
-// --- Ordering -----------------------------------------------------------------------
-
-function crossingsBetween(
-  upper: readonly string[],
-  lower: readonly string[],
-  down: ReadonlyMap<string, Segment[]>,
-): number {
-  const position = new Map(lower.map((id, i) => [id, i]));
-  const pairs: Array<[number, number]> = [];
-  upper.forEach((id, i) => {
-    for (const segment of down.get(id) ?? []) {
-      const j = position.get(segment.to);
-      if (j !== undefined) pairs.push([i, j]);
-    }
-  });
-  let count = 0;
-  for (let a = 0; a < pairs.length; a++) {
-    for (let b = a + 1; b < pairs.length; b++) {
-      const [i1, j1] = pairs[a];
-      const [i2, j2] = pairs[b];
-      if ((i1 - i2) * (j1 - j2) < 0) count++;
-    }
-  }
-  return count;
-}
-
-function totalCrossings(layers: string[][], down: ReadonlyMap<string, Segment[]>): number {
-  let count = 0;
-  for (let l = 0; l + 1 < layers.length; l++) {
-    count += crossingsBetween(layers[l], layers[l + 1], down);
-  }
-  return count;
-}
-
-function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-}
-
-/** Reorders `layer` by the median position of each node's neighbours in `fixed`. */
-function sortByMedian(
-  layer: string[],
-  fixed: readonly string[],
-  neighbours: (id: string) => string[],
-): string[] {
-  const position = new Map(fixed.map((id, i) => [id, i]));
-  const keyed = layer.map((id, i) => {
-    const near = neighbours(id)
-      .map((other) => position.get(other))
-      .filter((value): value is number => value !== undefined);
-    return { id, i, key: near.length === 0 ? null : median(near) };
-  });
-  // Nodes without neighbours keep their place; the rest are sorted among the gaps.
-  const movable = keyed.filter((entry) => entry.key !== null);
-  movable.sort((a, b) => (a.key ?? 0) - (b.key ?? 0) || a.i - b.i);
-  let next = 0;
-  return keyed.map((entry) => (entry.key === null ? entry.id : movable[next++].id));
-}
-
-/** Swaps neighbours of a layer while that lowers the crossings with both adjacent layers. */
-function transpose(layers: string[][], down: ReadonlyMap<string, Segment[]>): void {
-  let improved = true;
-  for (let guard = 0; improved && guard < 20; guard++) {
-    improved = false;
-    for (let l = 0; l < layers.length; l++) {
-      const layer = layers[l];
-      for (let i = 0; i + 1 < layer.length; i++) {
-        const local = (): number =>
-          (l > 0 ? crossingsBetween(layers[l - 1], layer, down) : 0) +
-          (l + 1 < layers.length ? crossingsBetween(layer, layers[l + 1], down) : 0);
-        const before = local();
-        [layer[i], layer[i + 1]] = [layer[i + 1], layer[i]];
-        if (local() < before) improved = true;
-        else [layer[i], layer[i + 1]] = [layer[i + 1], layer[i]];
-      }
-    }
-  }
-}
-
-function orderLayers(
-  layers: string[][],
-  up: ReadonlyMap<string, Segment[]>,
-  down: ReadonlyMap<string, Segment[]>,
-): string[][] {
-  const above = (id: string): string[] => (up.get(id) ?? []).map((segment) => segment.from);
-  const below = (id: string): string[] => (down.get(id) ?? []).map((segment) => segment.to);
-  let current = layers.map((layer) => [...layer]);
-  let best = current.map((layer) => [...layer]);
-  let bestCount = totalCrossings(best, down);
-  for (let sweep = 0; sweep < ORDER_SWEEPS && bestCount > 0; sweep++) {
-    if (sweep % 2 === 0) {
-      for (let l = 1; l < current.length; l++) {
-        current[l] = sortByMedian(current[l], current[l - 1], above);
-      }
-    } else {
-      for (let l = current.length - 2; l >= 0; l--) {
-        current[l] = sortByMedian(current[l], current[l + 1], below);
-      }
-    }
-    transpose(current, down);
-    const count = totalCrossings(current, down);
-    if (count < bestCount) {
-      bestCount = count;
-      best = current.map((layer) => [...layer]);
-    } else {
-      current = best.map((layer) => [...layer]);
-    }
-  }
-  return best;
 }
 
 // --- Rows ---------------------------------------------------------------------------
@@ -979,182 +732,4 @@ function weightedMedian(points: ReadonlyArray<[number, number]>): number {
     if (acc >= half) return value;
   }
   return sorted.length > 0 ? sorted[sorted.length - 1][0] : 0;
-}
-
-// --- Balance ------------------------------------------------------------------------
-
-/** What holds the tasks in {@link balance} besides the order of their layers. */
-interface Holds {
-  /** The rows a task may stand in, both ends included. */
-  room: (id: string) => [number, number];
-  /** The tasks moving only together with this one, itself included. */
-  together: (id: string) => readonly string[];
-  /** A task's visual group: whose tasks it is put at the middle of ({@link centredOn}). */
-  groupOf?: (id: string) => string | undefined;
-  /** How far the tasks linked to each other stand. */
-  reach: Reach;
-  /** Whether the rows, as they are now, may stand so. */
-  allowed?: () => boolean;
-}
-
-/**
- * Moves the tasks (`rows`, changed in place) to the middle of their links: a task several
- * others wait for — or that waits for several — stands halfway between the outer two of
- * those in the nearest column, even when the links get longer for it; a link that is the only one at both its
- * ends stays straight. The straightening leaves such a task anywhere
- * between them. A task moves alone or with those it is linked to straight, so a chain
- * leading to it comes along, and what stands in the way is pushed on when that is worth
- * it; the order within the layers (`layers`, top to bottom) and the room between the
- * cards hold. Tasks of `rows` in none of the layers stand still.
- */
-function balance(
-  rows: Map<string, number>,
-  layers: readonly (readonly string[])[],
-  segments: readonly Segment[],
-  { room, together, groupOf = () => undefined, reach, allowed = () => true }: Holds,
-): void {
-  const rowOf = (id: string): number => rows.get(id) ?? 0;
-  const after = new Map<string, Segment[]>();
-  const before = new Map<string, Segment[]>();
-  const above = new Map<string, string>();
-  const below = new Map<string, string>();
-  for (const id of rows.keys()) {
-    after.set(id, []);
-    before.set(id, []);
-  }
-  const movable = new Set(layers.flat());
-  for (const layer of layers) {
-    layer.forEach((id, i) => {
-      if (i > 0) above.set(id, layer[i - 1]);
-      if (i + 1 < layer.length) below.set(id, layer[i + 1]);
-    });
-  }
-  for (const segment of segments) {
-    after.get(segment.from)?.push(segment);
-    before.get(segment.to)?.push(segment);
-  }
-  const linksOf = (id: string): Segment[] => [...(after.get(id) ?? []), ...(before.get(id) ?? [])];
-  const across = (id: string, { from, to }: Segment): string => (from === id ? to : from);
-
-  /** How much the middles and the bends count beside the links' length. */
-  let firmness = 0;
-  /** How long the links are, how far off the middles the tasks stand, and the bends. */
-  const costOf = (moved: Iterable<string>): number => {
-    const links = new Set<Segment>();
-    const tasks = new Set<string>();
-    for (const id of moved) {
-      tasks.add(id);
-      for (const link of linksOf(id)) links.add(link);
-    }
-    let cost = 0;
-    for (const { from, to, weight } of links) {
-      tasks.add(from).add(to);
-      const run = Math.abs(rowOf(from) - rowOf(to));
-      cost += weight * run;
-      if (run > 0 && after.get(from)?.length === 1 && before.get(to)?.length === 1)
-        cost += firmness * BEND;
-    }
-    for (const id of tasks) {
-      for (const side of [after.get(id) ?? [], before.get(id) ?? []]) {
-        if (side.length < 2) continue;
-        const others = side.map((link) => across(id, link));
-        const ends = centredOn(id, others, groupOf, reach).map(rowOf);
-        const off = Math.abs(2 * rowOf(id) - Math.min(...ends) - Math.max(...ends));
-        cost += firmness * OFF_MIDDLE * off;
-      }
-    }
-    return cost;
-  };
-  /** `id` and the tasks reached from it by straight links, those in `cut` left out. */
-  const straightFrom = (id: string, cut: readonly Segment[]): Set<string> => {
-    const out = new Set([id]);
-    // The set grows while it is walked.
-    for (const each of out) {
-      for (const other of together(each)) out.add(other);
-      for (const link of linksOf(each)) {
-        const other = across(each, link);
-        if (!movable.has(other) || cut.includes(link)) continue;
-        if (rowOf(other) === rowOf(each)) out.add(other);
-      }
-    }
-    return out;
-  };
-  /**
-   * `set` and the tasks it pushes on when moved by `step` — `straight`: with those they are
-   * linked to straight; `null` when one of them has no room to go.
-   */
-  const pushed = (
-    set: ReadonlySet<string>,
-    step: number,
-    straight: boolean,
-  ): Set<string> | null => {
-    const out = new Set(set);
-    // The set grows while it is walked.
-    for (const id of out) {
-      const row = rowOf(id) + step;
-      const [from, to] = room(id);
-      if (row < from || row > to) return null;
-      const next = (step < 0 ? above : below).get(id);
-      if (next === undefined || out.has(next)) continue;
-      const between = step < 0 ? row - rowOf(next) : rowOf(next) - row;
-      if (between >= apart(next, id)) continue;
-      for (const each of straight ? straightFrom(next, []) : together(next)) out.add(each);
-    }
-    return out;
-  };
-  /** Moves the tasks of `set` to where the cost is the least; `false` when they stand there. */
-  const settle = (set: ReadonlySet<string>): boolean => {
-    const steps = new Set<number>();
-    for (let step = 1; step <= ROW_PITCH; step++) steps.add(step).add(-step);
-    for (const id of set) {
-      for (const link of linksOf(id)) steps.add(rowOf(across(id, link)) - rowOf(id));
-    }
-    steps.delete(0);
-    let gain = 0;
-    let best: { tasks: Set<string>; step: number } | null = null;
-    for (const step of steps) {
-      for (const straight of [false, true]) {
-        const tasks = pushed(set, step, straight);
-        if (!tasks) continue;
-        const before = costOf(tasks);
-        for (const id of tasks) rows.set(id, rowOf(id) + step);
-        const won = allowed() ? before - costOf(tasks) : 0;
-        for (const id of tasks) rows.set(id, rowOf(id) - step);
-        if (won > gain + 1e-6) [gain, best] = [won, { tasks, step }];
-        if (tasks.size === set.size) break;
-      }
-    }
-    if (!best) return false;
-    for (const id of best.tasks) rows.set(id, rowOf(id) + best.step);
-    return true;
-  };
-
-  const index = new Map([...after.keys()].map((id, i) => [id, i]));
-  // First only where the links get no longer: that keeps the drawing compact.
-  for (firmness of [0.01, 1]) {
-    const tried = new Set<string>();
-    for (let pass = 0; pass < BALANCE_PASSES; pass++) {
-      let moved = false;
-      for (const layer of layers) {
-        for (const id of layer) {
-          const cuts = [linksOf(id), [], after.get(id) ?? [], before.get(id) ?? []];
-          if (linksOf(id).length > 2) cuts.push(...linksOf(id).map((link) => [link]));
-          for (const cut of cuts) {
-            const set = straightFrom(id, cut);
-            // The tasks of a chain make the same set each: once until something moves.
-            const key = [...set]
-              .map((each) => index.get(each) ?? 0)
-              .sort((a, b) => a - b)
-              .join();
-            if (tried.has(key)) continue;
-            tried.add(key);
-            if (!settle(set)) continue;
-            moved = true;
-            tried.clear();
-          }
-        }
-      }
-      if (!moved) break;
-    }
-  }
 }

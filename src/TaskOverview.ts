@@ -10,7 +10,13 @@ import {
   taskLinkKey,
   TaskPlacement,
 } from "@/tasks";
-import { drawGroupClouds, type GroupColors, groupClouds } from "@/taskGroups";
+import {
+  cloudFrames,
+  type CloudGeometry,
+  drawGroupClouds,
+  type GroupColors,
+  groupClouds,
+} from "@/taskGroups";
 import { roundedPath, RouteEdge, RouteHops, routeHops, routeLinks, stepGrid } from "@/taskRoutes";
 
 /**
@@ -128,7 +134,22 @@ export function renderTaskOverview(
       y2: y(toCell.row) + SQUARE / 2,
     };
   });
-  const routes = routeLinks(grid, edges);
+  // The groups' clouds, `scale` times as large.
+  const clouds = groupClouds(tasks, placement);
+  const cloudGeometry = (scale: number): CloudGeometry => ({
+    box: (cell) => ({
+      left: x(cell.slot) * scale,
+      top: y(cell.row) * scale,
+      right: (x(cell.slot) + SQUARE) * scale,
+      bottom: (y(cell.row) + SQUARE) * scale,
+    }),
+    padX: CLOUD_PAD * scale,
+    padTop: CLOUD_PAD * scale,
+    padBottom: CLOUD_PAD * scale,
+    radius: CLOUD_RADIUS * scale,
+    labelSize: 0,
+  });
+  const routes = routeLinks({ ...grid, frames: cloudFrames(clouds, cloudGeometry(1)) }, edges);
   const hops = routeHops(routes, HOP_RADIUS, ROUTE_RADIUS + HOP_RADIUS + 1);
   const conflicts = new Set(placement.conflicts.map(taskLinkKey));
   const byPath = new Map(tasks.map((task) => [task.path, task]));
@@ -199,31 +220,13 @@ export function renderTaskOverview(
     const field = canvas.createDiv({ cls: "axonite-projects-overview-field" });
     // The groups' clouds under the arrows and the squares — no names: the overview is
     // too small for them.
-    const clouds = groupClouds(tasks, placement);
     if (clouds.length > 0) {
       const layer = document.createElementNS(svgNs, "svg");
       layer.classList.add("axonite-projects-group-svg");
       layer.setAttribute("width", String(width * scale));
       layer.setAttribute("height", String(height * scale));
       field.appendChild(layer);
-      drawGroupClouds(
-        layer,
-        clouds,
-        {
-          box: (cell) => ({
-            left: x(cell.slot) * scale,
-            top: y(cell.row) * scale,
-            right: (x(cell.slot) + SQUARE) * scale,
-            bottom: (y(cell.row) + SQUARE) * scale,
-          }),
-          padX: CLOUD_PAD * scale,
-          padTop: CLOUD_PAD * scale,
-          padBottom: CLOUD_PAD * scale,
-          radius: CLOUD_RADIUS * scale,
-          labelSize: 0,
-        },
-        options.groupColors,
-      );
+      drawGroupClouds(layer, clouds, cloudGeometry(scale), options.groupColors);
     }
     field.appendChild(svg);
     const lines = new Map<string, SVGPathElement[]>();
