@@ -1,8 +1,8 @@
 // Holds the automatic layout of the tasks board (`src/taskLayout.ts`) to its promises on
 // random boards — the same on every run: done once it is done, wherever the cards stood
 // before; the board shows it as it was laid out — no two cards in one place, every visual
-// group in a rectangle of its own; and no rows are left empty, at the top or between the
-// cards. Run by `yarn build`; more boards: `yarn check:layout <boards> <the first seed>`.
+// group in a rectangle of its own, its shorter columns tight in the middle; and no rows are
+// left empty, at the top or between the cards. Run by `yarn build`; more boards: `yarn check:layout <boards> <the first seed>`.
 import esbuild from "esbuild";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -85,6 +85,43 @@ const shown = (tasks, positions) => gatherPlacement(placeTasks(tasks, positions)
 const cellsOf = (tasks, { slotOf, rowOf }) =>
   tasks.map(({ path: id }) => `${id} ${slotOf.get(id)}:${rowOf.get(id)}`);
 
+/**
+ * The columns of several tasks standing loose or off the middle of their group's rectangle,
+ * in the groups with no link that is the only one inside at both its ends: such a link may
+ * keep a column where it runs straight. `every` — in those groups too.
+ */
+function offCentre(tasks, { slotOf, rowOf }, every = false) {
+  const problems = [];
+  for (const group of new Set(tasks.flatMap(({ group }) => group ?? []))) {
+    const own = tasks.filter((task) => task.group === group);
+    const paths = new Set(own.map(({ path: id }) => id));
+    const before = new Map(
+      own.map((task) => [task.path, task.dependsOnPaths.filter((id) => paths.has(id))]),
+    );
+    const after = (id) => own.filter((task) => before.get(task.path).includes(id)).length;
+    const lone = own.some(({ path: id }) => {
+      const [only, ...rest] = before.get(id);
+      return only !== undefined && rest.length === 0 && after(only) === 1;
+    });
+    if (lone && !every) continue;
+    const columns = new Map();
+    for (const { path: id } of own) {
+      columns.set(slotOf.get(id), [...(columns.get(slotOf.get(id)) ?? []), rowOf.get(id)]);
+    }
+    const all = [...columns.values()].flat();
+    const ends = Math.min(...all) + Math.max(...all);
+    const most = Math.max(...[...columns.values()].map((rows) => rows.length));
+    for (const [slot, rows] of columns) {
+      if (rows.length === 1 || rows.length === most) continue;
+      const [first, last] = [Math.min(...rows), Math.max(...rows)];
+      if (last - first !== (rows.length - 1) * ROW_PITCH || first + last !== ends) {
+        problems.push(`column ${slot} of ${group} is off its middle`);
+      }
+    }
+  }
+  return problems;
+}
+
 function problemsOf(tasks, random) {
   const problems = [];
   const anywhere = new Map(
@@ -103,6 +140,8 @@ function problemsOf(tasks, random) {
   const again = shown(tasks, autoLayoutPositions(tasks, positions, board));
   const changed = cellsOf(tasks, again).filter((cell, i) => cell !== cells[i]);
   if (changed.length > 0) problems.push(`done again it moves ${changed.length} cards`);
+
+  problems.push(...offCentre(tasks, board));
 
   const rows = new Set();
   for (const row of board.rowOf.values()) {
@@ -123,15 +162,53 @@ function problemsOf(tasks, random) {
 /** Boards that were once laid out wrong: the whole of them slid down, the top left empty. */
 const ONCE_WRONG = [5004, 11446, 13196];
 
+/**
+ * A group once laid out wrong: the four tasks waiting for `sample` stood apart, pulled up and
+ * down by the links of the outer ones, and off the middle of the group.
+ */
+function pulledApart() {
+  const links = {
+    far: [],
+    base: [],
+    things: [],
+    fences: ["base"],
+    smoke: ["base"],
+    roads: ["base"],
+    shadows: ["base"],
+    piers: ["base"],
+    models: ["things", "base"],
+    sample: ["smoke", "roads", "shadows"],
+    wind: ["sample", "far"],
+    yards: ["sample", "fences"],
+    animals: ["sample"],
+    placed: ["sample", "models"],
+    rest: ["placed"],
+  };
+  return Object.entries(links).map(([id, dependsOnPaths]) => ({
+    path: id,
+    title: id,
+    created: id,
+    status: "todo",
+    group: id === "far" || id === "base" ? undefined : "valley",
+    dependsOnPaths,
+  }));
+}
+
 const [random = 150, firstSeed = 1] = process.argv.slice(2).map(Number);
 const seeds = [...ONCE_WRONG, ...Array.from({ length: random }, (_, i) => firstSeed + i)];
-const boards = seeds.length;
+const boards = seeds.length + 1;
 const failures = [];
 for (const seed of seeds) {
   const random = randomOf(seed);
   const tasks = randomTasks(random);
   const problems = problemsOf(tasks, random);
   if (problems.length > 0) failures.push(`board ${seed} (${tasks.length}): ${problems.join("; ")}`);
+}
+{
+  const tasks = pulledApart();
+  const board = shown(tasks, autoLayoutPositions(tasks, new Map(), null));
+  const problems = offCentre(tasks, board, true);
+  if (problems.length > 0) failures.push(`the group pulled apart: ${problems.join("; ")}`);
 }
 if (failures.length > 0) {
   console.error(`check-layout: ${failures.length} of ${boards} boards are laid out wrong.`);

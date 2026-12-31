@@ -4,7 +4,7 @@
  * being a block of one card:
  *
  * 1. Every group's tasks are ordered by the links among themselves (`orderInside`) and
- *    fitted to them within the rectangle (`shape`).
+ *    fitted to them within the rectangle (`shape`), the shorter columns in its middle.
  * 2. The blocks are stacked, each as high as it can stand, in the order that makes the
  *    links between them short and cross little, and the board low (`stack`).
  * 3. The tasks inside the groups are turned towards what they are linked to outside
@@ -268,11 +268,14 @@ function orderInside(board: Board, block: Block): void {
 
 /**
  * Fits a group's columns to their links, the block's top kept: each column as a run within
- * the rectangle, then the tasks one by one. In a rectangle as high as its longest column
- * that column has no room to move, so it may grow, by `slack` at most — only when more tasks
- * then stand at the middle of their links, and by as little as gives the most of them and,
- * those being equal, the fewest bends. `out` — what the links leading out of the group
- * weigh; 0 — they do not count.
+ * the rectangle, then the tasks one by one. A column of several tasks shorter than the
+ * rectangle stands tight in its middle, whatever its links ask for, and the others are fitted
+ * to it — unless that bends a link inside the group which could be straight; a task alone in
+ * its column stands there only when its links get no worse for it. In a rectangle
+ * as high as its longest column that column has no room to move, so it may grow, by `slack`
+ * at most — only when more tasks then stand at the middle of their links, no column leaving
+ * the rectangle's, and by as little as gives the most of them and, those being equal, the
+ * fewest bends. `out` — what the links leading out of the group weigh; 0 — they do not count.
  */
 function shape(board: Board, block: Block, out: number, slack: number): void {
   const { ids, row, from, to, linksOf, blockOf, middle } = board;
@@ -285,22 +288,14 @@ function shape(board: Board, block: Block, out: number, slack: number): void {
     return weight > 0 ? [{ from: ids[a], to: ids[b], weight }] : [];
   });
 
-  const start = new Map(tasks.map((task) => [ids[task], row[task]]));
+  const inside = links.filter(({ weight }) => weight === 1);
+
+  const seed = new Map(tasks.map((task) => [ids[task], row[task]]));
   if (out > 0) {
     for (const link of tasks.flatMap((task) => linksOf[task])) {
-      start.set(ids[from[link]], row[from[link]]).set(ids[to[link]], row[to[link]]);
+      seed.set(ids[from[link]], row[from[link]]).set(ids[to[link]], row[to[link]]);
     }
   }
-  const runs = columns.map<Body>((column) => ({
-    ids: column.map((task) => ids[task]),
-    room: [top, top + tight - column.length * ROW_PITCH],
-  }));
-  for (const { ids: run, room = [top, top] } of runs) {
-    const first = Math.min(Math.max(start.get(run[0]) ?? 0, room[0]), room[1]);
-    run.forEach((id, i) => start.set(id, first + i * ROW_PITCH));
-  }
-  balance(start, links, { bodies: runs, orders: [], middle });
-
   const orders: Order[] = [];
   let bodies = 0;
   for (const column of columns) {
@@ -309,10 +304,34 @@ function shape(board: Board, block: Block, out: number, slack: number): void {
     }
     bodies += column.length;
   }
-  const spread = (growth: number): Map<string, number> => {
-    const rows = new Map(start);
+
+  const spare = (column: readonly number[]): number => tight - column.length * ROW_PITCH;
+  /** The rows with the columns `centred` held in the middle, the rectangle `growth` higher. */
+  const fit = (centred: ReadonlySet<number[]>, growth: number): Map<string, number> => {
+    const rows = new Map(seed);
+    const runs = columns.map<Body>((column) => {
+      const middleTop = top + spare(column) / 2;
+      return {
+        ids: column.map((task) => ids[task]),
+        room: centred.has(column) ? [middleTop, middleTop] : [top, top + spare(column)],
+      };
+    });
+    for (const { ids: run, room = [top, top] } of runs) {
+      const first = Math.min(Math.max(rows.get(run[0]) ?? 0, room[0]), room[1]);
+      run.forEach((id, i) => rows.set(id, first + i * ROW_PITCH));
+    }
+    balance(rows, links, { bodies: runs, orders: [], middle });
+    // What stands in the middle stays there only while the rectangle does: it grows both ways.
+    const grown = Math.floor(growth / 2);
+    const within = [top - grown, top + tight - ROW_PITCH + grown] as const;
     balance(rows, links, {
-      bodies: tasks.map((task) => ({ ids: [ids[task]] })),
+      bodies: columns.flatMap((column) =>
+        column.map<Body>((task) => {
+          const at = rows.get(ids[task]) ?? 0;
+          if (centred.has(column)) return { ids: [ids[task]], room: [at, at] };
+          return { ids: [ids[task]], room: centred.size > 0 ? within : undefined };
+        }),
+      ),
       orders,
       middle,
       allowed: (rowOf) => {
@@ -326,22 +345,54 @@ function shape(board: Board, block: Block, out: number, slack: number): void {
     });
     return rows;
   };
-  let best = spread(0);
-  let score = flaws(best, links, middle, start.keys());
+  const flawsOf = (rows: ReadonlyMap<string, number>): Flaws & { bendsInside: number } => ({
+    ...flaws(rows, links, middle, seed.keys()),
+    bendsInside: flaws(rows, inside, middle, []).bends,
+  });
+  /** Whether the columns still stand in the middle of the rectangle the rows make. */
+  const inMiddle = (centred: ReadonlySet<number[]>, rows: ReadonlyMap<string, number>): boolean => {
+    const taken = tasks.map((task) => rows.get(ids[task]) ?? 0);
+    const ends = Math.min(...taken) + Math.max(...taken);
+    return [...centred].every((column) => {
+      const first = rows.get(ids[column[0]]) ?? 0;
+      return first + (rows.get(ids[column[column.length - 1]]) ?? 0) === ends;
+    });
+  };
+
+  // The columns are put in the middle one after another, the longest first.
+  let centred: ReadonlySet<number[]> = new Set();
+  let best = fit(centred, 0);
+  let score = flawsOf(best);
+  const short = columns.filter((column) => spare(column) > 0);
+  for (const column of short.sort((a, b) => b.length - a.length)) {
+    const next = new Set([...centred, column]);
+    const rows = fit(next, 0);
+    const found = flawsOf(rows);
+    const fine =
+      found.bendsInside <= score.bendsInside &&
+      (column.length > 1 || (found.bends <= score.bends && found.offMiddle <= score.offMiddle));
+    if (fine) [centred, best, score] = [next, rows, found];
+  }
   const ungrown = score.offMiddle;
   for (let growth = 1; growth <= slack && score.offMiddle > 0; growth++) {
-    const next = spread(growth);
-    const { offMiddle, bends } = flaws(next, links, middle, start.keys());
-    if (offMiddle >= ungrown) continue;
+    const next = fit(centred, growth);
+    const found = flawsOf(next);
+    if (found.offMiddle >= ungrown || !inMiddle(centred, next)) continue;
     const better =
-      offMiddle < score.offMiddle || (offMiddle === score.offMiddle && bends < score.bends);
-    if (better) [best, score] = [next, { offMiddle, bends }];
+      found.offMiddle < score.offMiddle ||
+      (found.offMiddle === score.offMiddle && found.bends < score.bends);
+    if (better) [best, score] = [next, found];
   }
 
   const rows = tasks.map((task) => best.get(ids[task]) ?? 0);
   const first = Math.min(...rows);
   block.height = Math.max(...rows) + ROW_PITCH - first;
   tasks.forEach((task, i) => (row[task] = rows[i] - first + top));
+}
+
+interface Flaws {
+  offMiddle: number;
+  bends: number;
 }
 
 /**
@@ -353,7 +404,7 @@ function flaws(
   links: readonly Segment[],
   middle: Board["middle"],
   of: Iterable<string>,
-): { offMiddle: number; bends: number } {
+): Flaws {
   const after = new Map<string, string[]>();
   const before = new Map<string, string[]>();
   for (const { from, to } of links) {
